@@ -38,6 +38,23 @@ file's stream is another's or the .mtx rounding's (seed + 2). The
 singles of the chosen channels are summed over all files on the way,
 for Send summed singles.
 
+Rebinning (7.0.1, the user's "rebin the lengths of x and y by user
+choice"): X and Y factors, each a power of two from x1 to x64 that
+divides nchan, chosen independently. The .mtx, the sparse JSON and Open
+result are at that binning (S and its variance summed exactly over the
+blocks, listmode_sort SparseMatrix never made dense: matrix_rebin.
+rebin_sparse); the dense JSON keeps its own X and Y compression factors,
+from the full-resolution S, as before. Each axis gets its own
+ChannelAxis, offset (f - 1)/2 and width f, so a peak keeps its ADC
+channel; the JSON metadata records compression_x and compression_y.
+
+Variance (7.0.1): Var = P + w**2 R per cell (listmode_sort.
+subtraction_variance), from the P and R summed over every file, so it
+is summed over files exactly as they are. Both JSON files carry it (the
+sparse one at its own cells, the dense one compressed like S); the .mtx,
+which holds integers only, cannot, and Open result hands it to the
+Matrix panel with the matrix.
+
 Each file is written to "<name>.partial" and renamed into place only
 when complete, so a failure (disk full, a value the format refuses)
 leaves no truncated file under the real name and is never listed as
@@ -62,16 +79,20 @@ from json_matrix_io import (
 )
 from listmode_session import StepDialog, run_with_progress
 from listmode_sort import (
-    MatrixSort, SortError, add_matrices, add_singles, sort_matrix,
-    sort_singles, stochastic_round, subtract, to_dense, window_mask,
+    MatrixSort, SortError, SparseMatrix, add_matrices, add_singles,
+    sort_matrix, sort_singles, stochastic_round, subtract,
+    subtraction_variance, to_dense, window_mask,
 )
+from matrix_rebin import binning_suffix, binning_text, dividing_factors, rebin_sparse
 from matrix_symmetrize import DEFAULT_SEED
+from matrix_variance import CellVariance, estimate_bytes as variance_bytes
 from mtx_io import save_mtx
 import system_memory
 
 TITLE = "Sort List-Mode γγ Data – Step 5 of 5: Sort and Save"
 
-#: Compression factors offered for the dense CoMPASS-layout JSON.
+#: Compression factors offered for the dense CoMPASS-layout JSON, and the
+#: X and Y rebin factors of the other files (those dividing nchan).
 CANDIDATE_FACTORS = (1, 2, 4, 8, 16, 32, 64)
 #: CoMPASS's own E-E export is the 16k ADC on a x16 grid, so x16 overlays
 #: it directly; used as the default whenever it is allowed.
@@ -104,6 +125,36 @@ def dense_factors(nchan):
     save_json_matrix refuses dense output above DENSE_MAX)."""
     n = int(nchan)
     return [f for f in CANDIDATE_FACTORS if n % f == 0 and n // f <= DENSE_MAX]
+
+
+def rebin_factors(nchan):
+    """X / Y rebin factors offered for the .mtx, the sparse JSON and Open
+    result: the CANDIDATE_FACTORS that divide nchan, so no bin is ragged."""
+    return dividing_factors(nchan, CANDIDATE_FACTORS)
+
+
+def factor_pair(factor):
+    """(fx, fy) of a factor given as one int (both axes) or a pair."""
+    if isinstance(factor, (tuple, list)):
+        return int(factor[0]), int(factor[1])
+    return int(factor), int(factor)
+
+
+def dense_suffix(factor):
+    """The dense JSON's file-name tag: '_x<f>' (also for x1, as 7.0.0
+    wrote it) or '_x<fx>y<fy>' when X and Y differ."""
+    fx, fy = factor_pair(factor)
+    return binning_suffix(fx, fy) or "_x1"
+
+
+def rebin_result(sparse, fx, fy):
+    """A SparseMatrix rebinned by (fx, fy) -- exact block sums of its
+    cells, never dense; the factors must divide the shape."""
+    if (int(fx), int(fy)) == (1, 1):
+        return sparse
+    shape, idx, vals, _left = rebin_sparse(sparse.shape, sparse.index, sparse.values,
+                                           fx, fy, exact=True)
+    return SparseMatrix(tuple(shape), idx, vals)
 
 
 def file_run_id(path, run_info):
@@ -157,19 +208,22 @@ class OutputChoice:
     base: str
     write_mtx: bool = True
     write_sparse: bool = True
-    dense_factor: object = None     # int, or None for no dense JSON
+    dense_factor: object = None     # int or (fx, fy), or None for no dense JSON
+    rebin: tuple = (1, 1)           # (fx, fy) of the .mtx, sparse JSON, Open result
 
     def files(self):
         """[(kind, Path)] in writing order; kind is 'mtx', 'sparse' or
-        'dense'."""
+        'dense'. A rebinned .mtx / sparse JSON carries its binning in the
+        name (binning_suffix), the dense JSON its compression."""
         out = []
         folder = Path(self.folder)
+        tag = binning_suffix(*self.rebin)
         if self.write_mtx:
-            out.append(("mtx", folder / f"{self.base}.mtx"))
+            out.append(("mtx", folder / f"{self.base}{tag}.mtx"))
         if self.write_sparse:
-            out.append(("sparse", folder / f"{self.base}.json"))
+            out.append(("sparse", folder / f"{self.base}{tag}.json"))
         if self.dense_factor is not None:
-            out.append(("dense", folder / f"{self.base}_x{int(self.dense_factor)}.json"))
+            out.append(("dense", folder / f"{self.base}{dense_suffix(self.dense_factor)}.json"))
         return out
 
 
@@ -178,6 +232,7 @@ class SortOutcome:
     prompt: object = None           # listmode_sort.MatrixSort
     random: object = None
     result: object = None           # SparseMatrix, float S
+    variance: object = None         # SparseMatrix, Var(S) = P + w**2 R
     n_prompt_pairs: int = 0         # pairs in the prompt window
     n_random_pairs: int = 0
     w: float = 0.0
@@ -215,12 +270,18 @@ def channel_name(channel):
     return f"CH{int(channel)}"
 
 
-def _meta(session, outcome, compression):
+def _meta(session, outcome, compression, compression_y=None):
+    """The metadata block of a written JSON. `compression` is X's factor
+    (and Y's unless `compression_y` is given); both are recorded per axis,
+    and `compression` keeps X's for 7.0.0 readers."""
     s = session
     gain = None if s.gain_skipped or s.gain is None else list(s.gain.coefficients)
     x_name, y_name = channel_name(s.x_channel), channel_name(s.y_channel)
+    fy = int(compression if compression_y is None else compression_y)
     meta = {
         "compression": int(compression),
+        "compression_x": int(compression),
+        "compression_y": fy,
         "source_run": {"path": None if s.path is None else str(s.path),
                        "run_id": run_id(s)},
         "windows": {"unit": "ps",
@@ -239,9 +300,11 @@ def _meta(session, outcome, compression):
         "axes": {"x": x_name, "y": y_name},
         "nchan": int(s.nchan),
         "subtraction": "S = P - w * R",
+        "variance": "Var = P + w^2 * R per cell, in the \"variance\" member",
         "totals": {"prompt": int(outcome.prompt.matrix.total()),
                    "random": int(outcome.random.matrix.total()),
-                   "net": float(outcome.result.total())},
+                   "net": float(outcome.result.total()),
+                   "variance": float(outcome.variance.total())},
         "pairs_in_windows": {"prompt": int(outcome.n_prompt_pairs),
                              "random": int(outcome.n_random_pairs)},
         "dropped": {"prompt": int(outcome.prompt.dropped),
@@ -376,11 +439,18 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
         del singles
     outcome.prompt, outcome.random = prompt, random
     outcome.result = subtract(outcome.prompt.matrix, outcome.random.matrix, outcome.w)
+    outcome.variance = subtraction_variance(outcome.prompt.matrix,
+                                            outcome.random.matrix, outcome.w)
     outcome.meta = _meta(s, outcome, 1)
     progress(sort_units, total)
 
     done = sort_units
-    S = outcome.result
+    fx, fy = (int(v) for v in choice.rebin)
+    # The .mtx and the sparse JSON at the chosen binning: block sums of
+    # the sparse S and Var, exact, never dense.
+    S = rebin_result(outcome.result, fx, fy)
+    V = rebin_result(outcome.variance, fx, fy)
+    binned_meta = _meta(s, outcome, fx, fy)
     for kind, path in files:
         try:
             if kind == "mtx":
@@ -390,18 +460,23 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
                 def mtx_progress(rows, nrows, base=base):
                     progress(base + (800 * rows // max(nrows, 1)), total)
                 size = _write_atomically(path, lambda p: save_mtx(
-                    p, (shape, rounded.index, rounded.values), progress=mtx_progress))
+                    p, (S.shape, rounded.index, rounded.values), progress=mtx_progress))
                 done += 800
             elif kind == "sparse":
                 size = _write_atomically(path, lambda p: save_json_matrix(
-                    p, (shape, S.index, S.values), outcome.meta, layout="sparse"))
+                    p, (S.shape, S.index, S.values), binned_meta, layout="sparse",
+                    variance=(V.shape, V.index, V.values)))
                 done += 50
             else:
-                f = int(choice.dense_factor)
-                dense = compress_matrix((shape, S.index, S.values), f)
-                meta = dict(outcome.meta, compression=f)
+                dfx, dfy = factor_pair(choice.dense_factor)
+                full = outcome.result
+                dense = compress_matrix((shape, full.index, full.values), dfx, dfy)
+                var = outcome.variance
+                dense_var = compress_matrix((shape, var.index, var.values.astype(np.float64)),
+                                            dfx, dfy).astype(np.float64)
+                meta = _meta(s, outcome, dfx, dfy)
                 size = _write_atomically(path, lambda p: save_json_matrix(
-                    p, dense, meta, layout="dense"))
+                    p, dense, meta, layout="dense", variance=dense_var))
                 done += 50
         except Exception as exc:
             outcome.error = f"Writing {path.name} failed: {exc}"
@@ -450,11 +525,35 @@ class ListModeOutputDialog(StepDialog):
         formats = QGroupBox(f"Files (asymmetric matrix, X = {x_name}, "
                             f"Y = {y_name}, {nchan} × {nchan} channels)")
         fl = QVBoxLayout(formats)
+        # Rebinning, X and Y independently (7.0.1): the .mtx, the sparse
+        # JSON and Open result are written / opened at this binning.
+        rebin_row = QHBoxLayout()
+        rebin_row.addWidget(QLabel("Rebin X by"))
+        self.x_rebin_combo = QComboBox()
+        rebin_row.addWidget(self.x_rebin_combo)
+        rebin_row.addWidget(QLabel("and Y by"))
+        self.y_rebin_combo = QComboBox()
+        rebin_row.addWidget(self.y_rebin_combo)
+        for f in rebin_factors(nchan):
+            self.x_rebin_combo.addItem(f"×{f}", f)
+            self.y_rebin_combo.addItem(f"×{f}", f)
+        tip = ("Sum this many ADC channels into one bin on each axis, for the "
+               ".mtx, the sparse JSON and Open result. Counts and their "
+               "variance are summed exactly; a bin of f channels sits at their "
+               "mean channel, so peaks keep their ADC channel.")
+        self.x_rebin_combo.setToolTip(tip)
+        self.y_rebin_combo.setToolTip(tip)
+        self.rebin_label = QLabel()
+        rebin_row.addWidget(self.rebin_label)
+        rebin_row.addStretch(1)
+        fl.addLayout(rebin_row)
         self.mtx_check = QCheckBox(
-            ".mtx – full resolution; integer cells, so each value is "
-            "stochastically rounded (seeded; every cell keeps its expected value)")
+            ".mtx – at that binning; integer cells, so each value is "
+            "stochastically rounded (seeded; every cell keeps its expected "
+            "value); no room for the variance")
         self.sparse_check = QCheckBox(
-            "Sparse JSON – full resolution, exact values (read by SpectraTools)")
+            "Sparse JSON – at that binning, exact values and their variance "
+            "(read by SpectraTools)")
         self.mtx_check.setChecked(True)
         self.sparse_check.setChecked(True)
         fl.addWidget(self.mtx_check)
@@ -462,18 +561,26 @@ class ListModeOutputDialog(StepDialog):
         dense_row = QHBoxLayout()
         self.dense_check = QCheckBox("Dense CoMPASS-style JSON, compressed by")
         self.factor_combo = QComboBox()
+        # Y's own compression (7.0.1); "same as X" keeps 7.0.0's one factor.
+        self.dense_y_combo = QComboBox()
+        self.dense_y_combo.addItem("same on Y", None)
         factors = dense_factors(nchan)
         for f in factors:
             self.factor_combo.addItem(f"×{f}  ({nchan // f} × {nchan // f})", f)
+            self.dense_y_combo.addItem(f"×{f} on Y ({nchan // f})", f)
         if PREFERRED_FACTOR in factors:
             self.factor_combo.setCurrentIndex(factors.index(PREFERRED_FACTOR))
         if not factors:
             self.dense_check.setEnabled(False)
             self.factor_combo.setEnabled(False)
+            self.dense_y_combo.setEnabled(False)
             self.dense_check.setToolTip(
                 f"No factor divides {nchan} into at most {DENSE_MAX} bins per axis.")
+        self.dense_y_combo.setToolTip(
+            "Y's compression factor, when it should differ from X's.")
         dense_row.addWidget(self.dense_check)
         dense_row.addWidget(self.factor_combo)
+        dense_row.addWidget(self.dense_y_combo)
         dense_row.addStretch(1)
         fl.addLayout(dense_row)
         self.body.addWidget(formats)
@@ -526,6 +633,9 @@ class ListModeOutputDialog(StepDialog):
         for check in (self.mtx_check, self.sparse_check, self.dense_check):
             check.toggled.connect(self._options_changed)
         self.factor_combo.currentIndexChanged.connect(self._options_changed)
+        self.dense_y_combo.currentIndexChanged.connect(self._options_changed)
+        self.x_rebin_combo.currentIndexChanged.connect(self._options_changed)
+        self.y_rebin_combo.currentIndexChanged.connect(self._options_changed)
         self.folder_edit.textChanged.connect(self._options_changed)
         self.base_edit.textChanged.connect(self._options_changed)
         self.next_button.setText("Sort and Save")
@@ -537,17 +647,35 @@ class ListModeOutputDialog(StepDialog):
             self.folder_edit.setText(folder)
 
     # ------------------------------------------------------------ options
+    def rebin(self):
+        """(fx, fy) chosen for the .mtx, the sparse JSON and Open result."""
+        fx = self.x_rebin_combo.currentData()
+        fy = self.y_rebin_combo.currentData()
+        return (1 if fx is None else int(fx)), (1 if fy is None else int(fy))
+
+    def dense_choice(self):
+        """The dense JSON's factor: an int for one factor on both axes (as
+        in 7.0.0), (fx, fy) when Y's differs; None when not ticked."""
+        if not (self.dense_check.isChecked() and self.factor_combo.count()):
+            return None
+        fx = int(self.factor_combo.currentData())
+        fy = self.dense_y_combo.currentData()
+        if fy is None or int(fy) == fx:
+            return fx
+        return fx, int(fy)
+
     def choice(self):
-        dense = None
-        if self.dense_check.isChecked() and self.factor_combo.count():
-            dense = int(self.factor_combo.currentData())
         return OutputChoice(Path(self.folder_edit.text().strip()),
                             self.base_edit.text().strip(),
                             self.mtx_check.isChecked(), self.sparse_check.isChecked(),
-                            dense)
+                            self.dense_choice(), self.rebin())
 
     def _options_changed(self, *_):
         self.factor_combo.setEnabled(self.dense_check.isChecked())
+        self.dense_y_combo.setEnabled(self.dense_check.isChecked())
+        n = int(self.session.nchan)
+        fx, fy = self.rebin()
+        self.rebin_label.setText(f"→ {n // fx:,} × {n // fy:,} bins (X × Y)")
         files = self.choice().files()
         self.planned_label.setText(
             "\n".join(str(p) for _k, p in files) if files else "(nothing ticked)")
@@ -571,6 +699,8 @@ class ListModeOutputDialog(StepDialog):
             "dense": self.dense_check.isChecked(),
             "factor": (int(self.factor_combo.currentData())
                        if self.factor_combo.count() else None),
+            "dense_y": self.dense_y_combo.currentData(),
+            "rebin": list(self.rebin()),
         }
 
     def _restore_options(self, options):
@@ -583,6 +713,14 @@ class ListModeOutputDialog(StepDialog):
         index = self.factor_combo.findData(options.get("factor"))
         if index >= 0:
             self.factor_combo.setCurrentIndex(index)
+        index = self.dense_y_combo.findData(options.get("dense_y"))
+        if index >= 0:
+            self.dense_y_combo.setCurrentIndex(index)
+        fx, fy = options.get("rebin", (1, 1))
+        for combo, f in ((self.x_rebin_combo, fx), (self.y_rebin_combo, fy)):
+            index = combo.findData(int(f))
+            if index >= 0:
+                combo.setCurrentIndex(index)
 
     def _problem(self, choice):
         if not choice.files():
@@ -594,6 +732,11 @@ class ListModeOutputDialog(StepDialog):
                     "(it names files in the folder above).")
         if not str(choice.folder) or not Path(choice.folder).is_dir():
             return f"The folder {choice.folder} does not exist."
+        names = [p.name for _k, p in choice.files()]
+        if len(set(names)) != len(names):
+            return ("The sparse and the dense JSON would both be called "
+                    f"{max(set(names), key=names.count)}: they are at the same "
+                    "binning. Untick one, or choose another factor for one of them.")
         return None
 
     # ------------------------------------------------------------ sorting
@@ -644,6 +787,7 @@ class ListModeOutputDialog(StepDialog):
         s.prompt_matrix = outcome.prompt.matrix
         s.random_matrix = outcome.random.matrix
         s.result_matrix = outcome.result
+        s.result_variance = outcome.variance
         s.dropped = outcome.dropped
         s.file_counts = [dict(f) for f in outcome.per_file]
         s.summed_singles = outcome.summed_singles
@@ -714,6 +858,12 @@ class ListModeOutputDialog(StepDialog):
             f"× {r_total:,} = {float(o.result.total()):,.2f}.",
             f"Dropped off the edge in total: {o.dropped:,}.   Seed: {o.seed}.",
         ]
+        if o.variance is not None:
+            lines.append(
+                f"Variance of the net, P + w² R summed over the cells: "
+                f"{float(o.variance.total()):,.2f} (σ = "
+                f"{float(o.variance.total()) ** 0.5:,.2f}); stored in each JSON, "
+                f"not in the .mtx.")
         if o.written:
             lines.append("Written:")
             lines += [f"    {p}  ({_size(n)})" for p, n in o.written]
@@ -723,25 +873,43 @@ class ListModeOutputDialog(StepDialog):
 
     # ------------------------------------------------------------ opening
     def _compression_offer(self):
+        """The dense JSON's factor (int, or (fx, fy)) to offer as the
+        smaller alternative in Open result, or None: not ticked, x1, or
+        the same binning as the rebinned result itself."""
         choice = self.choice()
-        return choice.dense_factor if choice.dense_factor not in (None, 1) else None
+        dense = choice.dense_factor
+        if dense is None or factor_pair(dense) in ((1, 1), tuple(choice.rebin)):
+            return None
+        return dense
 
     def _ask_open(self, full_bytes, factor):
-        """'full', 'compressed' or None (cancel)."""
+        """'full' (the result at the chosen binning), 'compressed' (the
+        dense JSON's) or None (cancel)."""
         box = QMessageBox(self)
         box.setWindowTitle("Open result")
         box.setIcon(QMessageBox.Icon.Warning)
         n = int(self.session.nchan)
-        text = (f"The full-resolution result is {n:,} × {n:,} cells; as a "
-                f"dense float64 matrix it needs {_size(full_bytes)} of memory.")
+        rx, ry = self.rebin()
+        if (rx, ry) == (1, 1):
+            text = (f"The full-resolution result is {n:,} × {n:,} cells; as a "
+                    f"dense float64 matrix it needs {_size(full_bytes)} of memory.")
+            full_label = "Open full resolution"
+        else:
+            text = (f"The result rebinned {binning_text(rx, ry)} is "
+                    f"{n // rx:,} × {n // ry:,} cells; as a dense float64 matrix "
+                    f"it needs {_size(full_bytes)} of memory.")
+            full_label = f"Open rebinned {binning_text(rx, ry)}"
+        if self.session.result_variance is not None:
+            text += (" Its variance (P + w² R per cell) is held beside it, "
+                     "sparse where it is sparse.")
         compressed = None
         if factor:
-            m = n // factor
-            text += (f"\n\nThe ×{factor} compressed version ({m:,} × {m:,}) "
-                     f"needs {_size(m * m * 8)}.")
-            compressed = box.addButton(f"Open ×{factor} compressed",
+            fx, fy = factor_pair(factor)
+            text += (f"\n\nThe {binning_text(fx, fy)} compressed version "
+                     f"({n // fx:,} × {n // fy:,}) needs {_size((n // fx) * (n // fy) * 8)}.")
+            compressed = box.addButton(f"Open {binning_text(fx, fy)} compressed",
                                        QMessageBox.ButtonRole.AcceptRole)
-        full = box.addButton("Open full resolution", QMessageBox.ButtonRole.AcceptRole)
+        full = box.addButton(full_label, QMessageBox.ButtonRole.AcceptRole)
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(compressed or full)
         box.setText(text)
@@ -765,19 +933,24 @@ class ListModeOutputDialog(StepDialog):
             QMessageBox.warning(self, "Open result",
                                 "No main window to open the matrix in.")
             return None
-        n = int(S.shape[0]) * int(S.shape[1])
-        full_bytes = n * 8
+        V = s.result_variance
+        rx, ry = self.rebin()
+        ny, nx = int(S.shape[0]), int(S.shape[1])
+        full_bytes = (ny // ry) * (nx // rx) * 8
         factor = self._compression_offer()
         how = "full"
         if full_bytes >= OPEN_WARN_BYTES:
             how = self._ask_open(full_bytes, factor)
             if how is None:
                 return None
-        if how == "compressed":
-            m = (int(S.shape[0]) // factor) * (int(S.shape[1]) // factor)
-            needed = m * 8 + OPEN_OVERHEAD_BYTES
-        else:
-            needed = full_bytes + OPEN_OVERHEAD_BYTES
+        fx, fy = factor_pair(factor) if how == "compressed" else (rx, ry)
+        shape = (ny // fy, nx // fx)
+        needed = shape[0] * shape[1] * 8 + OPEN_OVERHEAD_BYTES
+        if V is not None:
+            # The variance doubles a dense panel's memory; a sparse one
+            # costs per stored cell (matrix_variance). P + w² R has at most
+            # as many cells as at full resolution.
+            needed += variance_bytes(shape, min(len(V.index), shape[0] * shape[1]))
         problem = system_memory.shortfall_message(
             "Opening the result in a Matrix panel", needed)
         if problem:
@@ -785,14 +958,24 @@ class ListModeOutputDialog(StepDialog):
             return None
         name = self.choice().base or default_base_name(s)
         try:
-            if how == "compressed":
-                matrix = compress_matrix((S.shape, S.index, S.values), factor)
-                matrix = matrix.astype(np.float64, copy=False)
-                axis = axis_for_compression(factor)
-                s.open_matrix(f"{name} (×{factor})", matrix, (axis, axis))
+            if how == "compressed" and fx == fy:
+                label = f"{name} (×{fx})"
             else:
+                label = f"{name}{binning_suffix(fx, fy)}"
+            if (fx, fy) == (1, 1):
                 matrix = to_dense(S, dtype=np.float64)
-                s.open_matrix(name, matrix, (None, None))
+            else:
+                matrix = compress_matrix((S.shape, S.index, S.values), fx, fy)
+                matrix = matrix.astype(np.float64, copy=False)
+            axes = (axis_for_compression(fx), axis_for_compression(fy))
+            if V is None:
+                s.open_matrix(label, matrix, axes)
+            else:
+                binned = rebin_result(V, fx, fy)
+                variance = CellVariance.from_sparse(binned.shape, binned.index,
+                                                    binned.values)
+                del binned
+                s.open_matrix(label, matrix, axes, variance=variance)
         except MemoryError:
             QMessageBox.warning(self, "Open result",
                                 "Not enough memory to open the matrix.")

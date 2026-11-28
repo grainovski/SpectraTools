@@ -19,7 +19,12 @@ from PySide6.QtWidgets import (
 )
 
 from fit_mode import FitModeController, is_bare_key_event
-from matrix_cut import compute_projection
+from matrix_cut import compute_projection, projection_variance
+from matrix_rebin import (
+    RebinError, binning_suffix, binning_text, check_factors, rebin_dense,
+    rebinned_axis, rebinned_shape,
+)
+from matrix_variance import as_cell_variance, estimate_bytes as variance_bytes
 from matrix_symmetrize import (
     SymmetrizeError, check_symmetrizable, holds_whole_counts, symmetrize,
 )
@@ -36,6 +41,7 @@ from spectrum import (
     LoadedSpectrum, next_color, pan_button_is_active, panned_xlim,
 )
 from theme import refresh_builtin_toolbar_icons, style_axes, style_nav_toolbar_palette
+import system_memory
 
 # The projection trace's colour in dark theme. Pinned rather than taken
 # from next_color(0, "dark"), which is TV's yellow: this panel has always
@@ -49,6 +55,23 @@ CUT_REGION_ALPHA = 0.25
 BG_REGION_COLOR = "tab:green"
 BG_REGION_ALPHA = 0.3
 ZOOM_FACTOR = 1.5
+
+#: What a Rebin... result needs beyond its matrix and variance (the
+#: panel's own share; see listmode_output_dialog.OPEN_OVERHEAD_BYTES).
+REBIN_OVERHEAD_BYTES = 128 * 2**20
+
+#: Why a matrix with a per-cell variance is folded only as it stands.
+VARIANCE_NEEDS_IDENTITY = (
+    "This matrix carries a per-cell variance (P + w² R, from Sort List-Mode "
+    "γγ Data), which can only be carried through the fold as it stands: "
+    "rebinning Y onto X's scale moves whole counts at random. Its axes must "
+    "already share one scale -- true for a Sort List-Mode result, whose CH1 "
+    "was gain-matched onto CH0 -- and it is folded exactly as S = M + Mᵀ, "
+    "with the variance V + Vᵀ.")
+
+
+def _axis_width(axis):
+    return 1.0 if axis is None else float(axis.width)
 
 
 class MatrixCutState:
@@ -209,9 +232,10 @@ class _SymmetrizeWorker(QThread):
     succeeded = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, matrix, a, b, parent=None):
+    def __init__(self, matrix, a, b, parent=None, variance=None):
         super().__init__(parent)
         self._matrix, self._a, self._b = matrix, a, b
+        self._variance = variance
 
     def run(self):
         # Looked up at call time, so a test can substitute the module's
@@ -221,9 +245,14 @@ class _SymmetrizeWorker(QThread):
         # 16384^2 float matrix is 2 GiB, and a reference held here kept it
         # alive after its panel was closed.
         matrix, self._matrix = self._matrix, None
+        variance, self._variance = self._variance, None
         try:
             result = symmetrize(matrix, self._a, self._b,
                                 progress=self.progressed.emit)
+            # The variance folds like the counts: V + Vᵀ (only the
+            # identity fold reaches here with one; see the panel).
+            result = tuple(result) + (
+                None if variance is None else variance.folded(),)
         except SymmetrizeError as exc:
             self.failed.emit(str(exc))
             return
@@ -233,7 +262,7 @@ class _SymmetrizeWorker(QThread):
                 "three copies of it at once.")
             return
         finally:
-            del matrix
+            del matrix, variance
         self.succeeded.emit(result)
 
 
@@ -248,7 +277,8 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
     window. Coexists with MainWindow -- activating one disables, but
     does not close, the other (wired in Task 6)."""
 
-    def __init__(self, main_window, path, matrix=None, symmetric_diagonal=None, axes=None):
+    def __init__(self, main_window, path, matrix=None, symmetric_diagonal=None, axes=None,
+                 variance=None):
         super().__init__()
         self.main_window = main_window
         self.path = path
@@ -271,10 +301,25 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         # the original synchronous behaviour, which every direct
         # construction (including the tests) still relies on.
         self.matrix = load_mtx(path) if matrix is None else matrix
+        # The per-cell variance (7.0.1), when the matrix has one: Var =
+        # P + w² R of a random-subtracted sort, from Open result or a
+        # SpectraTools JSON, and what Rebin... and Symmetrize... make of
+        # it. A matrix_variance.CellVariance -- a scipy CSR array where it
+        # is sparse (a 16384² sort result), dense otherwise. Projections
+        # and cuts then take their variance from it instead of the counts;
+        # None (.mtx, ROOT, CoMPASS, 7.0.0 JSON) leaves them as they were.
+        self.variance = (None if variance is None
+                         else as_cell_variance(variance, np.shape(self.matrix)))
         self.projections = {
             "x": compute_projection(self.matrix, "x"),
             "y": compute_projection(self.matrix, "y"),
         }
+        self.projection_variances = {}
+        if self.variance is not None:
+            symmetrized = self.symmetric_diagonal is not None
+            self.projection_variances = {
+                a: projection_variance(self.variance, a, symmetrized=symmetrized)
+                for a in ("x", "y")}
         self.working_axis = "x"
         self._rebuild_spectra()
         # A list, not a single attribute -- MatrixHeatmapWindow is a
@@ -362,6 +407,20 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
             "first put on X's scale")
         self.symmetrize_button.clicked.connect(self._open_symmetrize_dialog)
 
+        self.rebin_button = QPushButton("Rebin...")
+        self.rebin_button.setToolTip(
+            "Sum blocks of bins, X and Y by their own factors, into a new "
+            "matrix in a new window")
+        self.rebin_button.clicked.connect(self._open_rebin_dialog)
+
+        # Says where the error bars of projections and cuts come from.
+        self.variance_label = QLabel("Variance: P + w²R")
+        self.variance_label.setToolTip(
+            "This matrix carries its per-cell variance (P + w² R of the "
+            "random subtraction). Projections and cuts take their error bars "
+            "from it instead of from the counts.")
+        self.variance_label.setVisible(self.variance is not None)
+
         if self.symmetric_diagonal is not None:
             # X and Y are identical by construction, so offering both would
             # only invite the question of which one to use.
@@ -380,6 +439,8 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         top_bar.addWidget(self.activate_cut_button)
         top_bar.addWidget(self.heatmap_button)
         top_bar.addWidget(self.symmetrize_button)
+        top_bar.addWidget(self.rebin_button)
+        top_bar.addWidget(self.variance_label)
 
         container = QWidget()
         layout = QVBoxLayout(container)
@@ -468,7 +529,8 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         # process's cwd instead of next to this real matrix file.
         root, ext = os.path.splitext(self.path)
         path = f"{root}_{self.working_axis}_projection{ext}"
-        spectrum = LoadedSpectrum(path, data, color=self._projection_color())
+        spectrum = LoadedSpectrum(path, data, color=self._projection_color(),
+                                  variance=self.projection_variances.get(self.working_axis))
         spectrum.axis = self.channel_axes[self.working_axis]
         spectrum.active = True
         self.spectra = [spectrum]
@@ -805,6 +867,9 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         result, variance = compute_cut_with_variance(
             self.matrix, self.working_axis, state.cut_regions, state.bg_regions,
             diagonal_twice=self.symmetric_diagonal,
+            # The matrix's own per-cell variance when it has one (7.0.1):
+            # Var(net) = Var(cut) + f² Var(bg) summed from it.
+            cell_variance=self.variance,
         )
         # Path-shaped, not a free-form label -- same rationale and same
         # fix shape as _rebuild_spectra's own path construction above.
@@ -854,9 +919,28 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         self.main_window._add_combined_spectrum(
             path, result, variance=variance, axis=self.channel_axes[other])
 
+    def _binning_mismatch(self):
+        """The reason Symmetrize refuses a matrix whose X and Y are binned
+        differently (Rebin... with unequal factors, or a ROOT matrix whose
+        axes have different bin widths), or None. S = M + Mᵀ adds cell
+        (i, j) to cell (j, i), which only means something when bin i of X
+        and bin i of Y span the same number of channels."""
+        wx = _axis_width(self.channel_axes["x"])
+        wy = _axis_width(self.channel_axes["y"])
+        if abs(wx - wy) <= 1e-9 * max(wx, wy):
+            return None
+        return (f"X and Y are binned differently ({wx:g} and {wy:g} channels "
+                f"per bin), so the matrix cannot be mirrored onto itself. "
+                f"Rebin the original matrix with the same factor on X and Y "
+                f"first, then symmetrize that.")
+
     def _open_symmetrize_dialog(self):
         """Symmetrize...: refuse with the reason, or ask how Y is put on X's
         scale and build the symmetric matrix in a new panel."""
+        mismatch = self._binning_mismatch()
+        if mismatch is not None:
+            QMessageBox.information(self, "Cannot symmetrize", mismatch)
+            return
         try:
             check_symmetrizable(self.matrix)
         except SymmetrizeError as exc:
@@ -864,11 +948,21 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
             return
         from symmetrize_dialog import SymmetrizeDialog
 
+        whole = holds_whole_counts(self.matrix)
+        extra = {}
+        if self.variance is not None:
+            # A variance only survives the identity fold.
+            if whole:
+                extra = {"identity_note": VARIANCE_NEEDS_IDENTITY}
+            whole = False
         dialog = SymmetrizeDialog(
             self, self.projections["x"], self.projections["y"],
             axes=(self.channel_axes["x"], self.channel_axes["y"]),
-            whole_counts=holds_whole_counts(self.matrix))
+            whole_counts=whole, **extra)
         if not dialog.exec() or dialog.mapping is None:
+            return
+        if self.variance is not None and tuple(dialog.mapping) != (0.0, 1.0):
+            QMessageBox.information(self, "Cannot symmetrize", VARIANCE_NEEDS_IDENTITY)
             return
         result, error = self._run_symmetrize(*dialog.mapping)
         if error is not None:
@@ -893,7 +987,7 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         dialog.setValue(0)
 
         outcome = {"result": None, "error": None}
-        worker = _SymmetrizeWorker(self.matrix, a, b, self)
+        worker = _SymmetrizeWorker(self.matrix, a, b, self, variance=self.variance)
 
         def on_progress(done, total):
             if total:
@@ -917,20 +1011,30 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
     def _symmetrize_with(self, a, b):
         """Fold this matrix into S = M' + M'.T (Y mapped by x = a + b*y),
         synchronously, and open it in a new panel. The seam tests use: no
-        thread, no modal loop. Returns the new panel."""
-        return self._open_symmetrized(*symmetrize(self.matrix, a, b))
+        thread, no modal loop. Returns the new panel. Refuses (SymmetrizeError)
+        what the dialog path refuses: unequal binnings, and a matrix with a
+        variance under any map but the identity."""
+        mismatch = self._binning_mismatch()
+        if mismatch is not None:
+            raise SymmetrizeError(mismatch)
+        if self.variance is not None and (a, b) != (0.0, 1.0):
+            raise SymmetrizeError(VARIANCE_NEEDS_IDENTITY)
+        folded = None if self.variance is None else self.variance.folded()
+        return self._open_symmetrized(*symmetrize(self.matrix, a, b), folded)
 
-    def _open_symmetrized(self, matrix, diagonal, lost):
-        """Open the folded matrix in a new panel; report dropped counts."""
+    def _open_symmetrized(self, matrix, diagonal, lost, variance=None):
+        """Open the folded matrix in a new panel; report dropped counts.
+        `variance` is the folded V + Vᵀ when this matrix carries one."""
         # The real extension stays last, for the same reason as the cut
         # and projection paths: fit_export.auto_log_path splits on the last
         # dot of the basename.
         root, ext = os.path.splitext(self.path)
         # Y was put on X's scale, so both axes of S are X's.
         x_axis = self.channel_axes["x"]
+        extra = {} if variance is None else {"variance": variance}
         panel = self.main_window._open_matrix_panel(
             f"{root}_sym{ext}", matrix=matrix, symmetric_diagonal=diagonal,
-            axes=(x_axis, x_axis))
+            axes=(x_axis, x_axis), **extra)
         if lost:
             total = int(self.matrix.sum())
             QMessageBox.information(
@@ -938,6 +1042,92 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
                 f"{lost} counts ({100.0 * lost / total:.2f}% of {total}) fell "
                 f"outside the matrix once Y was put on X's scale, and were "
                 f"left out.")
+        return panel
+
+    # ------------------------------------------------------------ Rebin...
+    def _rebin_problem(self, fx, fy):
+        """Why (fx, fy) cannot be applied to this matrix, or None: a bad
+        factor, unequal factors on a symmetrized matrix, or not enough
+        memory for the result (matrix, plus its variance when it has one)."""
+        try:
+            fx, fy = check_factors(np.shape(self.matrix), fx, fy)
+        except RebinError as exc:
+            return str(exc)
+        if self.symmetric_diagonal is not None and fx != fy:
+            return ("This matrix is symmetrized, so it can only be rebinned "
+                    "with the same factor on X and Y (it then stays symmetric).")
+        ny, nx = rebinned_shape(np.shape(self.matrix), fx, fy)
+        needed = ny * nx * 8 + REBIN_OVERHEAD_BYTES
+        if self.variance is not None:
+            needed += variance_bytes((ny, nx), min(self.variance.nnz, ny * nx))
+        return system_memory.shortfall_message(
+            f"Rebinning to {nx:,} x {ny:,} cells", needed)
+
+    def _rebin_arrays(self, fx, fy, progress=None):
+        """(rebinned matrix, counts left out, rebinned variance or None)."""
+        matrix, left_out = rebin_dense(self.matrix, fx, fy, progress=progress)
+        variance = None if self.variance is None else self.variance.rebinned(fx, fy)
+        return matrix, left_out, variance
+
+    def _open_rebin_dialog(self):
+        """Rebin...: ask for the X and Y factors, rebin on a worker thread
+        behind a progress dialog, and open the result in a new panel."""
+        try:
+            from listmode_session import run_with_progress
+            from rebin_dialog import RebinDialog
+
+            dialog = RebinDialog(
+                self, np.shape(self.matrix),
+                axes=(self.channel_axes["x"], self.channel_axes["y"]),
+                symmetrized=self.symmetric_diagonal is not None)
+            if not dialog.exec() or dialog.factors is None:
+                return None
+            fx, fy = dialog.factors
+            problem = self._rebin_problem(fx, fy)
+            if problem:
+                QMessageBox.warning(self, "Cannot rebin", problem)
+                return None
+            result, error = run_with_progress(
+                self, "Rebin Matrix", "Rebinning the matrix…",
+                lambda progress: self._rebin_arrays(fx, fy, progress))
+            if error is not None:
+                QMessageBox.warning(self, "Could not rebin", error)
+                return None
+            return self._open_rebinned(fx, fy, *result)
+        except Exception as exc:  # a slot must never swallow it
+            QMessageBox.critical(self, "Rebin Matrix", f"{type(exc).__name__}: {exc}")
+            return None
+
+    def _rebin_with(self, fx, fy):
+        """Rebin synchronously and open the result: the seam tests use.
+        Raises RebinError for what the dialog path would refuse."""
+        problem = self._rebin_problem(fx, fy)
+        if problem:
+            raise RebinError(problem)
+        return self._open_rebinned(fx, fy, *self._rebin_arrays(fx, fy))
+
+    def _open_rebinned(self, fx, fy, matrix, left_out, variance):
+        """The rebinned matrix in a new panel, each axis on its own
+        rebinned ChannelAxis. A symmetrized source (equal factors only)
+        gives a symmetrized result: its D is diag(S')/2, as for any
+        S = M + Mᵀ. Counts left out in a remainder are reported."""
+        root, ext = os.path.splitext(self.path)
+        axes = (rebinned_axis(self.channel_axes["x"], fx),
+                rebinned_axis(self.channel_axes["y"], fy))
+        diagonal = None
+        if self.symmetric_diagonal is not None:
+            d = np.diag(matrix)
+            diagonal = d // 2 if d.dtype.kind in "iu" else d / 2.0
+        extra = {} if variance is None else {"variance": variance}
+        panel = self.main_window._open_matrix_panel(
+            f"{root}{binning_suffix(fx, fy)}{ext}", matrix=matrix,
+            symmetric_diagonal=diagonal, axes=axes, **extra)
+        if left_out:
+            QMessageBox.information(
+                panel, "Rebinned",
+                f"Rebinned {binning_text(fx, fy)}. The last bins of an axis "
+                f"that do not fill a whole new bin were left out; they held "
+                f"{left_out:g} counts.")
         return panel
 
     def _open_heatmap(self):
@@ -1020,3 +1210,5 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         # closed first.
         self.matrix = None
         self.projections = {}
+        self.variance = None
+        self.projection_variances = {}

@@ -18,7 +18,7 @@ from matrix_symmetrize import (
 
 class SymmetrizeDialog(QDialog):
     def __init__(self, parent, projection_x, projection_y, axes=None,
-                 whole_counts=True):
+                 whole_counts=True, identity_note=None):
         super().__init__(parent)
         self.setWindowTitle("Symmetrize Matrix")
         self._px, self._py = projection_x, projection_y
@@ -54,7 +54,9 @@ class SymmetrizeDialog(QDialog):
         if not whole_counts:
             self.same_radio.setChecked(True)
             self.match_radio.setEnabled(False)
-            self.signed_note = QLabel(SIGNED_NEEDS_IDENTITY)
+            # identity_note: another reason the fold must be the identity
+            # (a matrix carrying a per-cell variance, 7.0.1).
+            self.signed_note = QLabel(identity_note or SIGNED_NEEDS_IDENTITY)
             self.signed_note.setWordWrap(True)
             layout.addWidget(self.signed_note)
 

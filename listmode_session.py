@@ -66,7 +66,8 @@ class ListModeSession:
 
     # Hand-offs to the main window (set by the controller; may be None
     # in tests). send_spectra(list of (name, numpy array)) and
-    # open_matrix(name, matrix, axes).
+    # open_matrix(name, matrix, axes), with variance=<CellVariance> added
+    # as a keyword when the matrix has one (7.0.1).
     send_spectra: Optional[Callable] = None
     open_matrix: Optional[Callable] = None
 
@@ -107,6 +108,9 @@ class ListModeSession:
     prompt_matrix: Any = None       # listmode_sort.SparseMatrix
     random_matrix: Any = None
     result_matrix: Any = None       # float S = P - w R
+    # Var(S) = P + w**2 R per cell (listmode_sort.subtraction_variance),
+    # float SparseMatrix over P's and R's cells, summed over files (7.0.1).
+    result_variance: Any = None
     dropped: int = 0                # pairs mapped off the matrix edge
     written: list = field(default_factory=list)  # paths written
     # Several files: per-file counts of the last sort (dicts, in file
@@ -174,6 +178,7 @@ class ListModeSession:
             self.prompt_matrix = None
             self.random_matrix = None
             self.result_matrix = None
+            self.result_variance = None
             self.dropped = 0
             self.written = []
             self.file_counts = []

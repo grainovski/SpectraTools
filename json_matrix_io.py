@@ -48,6 +48,21 @@ check unchanged. The block's ``compression`` factor gives the panel the
 right ChannelAxis (axis_for_compression), so a peak in a compressed matrix
 reads at the same ADC channel as in the 16k singles
 ([[feedback_hdtv_axis_convention_for_2d]]).
+
+**7.0.1 additions** (new keys only; a 7.0.0 file reads exactly as before):
+
+* ``compression_x`` / ``compression_y`` in the metadata block: X and Y
+  may be rebinned by different factors. When present they give each
+  axis its own ChannelAxis; ``compression`` is still written (the X
+  factor) because 7.0.0 requires it, and a file without the two keys
+  uses ``compression`` for both axes, as 7.0.0 did.
+* a ``variance`` member: the per-cell variance Var = P + w² R of a
+  random-subtracted matrix (matrix_variance). In the sparse layout it is
+  ``{"x": [...], "y": [...], "v": [...]}`` -- its own cells, because a
+  cell where S = P - w R cancels to zero still has a variance -- and in
+  the dense layout a ``data``-shaped array, ``variance[x][y]`` like
+  ``data``. Only a SpectraTools file's variance is read; it must be
+  finite and non-negative. A .mtx has no room for it.
 """
 
 import json
@@ -101,16 +116,20 @@ def _check_factor(factor):
     return int(factor)
 
 
-def compress_matrix(matrix, factor):
+def compress_matrix(matrix, factor, factor_y=None):
     """Sums `factor` x `factor` blocks of a [y][x] matrix (dense 2-D array,
     or the (shape, flat_indices, values) sparse triple of
     mtx_io.coalesce_sparse) into a dense array of shape (ny/f, nx/f).
+
+    `factor_y` (7.0.1), when given, is Y's own factor and `factor` X's:
+    blocks of factor_y rows x factor columns, shape (ny/fy, nx/fx).
 
     The factor must divide both dimensions: a ragged last bin would hold
     fewer channels and sit off the axis axis_for_compression describes.
     Integer input stays int64, anything else becomes float64. The sparse
     form never builds the full-resolution matrix."""
     f = _check_factor(factor)
+    fy = f if factor_y is None else _check_factor(factor_y)
     if isinstance(matrix, tuple):
         if len(matrix) != 3:
             raise ValueError("a sparse matrix must be given as (shape, flat_indices, values)")
@@ -120,23 +139,45 @@ def compress_matrix(matrix, factor):
         if dense.ndim != 2:
             raise ValueError(f"a matrix must be 2-D (got {dense.ndim}-D)")
         ny, nx = dense.shape
-    if ny % f or nx % f:
+    if ny % fy or nx % f:
+        if fy == f:
+            raise ValueError(
+                f"compression factor {f} does not divide the {ny} x {nx} matrix"
+            )
         raise ValueError(
-            f"compression factor {f} does not divide the {ny} x {nx} matrix"
+            f"compression factors {f} (X) and {fy} (Y) do not divide the "
+            f"{ny} x {nx} matrix"
         )
-    cy, cx = ny // f, nx // f
+    cy, cx = ny // fy, nx // f
     if not isinstance(matrix, tuple):
-        out = dense.reshape(cy, f, cx, f)
+        out = dense.reshape(cy, fy, cx, f)
         out = out.astype(np.int64 if dense.dtype.kind in "iub" else np.float64)
         return out.sum(axis=(1, 3))
     integer = vals.dtype.kind in "iu"
-    target = (idx // nx // f) * cx + (idx % nx) // f
+    target = (idx // nx // fy) * cx + (idx % nx) // f
     out = np.zeros(cy * cx, dtype=np.int64 if integer else np.float64)
     np.add.at(out, target, vals.astype(out.dtype, copy=False))
     return out.reshape(cy, cx)
 
 
 # --- writing --------------------------------------------------------------
+
+
+def meta_factors(meta):
+    """(fx, fy), the X and Y compression factors a metadata block gives:
+    compression_x / compression_y when present (7.0.1), else the one
+    ``compression`` for both axes (7.0.0). (1, 1) for no block."""
+    if not meta:
+        return 1, 1
+    both = meta.get("compression", 1)
+    return (_check_factor(meta.get("compression_x", both)),
+            _check_factor(meta.get("compression_y", both)))
+
+
+def axes_for_meta(meta):
+    """(x_axis, y_axis) as MatrixPanel takes them, from a metadata block."""
+    fx, fy = meta_factors(meta)
+    return axis_for_compression(fx), axis_for_compression(fy)
 
 
 def _check_meta(meta):
@@ -150,6 +191,9 @@ def _check_meta(meta):
         )
     out = dict(meta)
     out["compression"] = _check_factor(out["compression"])
+    for key in ("compression_x", "compression_y"):
+        if key in out:
+            out[key] = _check_factor(out[key])
     out.setdefault("axes", dict(DEFAULT_AXES))
     try:
         json.dumps(out, allow_nan=False)
@@ -195,7 +239,31 @@ def _write_array(fh, values, kind):
     fh.write("]")
 
 
-def save_json_matrix(path, matrix, meta, layout="sparse"):
+def _variance_triple(variance, ny, nx):
+    """The variance to write as (flat indices, values), or None."""
+    if variance is None:
+        return None
+    from matrix_variance import as_cell_variance
+
+    if isinstance(variance, tuple):
+        if len(variance) != 3:
+            raise ValueError("a sparse variance must be given as (shape, flat_indices, values)")
+        vy, vx, idx, vals = coalesce_sparse(*variance)
+        cv_shape = (vy, vx)
+        vals = np.asarray(vals, dtype=np.float64)
+        if vals.size and (not np.all(np.isfinite(vals)) or np.any(vals < 0)):
+            raise ValueError("variance values must be finite and not negative")
+    else:
+        cv = as_cell_variance(variance)
+        cv_shape, idx, vals = cv.to_sparse_triple()
+    if tuple(cv_shape) != (ny, nx):
+        raise ValueError(
+            f"the variance is {cv_shape[1]} x {cv_shape[0]} but the matrix is "
+            f"{nx} x {ny} (X x Y)")
+    return idx, vals
+
+
+def save_json_matrix(path, matrix, meta, layout="sparse", variance=None):
     """Writes a [y][x] matrix (dense 2-D array, integer or float, or the
     sparse triple (shape, flat_indices, values) of mtx_io.coalesce_sparse)
     as JSON, with `meta` stored as the ``spectratools`` block.
@@ -211,7 +279,11 @@ def save_json_matrix(path, matrix, meta, layout="sparse"):
 
     `meta` must hold REQUIRED_META_KEYS; `compression` is the factor the
     matrix was compressed by (1 = full resolution), from which the reader
-    rebuilds the channel axes. Raises ValueError for bad input."""
+    rebuilds the channel axes -- or, when X and Y differ, compression_x
+    and compression_y. `variance` (optional; a dense array, a sparse
+    triple or a matrix_variance.CellVariance of the matrix's shape) is
+    written as the ``variance`` member described in the module docstring.
+    Raises ValueError for bad input."""
     meta = _check_meta(meta)
     if layout not in ("sparse", "dense"):
         raise ValueError(f'layout must be "sparse" or "dense", got {layout!r}')
@@ -226,6 +298,7 @@ def save_json_matrix(path, matrix, meta, layout="sparse"):
         if dense.ndim != 2 or dense.size == 0:
             raise ValueError(f"a matrix must be a non-empty 2-D array (got shape {dense.shape})")
         ny, nx = dense.shape
+    var = _variance_triple(variance, ny, nx)
 
     if layout == "dense":
         if ny > DENSE_MAX or nx > DENSE_MAX:
@@ -240,13 +313,13 @@ def save_json_matrix(path, matrix, meta, layout="sparse"):
             dense[idx] = vals
             dense = dense.reshape(ny, nx)
         kind = _value_kind(dense)
-        f = meta["compression"]
+        fx, fy = meta_factors(meta)
         document_head = {
             "title": meta.get("title", "SpectraTools gamma-gamma matrix"),
             "xaxis": {"label": "ADC channel " + str(meta["axes"].get("x", "")).strip(),
-                      "limits": [0, nx * f], "nBins": nx},
+                      "limits": [0, nx * fx], "nBins": nx},
             "yaxis": {"label": "ADC channel " + str(meta["axes"].get("y", "")).strip(),
-                      "limits": [0, ny * f], "nBins": ny},
+                      "limits": [0, ny * fy], "nBins": ny},
             META_KEY: meta,
         }
         transposed = np.ascontiguousarray(dense.T)      # CoMPASS rows are X
@@ -257,7 +330,19 @@ def save_json_matrix(path, matrix, meta, layout="sparse"):
                 if x:
                     fh.write(",")
                 fh.write("[" + _json_numbers(transposed[x], kind) + "]")
-            fh.write("]}")
+            fh.write("]")
+            if var is not None:
+                vdense = np.zeros(ny * nx, dtype=np.float64)
+                vdense[var[0]] = var[1]
+                vt = np.ascontiguousarray(vdense.reshape(ny, nx).T)
+                del vdense
+                fh.write(', "variance": [')
+                for x in range(nx):
+                    if x:
+                        fh.write(",")
+                    fh.write("[" + _json_numbers(vt[x], _value_kind(vt[x])) + "]")
+                fh.write("]")
+            fh.write("}")
         return
 
     if dense is not None:
@@ -273,6 +358,15 @@ def save_json_matrix(path, matrix, meta, layout="sparse"):
         _write_array(fh, idx // nx, "int")
         fh.write(', "v": ')
         _write_array(fh, vals, kind)
+        if var is not None:
+            vidx, vvals = var
+            fh.write(', "variance": {"x": ')
+            _write_array(fh, vidx % nx, "int")
+            fh.write(', "y": ')
+            _write_array(fh, vidx // nx, "int")
+            fh.write(', "v": ')
+            _write_array(fh, vvals, _value_kind(vvals))
+            fh.write("}")
         fh.write("}")
 
 
@@ -293,7 +387,15 @@ def load_json_matrix(path):
 
 
 def load_json_matrix_with_meta(path):
-    """Read a JSON matrix of either layout. Returns (matrix, meta, axes):
+    """(matrix, meta, axes) of load_json_matrix_full, without the
+    variance -- the 7.0.0 interface, unchanged."""
+    matrix, meta, axes, _variance = load_json_matrix_full(path)
+    return matrix, meta, axes
+
+
+def load_json_matrix_full(path):
+    """Read a JSON matrix of either layout. Returns (matrix, meta, axes,
+    variance):
 
     * matrix -- indexed [y][x], C-contiguous. int64 when every value is a
       whole number; float64 when a SpectraTools file holds fractional
@@ -303,7 +405,10 @@ def load_json_matrix_with_meta(path):
     * axes -- (x_axis, y_axis) as MatrixPanel takes them: the ChannelAxis
       for the file's compression factor, or (None, None) at full
       resolution and for every CoMPASS file (whose own limits are ignored,
-      see the module docstring).
+      see the module docstring); X and Y may differ (compression_x/_y);
+    * variance -- a matrix_variance.CellVariance of the file's
+      ``variance`` member (sparse where the file is sparse), or None when
+      the file has none: every CoMPASS file and every 7.0.0 file.
     """
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -320,23 +425,65 @@ def load_json_matrix_with_meta(path):
     axes = (None, None)
     if meta is not None:
         try:
-            axis = axis_for_compression(meta.get("compression", 1))
+            axes = axes_for_meta(meta)
         except ValueError as exc:
             raise ParseError(f"JSON matrix metadata: {exc}: {path}") from exc
-        axes = (axis, axis)
 
     if isinstance(document, dict) and document.get("format") == "sparse":
         shape, idx, vals = _sparse_from_document(document, path)
+        variance = None
+        if meta is not None and "variance" in document:
+            variance = _sparse_variance(document["variance"], shape, path)
         # The parsed lists are the biggest thing held while the matrix is
         # built; let them go first (a full-resolution file holds 10**7
         # Python numbers per array).
         del document
-        return _densify(shape, idx, vals, meta, path), meta, axes
+        return _densify(shape, idx, vals, meta, path), meta, axes, variance
 
     values = _dense_from_document(document, path)
     if meta is None:
-        return _strict_counts(values, path), None, axes
-    return _signed_values(values, path), meta, axes
+        return _strict_counts(values, path), None, axes, None
+    variance = None
+    if "variance" in document:
+        variance = _dense_variance(document["variance"], values.shape, path)
+    return _signed_values(values, path), meta, axes, variance
+
+
+def _variance_error(path, what):
+    return ParseError(f"JSON matrix's variance {what}: {path}")
+
+
+def _sparse_variance(block, shape, path):
+    """The sparse layout's ``variance`` member as a CellVariance."""
+    from matrix_variance import CellVariance
+
+    if not isinstance(block, dict) or not all(k in block for k in ("x", "y", "v")):
+        raise _variance_error(path, 'must be an object with "x", "y" and "v"')
+    _shape, idx, vals = _sparse_from_document(
+        {"shape": list(shape), "x": block["x"], "y": block["y"], "v": block["v"]}, path)
+    _check_variance_values(vals, path)
+    return CellVariance.from_sparse(shape, idx, vals)
+
+
+def _dense_variance(data, shape, path):
+    """The dense layout's ``variance`` (variance[x][y], like data) as a
+    CellVariance of the matrix's [y][x] shape."""
+    from matrix_variance import CellVariance
+
+    values = _dense_from_document({"data": data}, path)
+    if values.shape != tuple(shape):
+        raise _variance_error(
+            path, f"is {values.shape[1]} x {values.shape[0]} but the matrix is "
+                  f"{shape[1]} x {shape[0]} (X x Y)")
+    _check_variance_values(values, path)
+    return CellVariance.from_dense(values)
+
+
+def _check_variance_values(values, path):
+    if values.size and not np.all(np.isfinite(values)):
+        raise _variance_error(path, "holds values that are not finite")
+    if values.size and np.any(values < 0):
+        raise _variance_error(path, "holds negative values")
 
 
 def _densify(shape, idx, vals, meta, path):
@@ -439,7 +586,10 @@ def memory_needed_to_open(path):
     For the sparse layout the larger of the two phases: the parse
     (PARSE_BYTES_PER_FILE_BYTE per byte of file) and the dense [y][x]
     result -- 8 bytes per cell, float64 or int64 -- with the cell arrays
-    still held beside it. A full-resolution 16384 x 16384 file needs at
+    still held beside it. A 7.0.1 file's variance member is in the file
+    size, so both terms already cover it: its parse with the rest, and its
+    sparse CSR form (12-16 bytes per cell, against ~22 bytes of text per
+    cell) within CELLS_BYTES_PER_FILE_BYTE. A full-resolution 16384 x 16384 file needs at
     least 2 GiB; measured: the peak rose 2.15 GiB loading a 221 MiB file
     of 10**7 cells, estimated here as 2.22 GiB."""
     shape = sparse_shape(path)

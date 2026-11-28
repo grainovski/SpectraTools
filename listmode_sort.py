@@ -527,6 +527,24 @@ def subtract(prompt, random, w):
     return _accumulate(prompt.shape, index, values.astype(np.float64))
 
 
+def subtraction_variance(prompt, random, w):
+    """Var(S) = P + w**2 * R per cell, float64, over the union of P's and
+    R's cells -- the exact variance of S = P - w R for Poisson P and R.
+
+    Kept beside S (7.0.1) because S is not Poisson: a cell with randoms
+    has more variance than its counts, and a cell where S is zero or
+    negative still has P + w**2 R. Several files sum P and R first, so
+    this is also the per-file variances summed exactly. Unlike S, no cell
+    cancels: every cell of P or R has a positive variance."""
+    if tuple(prompt.shape) != tuple(random.shape):
+        raise SortError("The prompt and random matrices have different shapes.")
+    w2 = float(w) ** 2
+    index = np.concatenate([prompt.index, random.index])
+    values = np.concatenate([prompt.values.astype(np.float64),
+                             w2 * random.values.astype(np.float64)])
+    return _accumulate(prompt.shape, index, values)
+
+
 def stochastic_round(sparse, seed=DEFAULT_SEED):
     """int64 SparseMatrix: floor(S) + Bernoulli(S - floor(S)) per cell.
 

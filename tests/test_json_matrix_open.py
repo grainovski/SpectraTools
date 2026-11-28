@@ -118,7 +118,8 @@ def test_a_full_resolution_file_is_refused_when_memory_is_short(
     path = _full_res_sparse(tmp_path)
     monkeypatch.setattr(system_memory, "available_bytes", lambda: 1 * 2**30)
     loaded = []
-    monkeypatch.setattr("main_window.load_json_matrix_with_meta",
+    # 7.0.1: the loader reads the variance too (load_json_matrix_full).
+    monkeypatch.setattr("main_window.load_json_matrix_full",
                         lambda p: loaded.append(p))
     window = MainWindow()
     panels = _open_via_menu(monkeypatch, window, path)

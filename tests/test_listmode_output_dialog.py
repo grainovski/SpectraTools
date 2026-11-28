@@ -279,7 +279,9 @@ def test_sorting_error_reported_and_nothing_recorded(qapp, tmp_path, no_dialogs)
 def test_open_result_full_and_compressed(qapp, tmp_path, no_dialogs, monkeypatch):
     s = make_session(tmp_path)
     opened = []
-    s.open_matrix = lambda name, matrix, axes: opened.append((name, matrix, axes))
+    # 7.0.1: the result's variance comes along as a keyword.
+    s.open_matrix = lambda name, matrix, axes, variance=None: opened.append(
+        (name, matrix, axes))
     d = ListModeOutputDialog(s)
     d.folder_edit.setText(str(tmp_path))
     d.mtx_check.setChecked(False)

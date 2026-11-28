@@ -60,7 +60,7 @@ import fit_persist
 from histogram_io import ParseError, save_histogram
 from matrix_panel import MatrixPanel
 import matrix_cache
-from json_matrix_io import load_json_matrix_with_meta, memory_needed_to_open, sparse_shape
+from json_matrix_io import load_json_matrix_full, memory_needed_to_open, sparse_shape
 from mtx_io import load_mtx
 from peak_fit import FitError, channel_indices
 from settings import Settings
@@ -312,6 +312,10 @@ class _MatrixLoadWorker(QThread):
         #: JSON compressed by f carries a ChannelAxis, everything else is
         #: one bin per channel. Read by the GUI thread after wait().
         self.axes = (None, None)
+        #: The per-cell variance a SpectraTools JSON carries since 7.0.1
+        #: (matrix_variance.CellVariance), else None -- every .mtx, CoMPASS
+        #: and 7.0.0 file. Read by the GUI thread after wait().
+        self.variance = None
 
     def run(self):
         # A JSON matrix reads in well under a second, so it skips the
@@ -368,7 +372,7 @@ class _MatrixLoadWorker(QThread):
                     "with a compression factor) needs far less.")
                 return
         try:
-            matrix, _meta, axes = load_json_matrix_with_meta(self._path)
+            matrix, _meta, axes, variance = load_json_matrix_full(self._path)
         except ParseError as exc:
             self.failed.emit(str(exc))
             return
@@ -377,6 +381,7 @@ class _MatrixLoadWorker(QThread):
                 f"Not enough memory to open {os.path.basename(self._path)}.")
             return
         self.axes = axes
+        self.variance = variance
         self.loaded.emit(matrix)
 
 
@@ -1393,11 +1398,15 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
             "JSON matrix, CoMPASS or SpectraTools (*.json);;All files (*)"
         )
         if path:
-            matrix, error, axes = self._load_matrix_with_progress(path)
+            matrix, error, axes, variance = self._load_matrix_with_progress(
+                path, with_variance=True)
             if error is not None:
                 QMessageBox.warning(self, "Could not open matrix", error)
                 return
-            self._open_matrix_panel(path, matrix=matrix, axes=axes)
+            # A SpectraTools JSON's variance (7.0.1) goes with the matrix;
+            # without one (.mtx, CoMPASS, 7.0.0) the call is as before.
+            extra = {} if variance is None else {"variance": variance}
+            self._open_matrix_panel(path, matrix=matrix, axes=axes, **extra)
             self.settings.set_last_folder(os.path.dirname(path))
 
     def fitted_peak_choices(self):
@@ -2014,8 +2023,8 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         session.send_spectra = (
             lambda spectra: self._add_listmode_spectra(spectra, session))
         session.open_matrix = (
-            lambda name, matrix, axes: self._open_listmode_matrix(
-                name, matrix, axes, session))
+            lambda name, matrix, axes, variance=None: self._open_listmode_matrix(
+                name, matrix, axes, session, variance=variance))
         try:
             first = open_path or (open_paths[0] if open_paths else None)
             return run_listmode_operation(
@@ -2050,13 +2059,14 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
                 self._listmode_output_path(name, session, ".txt"),
                 np.asarray(counts))
 
-    def _open_listmode_matrix(self, name, matrix, axes, session):
+    def _open_listmode_matrix(self, name, matrix, axes, session, variance=None):
         """Step 5's Open result: the subtracted matrix in a Matrix panel,
         with the axes the step gives it ((None, None) at full resolution,
-        the compression's ChannelAxis otherwise)."""
+        each axis's rebin / compression ChannelAxis otherwise) and, since
+        7.0.1, its per-cell variance P + w**2 R."""
         return self._open_matrix_panel(
             self._listmode_output_path(name, session, ".json"),
-            matrix=matrix, axes=axes)
+            matrix=matrix, axes=axes, variance=variance)
 
     def _open_root_matrix(self, path, object_path):
         from root_io import RootError, load_matrix
@@ -2074,12 +2084,13 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         self._open_matrix_panel(f"{path}::{object_path.split(';')[0]}", matrix=matrix,
                                 axes=(x_axis, y_axis))
 
-    def _load_matrix_with_progress(self, path):
+    def _load_matrix_with_progress(self, path, with_variance=False):
         """Decodes `path` in a worker thread behind a progress dialog.
 
         Returns (matrix, None, axes) or (None, error_message, None), axes
         being the (x_axis, y_axis) the file gives the matrix (see
-        _MatrixLoadWorker.axes).
+        _MatrixLoadWorker.axes). With with_variance=True a fourth value,
+        the file's per-cell variance or None (_MatrixLoadWorker.variance).
 
         This used to run on the GUI thread behind a wait cursor and a
         status message flushed with processEvents(). That told the user
@@ -2132,15 +2143,20 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         # left its worker (and progress dialog) behind for the life of the
         # app. Same cleanup as listmode_session.run_with_progress.
         axes = worker.axes
+        variance = worker.variance
         worker.deleteLater()
         dialog.deleteLater()
         if outcome["error"] is not None:
-            return None, outcome["error"], None
+            return (None, outcome["error"], None) + ((None,) if with_variance else ())
+        if with_variance:
+            return outcome["matrix"], None, axes, variance
         return outcome["matrix"], None, axes
 
-    def _open_matrix_panel(self, path, matrix=None, symmetric_diagonal=None, axes=None):
+    def _open_matrix_panel(self, path, matrix=None, symmetric_diagonal=None, axes=None,
+                           variance=None):
         panel = MatrixPanel(self, path, matrix=matrix,
-                            symmetric_diagonal=symmetric_diagonal, axes=axes)
+                            symmetric_diagonal=symmetric_diagonal, axes=axes,
+                            variance=variance)
         self._matrix_panels.append(panel)
         panel.show()
         return panel

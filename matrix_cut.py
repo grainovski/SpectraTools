@@ -183,7 +183,8 @@ def _diagonal_extra(diagonal_twice, merged, size):
     return extra
 
 
-def _cut_with_variance(matrix, axis, cut_regions, bg_regions, diagonal_twice=None):
+def _cut_with_variance(matrix, axis, cut_regions, bg_regions, diagonal_twice=None,
+                       cell_variance=None):
     """Shared worker for compute_cut/compute_cut_with_variance."""
     _check_axis(axis)
     cut_merged = merge_regions(matrix, axis, as_region_list(cut_regions))
@@ -191,6 +192,10 @@ def _cut_with_variance(matrix, axis, cut_regions, bg_regions, diagonal_twice=Non
     pos, n_cut = _sum_and_lines(matrix, axis, cut_merged)
     bg, n_bg = _sum_and_lines(matrix, axis, bg_merged)
     size = _complementary_size(matrix, axis)
+    if cell_variance is not None:
+        return _cut_from_cell_variance(
+            matrix, axis, cut_merged, bg_merged, pos, n_cut, bg, n_bg, size,
+            diagonal_twice, cell_variance)
     extra_cut = _diagonal_extra(diagonal_twice, cut_merged, size)
 
     if n_bg == 0:
@@ -215,6 +220,56 @@ def _cut_with_variance(matrix, axis, cut_regions, bg_regions, diagonal_twice=Non
     variance = variance + extra_cut + factor ** 2 * _diagonal_extra(
         diagonal_twice, bg_merged, size)
     return net, variance
+
+
+def _cut_from_cell_variance(matrix, axis, cut_merged, bg_merged, pos, n_cut, bg,
+                            n_bg, size, diagonal_twice, cell_variance):
+    """(net, variance) with the variance summed from a per-cell variance
+    matrix V instead of read off the counts:
+
+        Var(cut) = sum of V over the gated lines
+        Var(net) = Var(cut) + f**2 * Var(bg),   f = n_cut / n_bg
+
+    over exactly the lines the counts were summed over (the same merged
+    ranges). No clamping is needed: V is never negative, which is the
+    point -- a subtracted cell of S = P - w R that is zero or negative
+    still has variance P + w**2 R.
+
+    A symmetrized matrix (diagonal_twice given) carries V_S = V' + V'ᵀ,
+    whose diagonal is 2 V'_ii where Var(2 M'_ii) = 4 V'_ii. Exactly as for
+    the counts, the missing 2 V'_ii is added to the channels whose
+    diagonal cell is gated, with V'_ii = diag(V_S) / 2 -- the variance's
+    own counterpart of D = diag(M') (and D = diag(S) / 2 too). The counts'
+    `diagonal_twice` is then only the flag that the matrix is symmetrized.
+    """
+    from matrix_variance import as_cell_variance
+
+    cv = as_cell_variance(cell_variance, matrix.shape)
+    v_diag = None if diagonal_twice is None else cv.diagonal() / 2.0
+    variance = cv.line_sums(axis, cut_merged) + _diagonal_extra(v_diag, cut_merged, size)
+    if n_bg == 0:
+        return pos, variance
+    factor = n_cut / n_bg
+    net = pos - factor * bg
+    variance = variance + factor ** 2 * (
+        cv.line_sums(axis, bg_merged) + _diagonal_extra(v_diag, bg_merged, size))
+    return net, variance
+
+
+def projection_variance(cell_variance, axis, symmetrized=False):
+    """The per-channel variance of compute_projection(matrix, axis) from
+    the matrix's per-cell variance: the same sum over the other axis.
+    For a symmetrized matrix (V_S = V' + V'ᵀ) every projection channel j
+    holds the doubled diagonal cell (j, j) once, so diag(V_S) -- the
+    missing 2 V'_jj -- is added (see _cut_from_cell_variance)."""
+    from matrix_variance import as_cell_variance
+
+    _check_axis(axis)
+    cv = as_cell_variance(cell_variance)
+    variance = cv.projection(axis)
+    if symmetrized:
+        variance = variance + cv.diagonal()
+    return variance
 
 
 def compute_cut(matrix, axis, cut_region, bg_regions):
@@ -267,7 +322,8 @@ def compute_cut(matrix, axis, cut_region, bg_regions):
     return net
 
 
-def compute_cut_with_variance(matrix, axis, cut_region, bg_regions, diagonal_twice=None):
+def compute_cut_with_variance(matrix, axis, cut_region, bg_regions, diagonal_twice=None,
+                              cell_variance=None):
     """compute_cut's result plus its per-channel variance, as
     (net, variance).
 
@@ -291,5 +347,12 @@ def compute_cut_with_variance(matrix, axis, cut_region, bg_regions, diagonal_twi
     S = M + M.T: the D = diag(M) it returned. Those diagonal cells hold
     the same events twice, and passing D gives them their true variance
     (see _diagonal_extra). It never changes the net counts.
+
+    `cell_variance` (7.0.1) is the matrix's per-cell variance when it has
+    one -- Var = P + w**2 R of a random-subtracted sort (matrix_variance).
+    The variance is then summed from it over the same lines instead of
+    read off the counts; see _cut_from_cell_variance. None (a raw .mtx,
+    ROOT or CoMPASS matrix) keeps the counts-as-variance rule unchanged.
     """
-    return _cut_with_variance(matrix, axis, cut_region, bg_regions, diagonal_twice)
+    return _cut_with_variance(matrix, axis, cut_region, bg_regions, diagonal_twice,
+                              cell_variance)
