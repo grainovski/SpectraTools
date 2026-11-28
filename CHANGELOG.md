@@ -4,7 +4,7 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
-## [7.0.0] - unreleased
+## [7.0.0] - 2026-11-28
 
 A new operation sorts CAEN CoMPASS list-mode data into a random-subtracted
 gamma-gamma matrix, and the program now writes matrices for the first time.
