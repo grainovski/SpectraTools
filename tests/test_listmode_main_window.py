@@ -77,12 +77,15 @@ class Driver:
         self.open_how = open_how
         self.visits = []
         self.step1_had_file = None
+        self.step1_files = None
         self.opened = None
+        self.base = None
 
     def __call__(self, dialog):
         self.visits.append(type(dialog).__name__)
         if isinstance(dialog, ListModeInputDialog):
             self.step1_had_file = dialog.listmode is not None
+            self.step1_files = dialog.file_paths()
             if self.browse_to is not None:
                 assert dialog.open_path(self.browse_to)
         elif isinstance(dialog, ListModeSinglesDialog):
@@ -100,6 +103,9 @@ class Driver:
             assert dialog.next_button.text() == "Finish", dialog.summary_label.text()
             dialog._ask_open = lambda nbytes, factor: self.open_how
             self.opened = dialog.open_result()
+            if not dialog.send_singles_button.isHidden():   # several files
+                self.base = dialog.base_edit.text()
+                dialog.send_singles_button.click()
         dialog.next_button.click()
         return 0
 
@@ -383,4 +389,102 @@ def test_real_sdata_is_recognised_as_list_mode(qapp, monkeypatch, no_popups):
     hists = REAL.parent / "Hcompass_Na22_261126_ANI_STEF_20261126_115129.root"
     if hists.is_file():
         assert not listmode_io.is_listmode_file(hists)
+    window.close()
+
+
+# ----------------------------------------------------------------------
+# Several SData files (Task 9)
+# ----------------------------------------------------------------------
+
+@pytest.fixture
+def two_runs(tmp_path):
+    """Run_A as above, and Run_B: other events, the same coincidence."""
+    folder = tmp_path / "Run_B" / "UNFILTERED"
+    folder.mkdir(parents=True)
+    ch, ts, e, fl = _run_events(seed=11)
+    b = write_sdata(str(folder / "SData_Run_B.root"), ch, ts, e, fl)
+    return b, (ch, ts, e, fl)
+
+
+def test_file_open_of_two_sdata_files_offers_once_and_sorts_both(
+        qapp, monkeypatch, run_file, two_runs, no_popups):
+    a, ev_a = run_file
+    b, ev_b = two_runs
+    window = MainWindow()
+    monkeypatch.setattr("main_window.QFileDialog.getOpenFileNames",
+                        lambda *a_, **k: ([a, b], ""))
+    driver = Driver(browse_to=None)
+    _drive(monkeypatch, driver)
+
+    window._open_file_dialog()
+
+    offers = [m for m in no_popups if m[0] == "question"]
+    assert len(offers) == 1, no_popups
+    assert "SData_Run_A.root" in offers[0][1] and "SData_Run_B.root" in offers[0][1]
+    assert driver.step1_files == [a, b]
+    assert driver.visits == ["ListModeInputDialog", "ListModeSinglesDialog",
+                             "GainMatchDialog", "TimeWindowDialog",
+                             "ListModeOutputDialog"]
+    assert driver.base == "Run_A_2files_gg_sub"
+    run_folder = Path(a).resolve().parent.parent
+    assert (run_folder / "Run_A_2files_gg_sub.json").is_file()
+    dense, meta, _axes = load_json_matrix_with_meta(
+        run_folder / "Run_A_2files_gg_sub_x16.json")
+    assert meta["n_files"] == 2
+    assert [Path(f["path"]).name for f in meta["input_files"]] == [
+        "SData_Run_A.root", "SData_Run_B.root"]
+
+    # The result in a Matrix panel: both runs' coincidences, summed.
+    assert driver.opened == "compressed"
+    panel = window._matrix_panels[-1]
+    assert isinstance(panel, MatrixPanel)
+    assert os.path.basename(panel.path) == "Run_A_2files_gg_sub_x16.json"
+    np.testing.assert_allclose(panel.matrix, dense, atol=1e-9)
+    peak = (2000 // 16, 3000 // 16)
+    assert np.unravel_index(np.argmax(panel.matrix), panel.matrix.shape) == peak
+    one = sum(meta_f["totals"]["prompt"] for meta_f in meta["input_files"])
+    assert meta["totals"]["prompt"] == one
+
+    # Step 2 sent the first file's singles; step 5 the sums over both.
+    by_name = {os.path.basename(s.path): s for s in window.spectra}
+    for c in (0, 1):
+        first = by_name[f"Run_A_CH{c}_singles.txt"]
+        summed = by_name[f"Run_A_CH{c}_singles_2_files_summed.txt"]
+        ch_a, e_a = ev_a[0], ev_a[2]
+        ch_b, e_b = ev_b[0], ev_b[2]
+        np.testing.assert_array_equal(first.data, np.bincount(e_a[ch_a == c], minlength=16384))
+        np.testing.assert_array_equal(
+            summed.data, np.bincount(e_a[ch_a == c], minlength=16384)
+            + np.bincount(e_b[ch_b == c], minlength=16384))
+    assert not [m for m in no_popups if m[0] in ("warning", "critical")], no_popups
+    panel.close()
+    window.close()
+
+
+def test_two_sdata_files_declined_open_nothing(qapp, monkeypatch, run_file, two_runs,
+                                               no_popups):
+    from PySide6.QtWidgets import QMessageBox
+    a, _ = run_file
+    b, _ = two_runs
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(
+        lambda *x, **k: asked.append(x) or QMessageBox.StandardButton.No))
+    window = MainWindow()
+    started = []
+    monkeypatch.setattr(window, "_open_listmode_operation",
+                        lambda **k: started.append(k))
+    window._load_files([a, b])
+    assert len(asked) == 1 and started == [] and window.spectra == []
+    window.close()
+
+
+def test_two_sdata_files_start_with_both(qapp, monkeypatch, run_file, two_runs, no_popups):
+    a, _ = run_file
+    b, _ = two_runs
+    window = MainWindow()
+    started = []
+    monkeypatch.setattr(window, "_open_listmode_operation",
+                        lambda **k: started.append(k))
+    window._load_files([a, b])
+    assert started == [{"open_paths": [a, b]}]
     window.close()

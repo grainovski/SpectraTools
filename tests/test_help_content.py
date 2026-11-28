@@ -1993,6 +1993,15 @@ _LISTMODE_LABELS = (
     ("listmode_output_dialog.py", "Finish"),
     ("listmode_output_dialog.py", "Open result"),
     ("listmode_output_dialog.py", "Open full resolution"),
+    # Several files (Task 9).
+    ("listmode_input_dialog.py", "Add files…"),
+    ("listmode_input_dialog.py", "Make first"),
+    ("listmode_input_dialog.py", "Remove"),
+    ("listmode_input_dialog.py", "(reference)"),
+    ("listmode_input_dialog.py", "All files"),
+    ("listmode_output_dialog.py", "Send summed singles"),
+    ("listmode_output_dialog.py", "files_gg_sub"),
+    ("listmode_output_dialog.py", "files summed)"),
 )
 
 
@@ -2006,7 +2015,7 @@ def test_howto_names_the_list_mode_controls_as_the_dialogs_label_them():
         assert label in code, f"{source} no longer has the label {label!r}"
         assert label in text, f"the HowTo does not name {label!r} ({source})"
         checked += 1
-    assert checked == len(_LISTMODE_LABELS) == 44, checked
+    assert checked == len(_LISTMODE_LABELS) == 52, checked
     # Control: the same check rejects a label that is not there.
     assert "Sort and Save!" not in text
 
@@ -2034,6 +2043,44 @@ def test_howto_list_mode_defaults_are_the_codes_defaults():
     w, n_p, n_r = window_weight(prompt, randoms, g, m)
     assert f"w = {n_p}/{n_r}" in text, (n_p, n_r)
     assert f"{-w:.4f}".replace("-", "−") in text, w
+
+
+def test_howto_states_the_several_file_rules_as_the_code_has_them():
+    """Section 16 on sorting several files: the seeds, the base name and
+    the rules, each derived from the code so a change fails here."""
+    from types import SimpleNamespace
+
+    import listmode_output_dialog as lod
+    from listmode_session import InputFile, ListModeSession
+
+    text = _listmode_howto_text()
+    k = lod.FILE_SEED_STRIDE
+    assert lod.file_seeds(0, 2) == (2 * k, 2 * k + 1)
+    # (the rendered text spaces the italic i: "seed + 3 i")
+    assert f"seed + {k} i for the prompt, seed + {k} i + 1 for the random" in text
+    assert lod.file_seeds(0, 0) == (0, 1)        # "the first ... exactly as"
+    assert "exactly as in a one-file sort" in text
+    s = ListModeSession(path="X/UNFILTERED/SData_runA.root",
+                        more_files=[InputFile(SimpleNamespace(path="b"))] * 2)
+    assert lod.default_base_name(s) == "runA_3files_gg_sub"
+    assert "<run>_<n>files_gg_sub" in text
+    assert "first file is the reference" in text
+    assert "never between the end of one file and the start of the next" in text
+    assert "offered once" in text
+    # The fact-check's corrections (Task 9 review), each tied to code.
+    from listmode_input_dialog import _live_totals, file_incompatibility
+    assert "apart from the first file's pairs" in text
+    assert _live_totals([InputFile(None, None)]).startswith("unknown")
+    assert 'total reads "unknown" unless every file has its info.txt' in text
+    zero = SimpleNamespace(stream="RAW", granularity_ps=None)
+    assert file_incompatibility(SimpleNamespace(stream="RAW"), zero) \
+        == "all its timestamps are zero"
+    assert "timestamps that are all zero" in text
+    assert "two levels above the (first) SData file" in text
+    assert "kept as long as the list of files is unchanged" in text
+    assert "the first file's singles are sorted and its pairs formed" in text
+    # Control: a stride the code does not use is not claimed.
+    assert f"seed + {k + 1} i" not in text
 
 
 def test_howto_explains_the_filtered_stream_and_the_memory_check():

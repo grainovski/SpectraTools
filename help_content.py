@@ -775,35 +775,73 @@ the same orientation as CoMPASS's own energy-energy matrices, so the
 result overlays them. Below, CH1 and CH0 stand for X and Y as chosen.
 Opening an SData file through <b>File &gt; Open...</b> or <b>File &gt; Open
 ROOT File...</b> asks whether to sort it (it holds no histograms to open);
-<b>Yes</b> starts the operation with that file already read into step 1.</p>
+<b>Yes</b> starts the operation with that file already read into step 1.
+Several SData files picked together in File &gt; Open... are offered once,
+and <b>Yes</b> starts the operation with all of them listed in step 1.</p>
+<p><b>Several files, one matrix.</b> Step 1 can list more than one
+list-mode file -- runs of the same set-up, say -- to be sorted into one
+summed matrix. The <b>first file is the reference</b>: the flags, the
+detectors, the pairing range, the gain match and the time windows are all
+chosen on it, and steps 2-4 show it alone. Step 5 then sorts every file
+with exactly those settings, one file at a time, and adds their prompt
+and random matrices; pairs are formed only within a file, never between
+the end of one file and the start of the next.</p>
 <p>The operation is five dialogs in a row, each with <b>&lt; Back</b>,
 <b>Next &gt;</b> and <b>Cancel</b>. <b>Back</b> returns to the previous
 step with what you chose there when you last left it with Next; what you
 changed on the current step before pressing Back is not kept, except step
-5's file options. Step 3 keeps only the gain match itself -- its pairs,
+5's file options, which are kept as long as the list of files is
+unchanged (a different list starts them from the defaults again). Step 3 keeps only the gain match itself -- its pairs,
 ticks and order; the peak source, the source file, the sensitivity and
 the cutoff start afresh. <b>Cancel</b> (or Escape) ends the operation at
 any step.
 Nothing is written to disk before you press <b>Sort and Save</b> in step
 5 -- apart from gain coefficients you choose to save in step 3 -- so
 cancelling earlier leaves nothing behind; files Sort and Save has already
-written stay. If you go back to step 1 and change the file, the excluded
-flags, a detector or the pairing range, the file is sorted again on Next
+written stay. If you go back to step 1 and change the file (with several,
+the first one), the excluded flags (of the values the first file holds),
+a detector or the pairing range, the file is sorted again on Next
 and the gain match has to be redone (<b>Load coefficients...</b> brings a
 saved one back). The time windows chosen before are kept, not placed
-afresh, so check them in step 4. The progress windows for reading, sorting and writing
+afresh, so check them in step 4. Adding or removing a later file (not the
+first) keeps steps 2-4 as they are -- even when that file brings a Flags
+value ticked by default -- and only drops a result step 5 has already
+sorted; so does ticking or unticking a Flags value that only later files
+hold. The Flags ticks apply to every file. The progress windows for reading, sorting and writing
 have no Cancel button.</p>
 <ol>
-<li><b>Input.</b> <b>Browse&hellip;</b> picks the file. The <b>File</b>
-box then shows what it holds: the tree and stream (RAW, UNFILTERED or
+<li><b>Input.</b> <b>Browse&hellip;</b> picks one or more files, which
+replace the list; <b>Add files&hellip;</b> adds more after those listed.
+The <b>Files</b> table lists each with its entries and live time (from
+its run's info.txt), the first marked <b>(reference)</b>; select a file
+and press <b>Make first</b> to make it the reference, or <b>Remove</b> to
+take it off the list (removing the first makes the next one the
+reference). Every file is read when it is added, and one that cannot be
+sorted with the first is left out, named, with the reason: a different
+stream (all must be RAW, all UNFILTERED or all FILTERED), a different
+timestamp granularity, timestamps that are all zero, or events not in
+time order. A file that cannot be read at all is left out too, named with
+the reader's error; if it was the first one picked, the message says so
+and which file is now the first. Add files&hellip;
+also leaves out a file with no events on a detector chosen under
+<b>Pairing</b>; a listed file that lacks a detector chosen later is named
+in red with that reason, and Next is refused until the detectors or the
+list change. A file listed twice is
+allowed, but a warning says its events are counted twice. The <b>File</b>
+box then shows what the first file holds: the tree and stream (RAW, UNFILTERED or
 FILTERED -- CoMPASS's tree name says which), the number of entries, events
 per channel, the timestamp granularity found in the file (10 ns unless
 CoMPASS's fine timestamp is on), whether the events are in time order,
 and -- when the run's <b>&lt;run&gt;_info.txt</b> is found beside the
 stream folders -- the run, its start and stop and each channel's live and
-real time. The <b>Flags</b> table lists every Flags value in the file
+real time. With several files the entries, the events per channel and
+the live times are followed by their totals over all files. The live-time
+total reads "unknown" unless every file has its info.txt, and for a
+channel when a file's info.txt lacks that channel. The <b>Flags</b> table lists every Flags value in the file
 with its number of events and what its bits mean; tick <b>Exclude</b> to
-drop that value's events. Ticked by default is every value with a
+drop that value's events. With several files it lists every value found
+in any of them, <b>Events</b> still counting the first file's and an
+<b>All files</b> column the total, and the ticks apply to every file. Ticked by default is every value with a
 pile-up or saturation bit set (0x8000, 0x400 or 0x80, as CAEN's CoMPASS
 manual UM5960 names them); applied to the RAW stream, this reproduced
 CoMPASS's own UNFILTERED selection exactly on the reference run. Under <b>Pairing</b>, choose the
@@ -815,7 +853,8 @@ note under it says, so the outermost time bin is never half filled. Every
 X event is paired with every Y event inside that range, not only the
 nearest one. A file whose events are not in time order, or whose
 timestamps are all zero, is refused with the reason. On <b>Next &gt;</b>
-the singles are sorted and the pairs formed.
+the first file's singles are sorted and its pairs formed; the other files
+are read, paired and sorted in step 5.
 <p><b>Use the UNFILTERED stream</b> (<b>SData_&lt;run&gt;.root</b> in the
 run's UNFILTERED folder). CoMPASS's FILTERED stream has been through its
 software coincidence, which keeps the pairs in the prompt peak and drops
@@ -938,9 +977,10 @@ axis.</li>
 <b>.mtx</b> and <b>Sparse JSON</b> are ticked by default. Both JSON files
 also record how the matrix was made: the run, the windows, <i>w</i>, the
 seed, the gain coefficients and the totals. Under <b>Where</b>, the
-<b>Folder</b> starts two levels above the SData file -- the run folder
+<b>Folder</b> starts two levels above the (first) SData file -- the run folder
 when the file is in CoMPASS's UNFILTERED, FILTERED or RAW folder -- and the <b>Base name</b> as
-<b>&lt;run&gt;_gg_sub</b>; <b>Will write:</b> lists the files
+<b>&lt;run&gt;_gg_sub</b> -- with several files, the first file's run and
+their number, <b>&lt;run&gt;_&lt;n&gt;files_gg_sub</b>; <b>Will write:</b> lists the files
 (&lt;base&gt;.mtx, &lt;base&gt;.json, &lt;base&gt;_x16.json). Files that
 already exist are replaced only after you confirm.
 <p><b>Sort and Save</b> sorts the prompt and random matrices from the
@@ -954,6 +994,22 @@ when there is one), <i>w</i>, the net
 total, the seed and each file written with its size. The button now
 reads <b>Finish</b>; changing an option turns it back into Sort and Save,
 to write again.</p>
+<p><b>With several files</b>, Sort and Save reads, pairs and sorts each
+further file in turn with the settings of steps 1-4 (apart from the
+first file's pairs, which step 1 already holds, only one further file's
+pairs are in memory at a time), adds every file's prompt and random counts
+into one P and one R, and forms S = P &minus; <i>w</i>&middot;R with the
+same <i>w</i>, since the windows are the same for every file. Each file's
+gain dither has its own seed (file <i>i</i>, counting the first as 0:
+seed + 3<i>i</i> for the prompt, seed + 3<i>i</i> + 1 for the random), so
+the result is reproducible and the first file is placed exactly as in a
+one-file sort. The summary first lists each file's prompt and random
+pairs, the counts sorted and those dropped, then the totals; both JSON
+files record every input file with its counts and seeds. <b>Send summed
+singles</b>, offered only with several files, adds both detectors'
+singles summed over all files (ADC channels, the same flag exclusions)
+to the spectrum list, named after the first run with "(<i>n</i> files
+summed)"; step 2's Send to main window gives the first file's alone.</p>
 <p><b>Open result</b> opens S in a Matrix panel. At full resolution it is
 a 16384 &times; 16384 matrix of 8-byte values, 2 GiB, so you are asked
 first, with <b>Open full resolution</b> and, when the dense JSON is

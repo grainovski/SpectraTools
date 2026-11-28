@@ -482,6 +482,37 @@ def sort_matrix(ex, ey, mask=None, shape=(NCHAN, NCHAN), x_map=None):
                                    counts.astype(np.int64)), dropped)
 
 
+def add_matrices(a, b):
+    """a + b, cell by cell, for two SparseMatrix of the same shape.
+
+    How the matrices of several list-mode files are summed: each file is
+    sorted on its own (its pairs never meet another file's) and the
+    counts are added. Integer counts stay integer and exact (below 2**53
+    per cell, see _accumulate)."""
+    if tuple(a.shape) != tuple(b.shape):
+        raise SortError("The matrices to add have different shapes.")
+    index = np.concatenate([a.index, b.index])
+    values = np.concatenate([np.asarray(a.values), np.asarray(b.values)])
+    return _accumulate(a.shape, index, values)
+
+
+def add_singles(a, b):
+    """The channel-by-channel sum of two Singles (same channels and
+    length), with their overflow and excluded counts added too."""
+    if set(a) != set(b):
+        raise SortError("The singles to add are of different channels.")
+    hists = {}
+    for c in a:
+        ha, hb = np.asarray(a[c]), np.asarray(b[c])
+        if ha.shape != hb.shape:
+            raise SortError("The singles to add have different lengths.")
+        hists[c] = ha + hb
+    overflow = {c: int(a.overflow.get(c, 0)) + int(b.overflow.get(c, 0))
+                for c in a}
+    return Singles(hists, overflow=overflow,
+                   excluded=int(a.excluded) + int(b.excluded))
+
+
 def subtract(prompt, random, w):
     """S = P - w * R in float64 over the union of P's and R's cells.
 

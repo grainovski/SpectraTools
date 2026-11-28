@@ -39,6 +39,26 @@ existing features are the matrix ones listed below.
      and/or SpectraTools JSON, and **Open result** opens it in a Matrix
      panel.
 
+  **Several files, one matrix.** Step 1 can list more than one list-mode
+  file (Browse… picks several, Add files… adds more, Make first and Remove
+  edit the list); the first is the reference on which every setting and
+  steps 2-4 are chosen, with totals over all files beside its numbers;
+  the Flags ticks apply to every file. A file that cannot be read, or is
+  of another stream or timestamp tick, has all-zero timestamps or is not
+  time-sorted, is left out, named, with the reason. Add files… also leaves
+  out a file without events on a chosen detector; a listed file that lacks
+  a detector chosen later is named in red and Next is refused. Adding or
+  removing a later file keeps steps 2-4 and drops only a step-5 result.
+  Sort and Save sorts each further file in turn with those settings
+  (pairs never join two files, and apart from the first file's pairs,
+  which step 1 already holds, only one further file's pairs are in
+  memory at a time), adds the prompt and
+  random counts into one P and one R with the one w, and lists each
+  file's counts in the summary and in the JSON; the default base name
+  becomes `<run>_<n>files_gg_sub`. **Send summed singles** adds the
+  singles summed over all files. File › Open of several SData files offers
+  once and starts with all of them.
+
   Back returns to each step with what was chosen there when you last went
   on with Next (step 3 keeps the gain match but starts its peak-finding
   settings afresh), and Cancel
@@ -90,7 +110,8 @@ existing features are the matrix ones listed below.
 ### Documented
 
 - HowTo: a new section, "16. Sorting list-mode γγ data", walks the five
-  steps; Efficiency calibration is now section 17.
+  steps and the sorting of several files into one matrix; Efficiency
+  calibration is now section 17.
 - Knowledge Database: "Random subtraction in a sorted γγ matrix" -- the
   weighting and its TV source, why S has negative and fractional cells,
   and a limitation: cut error bars on such a matrix treat its cells as

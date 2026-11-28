@@ -84,3 +84,29 @@ def simple_events(n=1000, seed=1, tick_ps=10000):
     flags[::97] = 0x800
     flags[5::211] = 0x8000
     return channel, timestamp, energy, flags
+
+
+def coincidence_events(seed=5, n_coinc=1500, n_single=4000,
+                       span_ticks=3_000_000, start_tick=100, tick_ps=10000,
+                       e0=2000, e1=3000):
+    """Time-sorted CH0/CH1 events of a synthetic coincidence run:
+    `n_coinc` true coincidences (both channels at the same timestamp, CH0
+    at `e0`, CH1 at `e1`) on `n_single` uncorrelated singles spread over
+    `span_ticks` ticks from `start_tick` on, so a +-2 us pairing range
+    holds random pairs as well. Different seeds and start ticks give the
+    several files of one multi-file sort.
+
+    Returns (channel, timestamp, energy, flags)."""
+    rng = np.random.default_rng(seed)
+    t_c = rng.integers(0, span_ticks, n_coinc)
+    t_s = rng.integers(0, span_ticks, n_single)
+    ch = np.concatenate([np.zeros(n_coinc), np.ones(n_coinc),
+                         rng.integers(0, 2, n_single)]).astype(np.uint16)
+    t = np.concatenate([t_c, t_c, t_s])
+    e = np.concatenate([np.full(n_coinc, e0), np.full(n_coinc, e1),
+                        rng.integers(100, 8000, n_single)]).astype(np.uint16)
+    order = np.argsort(t, kind="stable")
+    ts = ((t[order] + start_tick) * tick_ps).astype(np.uint64)
+    flags = np.zeros(len(ch), dtype=np.uint32)
+    flags[::173] = 0x8000          # some pile-up for the default exclusion
+    return ch[order], ts, e[order], flags

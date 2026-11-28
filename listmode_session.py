@@ -42,6 +42,19 @@ DEFAULT_MAX_DT_PS = 2_000_000  # +-2 us, the plan's default pairing range
 
 
 @dataclass
+class InputFile:
+    """One further list-mode file of a several-file sort: its description
+    (listmode_io.ListModeFile) and its run's info.txt (RunInfo or None).
+    Only numbers, no open handle, like ListModeFile itself."""
+    listmode: Any
+    run_info: Any = None
+
+    @property
+    def path(self):
+        return str(self.listmode.path)
+
+
+@dataclass
 class ListModeSession:
     """Everything the five steps choose or compute, in step order.
 
@@ -66,6 +79,12 @@ class ListModeSession:
     y_channel: int = 0              # Y = CH0, the gain reference
     max_dt_ps: int = DEFAULT_MAX_DT_PS
     nchan: int = 16384
+    # Step 1, several files: the files sorted together with the one above
+    # (InputFile each, in order). `path` / `listmode` / `run_info` stay
+    # the FIRST file, the reference: steps 2-4 and every setting are
+    # chosen on it, and step 5 sorts all files with those settings into
+    # one summed matrix. Empty for an ordinary one-file sort.
+    more_files: list = field(default_factory=list)
 
     # Computed after step 1 by the controller (one pass over the file).
     singles: Any = None             # listmode_sort.Singles
@@ -90,6 +109,11 @@ class ListModeSession:
     result_matrix: Any = None       # float S = P - w R
     dropped: int = 0                # pairs mapped off the matrix edge
     written: list = field(default_factory=list)  # paths written
+    # Several files: per-file counts of the last sort (dicts, in file
+    # order) and the singles summed over all files (listmode_sort.Singles),
+    # for step 5's summary and its Send summed singles.
+    file_counts: list = field(default_factory=list)
+    summed_singles: Any = None
 
     # Step 5: the output options the user chose (folder, base name,
     # formats, dense factor), so that Back and a later visit show them
@@ -98,6 +122,20 @@ class ListModeSession:
     # falls back to the defaults for another file (a base name made from
     # one run's ID must not be offered for the next run). None = defaults.
     output_options: Optional[dict] = None
+
+    @property
+    def input_files(self):
+        """Every file to sort, the first (reference) first, as InputFile;
+        empty before step 1 has a file."""
+        if self.listmode is None:
+            return []
+        return [InputFile(self.listmode, self.run_info)] + list(self.more_files)
+
+    @property
+    def paths(self):
+        """The paths of every file to sort, the reference first."""
+        first = [] if self.path is None else [str(self.path)]
+        return first + [f.path for f in self.more_files]
 
     @property
     def granularity_ps(self):
@@ -131,11 +169,15 @@ class ListModeSession:
             self.n_prompt_bins = None
             self.n_random_bins = None
         if step <= 5:
+            # Also what adding or removing a later file (not the first)
+            # invalidates: steps 2-4 only ever look at the first file.
             self.prompt_matrix = None
             self.random_matrix = None
             self.result_matrix = None
             self.dropped = 0
             self.written = []
+            self.file_counts = []
+            self.summed_singles = None
 
 
 class StepDialog(QDialog):

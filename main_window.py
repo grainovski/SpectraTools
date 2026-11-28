@@ -1995,10 +1995,11 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
             self._open_listmode_operation(open_path=path)
         return True
 
-    def _open_listmode_operation(self, open_path=None):
+    def _open_listmode_operation(self, open_path=None, open_paths=None):
         """Operations > Sort List-Mode γγ Data...: run the five steps, with
-        `open_path` already opened in step 1 when given (File > Open of an
-        SData file). Returns the finished session, or None.
+        `open_path` (or several files, `open_paths`) already opened in
+        step 1 when given (File > Open of SData files). Returns the
+        finished session, or None.
 
         The hand-offs: singles join the spectrum list as ordinary
         spectra, and the result opens in a Matrix panel. Both read the
@@ -2016,9 +2017,10 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
             lambda name, matrix, axes: self._open_listmode_matrix(
                 name, matrix, axes, session))
         try:
+            first = open_path or (open_paths[0] if open_paths else None)
             return run_listmode_operation(
-                self, initial_path=open_path or self.settings.last_folder(),
-                open_path=open_path, session=session)
+                self, initial_path=first or self.settings.last_folder(),
+                open_path=open_path, open_paths=open_paths, session=session)
         except Exception as exc:  # a slot must never swallow it
             QMessageBox.critical(self, TITLE, f"{type(exc).__name__}: {exc}")
             return None
@@ -2191,8 +2193,49 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         root_paths = [p for p in paths if p.lower().endswith(".root")]
         paths = [p for p in paths if not p.lower().endswith(".root")]
         self._load_spectrum_files(paths)
+        # Several list-mode files picked together: offered ONCE, and the
+        # sort starts with all of them (the first one the reference).
+        # A single one keeps the one-file route through _open_root_path.
+        if len(root_paths) > 1:
+            listmode = [p for p in root_paths if self._is_listmode_only(p)]
+            if len(listmode) > 1:
+                root_paths = [p for p in root_paths if p not in listmode]
+                self._offer_listmode_files(listmode)
         for path in root_paths:
             self._open_root_path(path)
+
+    @staticmethod
+    def _is_listmode_only(path):
+        """A CoMPASS list-mode file with no histograms in it -- what
+        _open_root_path would offer to sort rather than open."""
+        import listmode_io
+        from root_io import RootError, list_objects
+
+        try:
+            if list_objects(path):
+                return False
+        except RootError:
+            return False
+        return listmode_io.is_listmode_file(path)
+
+    def _offer_listmode_files(self, paths):
+        """Offer once to sort several list-mode files together."""
+        names = "\n".join(f"    {os.path.basename(p)}" for p in paths)
+        answer = QMessageBox.question(
+            self, "List-mode data",
+            f"These {len(paths)} files are CoMPASS list-mode files: they hold "
+            f"events, not histograms, so there is no spectrum to open.\n\n"
+            f"{names}\n\n"
+            f"Sort them together into one random-subtracted γγ matrix "
+            f"(Operations > Sort List-Mode γγ Data...)? The first one, "
+            f"{os.path.basename(paths[0])}, is the reference the settings "
+            f"are chosen on.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.settings.set_last_folder(os.path.dirname(paths[0]))
+            self._open_listmode_operation(open_paths=list(paths))
 
     def _load_spectrum_files(self, paths):
         keep_view = self._has_visible_spectrum()

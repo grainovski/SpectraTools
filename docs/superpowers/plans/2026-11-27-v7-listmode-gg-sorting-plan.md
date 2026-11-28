@@ -360,6 +360,18 @@ explicit new paths, never `git add -A`; one commit per task on `v7-major`.
   `v7-major` into `master`, then tag. No push or release without an
   explicit go-ahead.
 
+### Task 9: Several list-mode files in one sort (added 2026-11-28, before the freeze)
+
+User request: "allow the program to read more than one listmode data files. The settings of the sort are always done to the first one of them." User choices (AskUserQuestion, 2026-11-28): **one summed matrix**; **steps 2-4 show the first file; summed singles can be sent after sorting**.
+
+- **Step 1** picks one or more `SData*.root` files (multi-select in Browse…; File → Open with several SData files selected starts the operation once, with all of them). A file list shows every file with its entries and live time; the **first file is the reference**, and the list lets the user remove a file and choose which one is first. All files are read and checked up front: same stream type (all UNFILTERED, all FILTERED or all RAW), same timestamp granularity, both chosen channels present, time-sorted. An incompatible file is refused with a message naming it and the reason. The file details shown (tree, events per channel, live time, flags table) are the first file's, plus totals over all files. The FILTERED warning applies if the files are FILTERED.
+- **Steps 2-4** are unchanged and work on the first file only: flags, |Δt| range, channels, gain match and time windows are all chosen there.
+- **Step 5** sorts **every** file with exactly those settings, one file at a time (never all events in memory), and adds the prompt pairs into one P and the random pairs into one R; S = P − w·R with the same w (the windows are identical for every file). **Pairs are never formed across two files** (each file is paired on its own). The gain map's per-event dither uses a different seed per file (seed + file index), so the files' dithers are independent and the result is reproducible. Progress covers all files. The summary gives per-file prompt / random / dropped counts and the totals. The JSON metadata lists every input file with its counts; the default base name is the first file's run ID, with a suffix showing the number of files when there is more than one.
+- **After sorting**, step 5 offers **Send summed singles**: the singles of the chosen channels summed over all files (raw ADC channels, same flag exclusions), as ordinary spectra in the main window.
+- **Session/Back**: the file list lives on the session. Changing the first file invalidates from step 1 as now; adding or removing a later file invalidates only the step-5 results. Back keeps the list.
+- **Tests**: synthetic multi-file data -- the summed P and R equal the sum of the per-file sorts; no cross-file pair (an event at the end of file 1 and one at the start of file 2 within |Δt| must not pair); incompatible files refused by name; first-file reordering; Back keeps the list; summed singles; the real Na-22 file given twice gives exactly twice P and R and the same w (real-data test skips by name without the run). The end-to-end menu test runs a two-file sort to a Matrix panel.
+- **Docs**: HowTo section 16 and the CHANGELOG entry updated; fact-checked against the code.
+
 ## Fixtures
 
 Real list-mode data is not in git. Proposal: write a **trimmed UNFILTERED

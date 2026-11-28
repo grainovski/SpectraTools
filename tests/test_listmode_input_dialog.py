@@ -198,9 +198,10 @@ def test_browse_uses_file_dialog_and_initial_folder(qapp, tmp_path,
 
     def fake(parent, caption, folder, filt):
         asked["folder"], asked["filter"] = folder, filt
-        return path, filt
+        return [path], filt
 
-    monkeypatch.setattr(lid.QFileDialog, "getOpenFileName", fake)
+    # Browse… picks one or more files (Task 9): getOpenFileNames.
+    monkeypatch.setattr(lid.QFileDialog, "getOpenFileNames", fake)
     d = ListModeInputDialog(ListModeSession(), initial_path=str(tmp_path))
     d.browse_button.click()
     assert asked["folder"] == str(tmp_path)
@@ -209,8 +210,8 @@ def test_browse_uses_file_dialog_and_initial_folder(qapp, tmp_path,
 
 
 def test_browse_cancelled_changes_nothing(qapp, monkeypatch):
-    monkeypatch.setattr(lid.QFileDialog, "getOpenFileName",
-                        lambda *a: ("", ""))
+    monkeypatch.setattr(lid.QFileDialog, "getOpenFileNames",
+                        lambda *a: ([], ""))
     d = ListModeInputDialog(ListModeSession())
     d.browse_button.click()
     assert d.listmode is None and d.path is None

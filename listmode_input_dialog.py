@@ -16,6 +16,14 @@ Two kinds of file are called out instead of silently accepted:
   want to look at it anyway.
 * Not time-sorted: the pairing refuses such input, so Next is refused
   here, where the reason can be explained, rather than after a sort.
+
+Several files can be sorted together into one summed matrix (v7 plan,
+Task 9). The FIRST file is the reference: every setting here, and steps
+2-4, are chosen on it, and the File box and the Flags table describe it
+(plus totals over all files). Every file is read and described when it
+is added; one that cannot be sorted with the first -- another stream, a
+different timestamp tick, not time-sorted, or without one of the chosen
+channels -- is refused with its name and the reason.
 """
 
 import os
@@ -24,12 +32,12 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton,
-    QTableWidget, QTableWidgetItem,
+    QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
+    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 import listmode_io
-from listmode_session import StepDialog, run_with_progress
+from listmode_session import InputFile, StepDialog, run_with_progress
 
 FILE_FILTER = "CoMPASS list-mode data (*.root);;All files (*)"
 
@@ -53,8 +61,37 @@ NO_TIMESTAMPS_ERROR = (
     "Every timestamp in this file is zero, so no time differences can be "
     "formed.")
 
-# Flags table columns.
-COL_EXCLUDE, COL_VALUE, COL_COUNT, COL_MEANING = range(4)
+# Flags table columns. "All files" is shown only with several files.
+COL_EXCLUDE, COL_VALUE, COL_COUNT, COL_MEANING, COL_ALL = range(5)
+
+# Files table columns.
+FCOL_FILE, FCOL_ENTRIES, FCOL_LIVE = range(3)
+
+
+def file_incompatibility(first, other, channels=()):
+    """Why `other` (a ListModeFile) cannot be sorted together with
+    `first`, or None. Both must be the same stream, with the same
+    timestamp tick; `other` must be time-sorted and have events on every
+    channel in `channels` (the X and Y detectors chosen)."""
+    if other.stream != first.stream:
+        return (f"it is a {other.stream} stream and the first file is "
+                f"{first.stream}")
+    if not other.granularity_ps:
+        return "all its timestamps are zero"
+    if other.granularity_ps != first.granularity_ps:
+        return (f"its timestamp granularity is {format_ps(other.granularity_ps)}"
+                f", the first file's is "
+                f"{'unknown' if not first.granularity_ps else format_ps(first.granularity_ps)}")
+    if not other.is_sorted:
+        return "its events are not in time order"
+    missing = [c for c in channels if c not in other.events_per_channel]
+    if missing:
+        return "it has no events on " + " or ".join(f"CH{int(c)}" for c in missing)
+    return None
+
+
+def incompatible_message(name, reason):
+    return f"{name} cannot be sorted together with the first file: {reason}."
 
 
 def snap_max_dt_ps(value_ps, granularity_ps):
@@ -88,6 +125,33 @@ def _format_seconds(s):
     return "—" if s is None else f"{s:,.3f} s"
 
 
+def _read_failure(path, error):
+    """A read error that names the file: the reader's own text when it
+    already does, else '<name> could not be read: <text>'."""
+    name = os.path.basename(str(path))
+    if name and name in str(error):
+        return str(error)
+    return f"{name} could not be read: {error}"
+
+
+def _live_totals(files):
+    """Each channel's live time summed over `files` (InputFile), from
+    their info.txt; 'unknown' when any file lacks it for a channel."""
+    infos = [f.run_info for f in files]
+    missing = sum(1 for ri in infos if ri is None)
+    if missing:
+        return (f"unknown ({missing} file{'s' if missing > 1 else ''} without "
+                f"<run>_info.txt)")
+    channels = sorted(set().union(*(ri.channels for ri in infos)))
+    parts = []
+    for c in channels:
+        values = [ri.channels[c].live_time_s if c in ri.channels else None
+                  for ri in infos]
+        parts.append(f"CH{c}: " + ("unknown" if any(v is None for v in values)
+                                   else f"{_format_seconds(sum(values))} live"))
+    return ", ".join(parts) or "—"
+
+
 class ListModeInputDialog(StepDialog):
     """Step 1: file, flag exclusion, detector assignment, pairing range.
 
@@ -97,21 +161,23 @@ class ListModeInputDialog(StepDialog):
     """
 
     def __init__(self, session, parent=None, initial_path=None,
-                 open_path=None):
+                 open_path=None, open_paths=None):
         super().__init__(session, f"Sort List-Mode γγ Data — "
                          f"1 of 5: Input", parent, first=True)
         self._theme = getattr(parent, "_theme", "light")
         self._initial_path = initial_path
-        # File > Open of an SData file: read it as soon as the dialog
+        # File > Open of SData files: read them as soon as the dialog
         # shows the session (load_from_session), so the user lands on
-        # step 1 with the file already described, not on an empty picker.
-        self._open_path = open_path
+        # step 1 with the files already described, not on an empty picker.
+        self._open_paths = (list(open_paths) if open_paths
+                            else [open_path] if open_path else None)
         self.listmode = None
         self.run_info = None
         self.path = None
+        self.more = []              # InputFile of the 2nd, 3rd... file
         self.setMinimumWidth(640)
 
-        # File row.
+        # File row: the first (reference) file.
         row = QHBoxLayout()
         row.addWidget(QLabel("List-mode file:"))
         self.path_edit = QLineEdit()
@@ -119,9 +185,56 @@ class ListModeInputDialog(StepDialog):
         self.path_edit.setPlaceholderText("SData_<run>.root")
         row.addWidget(self.path_edit, 1)
         self.browse_button = QPushButton("Browse…")
+        self.browse_button.setToolTip(
+            "Choose one or more list-mode files; they replace the list.")
         self.browse_button.clicked.connect(self._browse)
         row.addWidget(self.browse_button)
+        self.add_button = QPushButton("Add files…")
+        self.add_button.setToolTip(
+            "Add further list-mode files, sorted with the first one's "
+            "settings into the same matrix.")
+        self.add_button.clicked.connect(self._browse_add)
+        row.addWidget(self.add_button)
         self.body.addLayout(row)
+
+        # Every file of the sort; the first is the reference.
+        files_box = QGroupBox("Files (the first is the reference)")
+        files_box.setToolTip(
+            "Every setting here, and steps 2-4, are chosen on the first "
+            "file; step 5 sorts all files with them into one summed matrix.")
+        files_layout = QHBoxLayout(files_box)
+        self.files_table = QTableWidget(0, 3)
+        self.files_table.setHorizontalHeaderLabels(
+            ["File", "Entries", "Live time"])
+        self.files_table.verticalHeader().setVisible(False)
+        self.files_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows)
+        self.files_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection)
+        self.files_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers)
+        fheader = self.files_table.horizontalHeader()
+        fheader.setSectionResizeMode(FCOL_FILE, QHeaderView.ResizeMode.Stretch)
+        for col in (FCOL_ENTRIES, FCOL_LIVE):
+            fheader.setSectionResizeMode(
+                col, QHeaderView.ResizeMode.ResizeToContents)
+        self.files_table.setMinimumHeight(70)
+        self.files_table.setMaximumHeight(130)
+        files_layout.addWidget(self.files_table, 1)
+        file_buttons = QVBoxLayout()
+        self.first_button = QPushButton("Make first")
+        self.first_button.setToolTip(
+            "Make the selected file the reference, on which the settings "
+            "and steps 2-4 are chosen.")
+        self.first_button.clicked.connect(self._make_selected_first)
+        self.remove_button = QPushButton("Remove")
+        self.remove_button.setToolTip("Take the selected file off the list.")
+        self.remove_button.clicked.connect(self._remove_selected)
+        file_buttons.addWidget(self.first_button)
+        file_buttons.addWidget(self.remove_button)
+        file_buttons.addStretch(1)
+        files_layout.addLayout(file_buttons)
+        self.body.addWidget(files_box)
 
         self.error_label = QLabel()
         self.error_label.setWordWrap(True)
@@ -159,9 +272,9 @@ class ListModeInputDialog(StepDialog):
         # Flags.
         flags_box = QGroupBox("Flags (tick a value to exclude its events)")
         flags_layout = QHBoxLayout(flags_box)
-        self.flags_table = QTableWidget(0, 4)
+        self.flags_table = QTableWidget(0, 5)
         self.flags_table.setHorizontalHeaderLabels(
-            ["Exclude", "Flags", "Events", "Meaning"])
+            ["Exclude", "Flags", "Events", "Meaning", "All files"])
         self.flags_table.verticalHeader().setVisible(False)
         self.flags_table.setSelectionMode(
             QAbstractItemView.SelectionMode.NoSelection)
@@ -172,6 +285,9 @@ class ListModeInputDialog(StepDialog):
             header.setSectionResizeMode(
                 col, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(COL_MEANING, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(COL_ALL,
+                                    QHeaderView.ResizeMode.ResizeToContents)
+        self.flags_table.setColumnHidden(COL_ALL, True)
         self.flags_table.setMinimumHeight(110)
         flags_layout.addWidget(self.flags_table)
         self.body.addWidget(flags_box)
@@ -213,15 +329,16 @@ class ListModeInputDialog(StepDialog):
         self.path = s.path
         self.listmode = s.listmode
         self.run_info = s.run_info
+        self.more = list(s.more_files) if s.listmode is not None else []
         self.max_dt_spin.setValue(s.max_dt_ps / 1000.0)
         self._show_file(exclude=s.exclude_flags if s.listmode else None)
         if s.listmode is not None:
             self._select_channel(self.x_combo, s.x_channel)
             self._select_channel(self.y_combo, s.y_channel)
         self._snap_spin()
-        if self._open_path and s.listmode is None:
-            path, self._open_path = self._open_path, None
-            self.open_path(path)
+        if self._open_paths and s.listmode is None:
+            paths, self._open_paths = self._open_paths, None
+            self.open_paths(paths)
 
     def apply_to_session(self):
         if self.listmode is None:
@@ -236,10 +353,14 @@ class ListModeInputDialog(StepDialog):
                     f"{len(self.listmode.events_per_channel)}.")
         if x == y:
             return "The X and Y detectors must be different channels."
+        problem = self.files_problem()
+        if problem:
+            return problem
         s = self.session
         s.path = str(self.path)
         s.listmode = self.listmode
         s.run_info = self.run_info
+        s.more_files = list(self.more)
         s.exclude_flags = self.excluded_flag_values()
         s.x_channel = int(x)
         s.y_channel = int(y)
@@ -285,40 +406,248 @@ class ListModeInputDialog(StepDialog):
         except Exception:
             return ""
 
-    def _browse(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Open List-Mode Data", self._start_folder(), FILE_FILTER)
-        if not path:
-            return
-        try:
-            from settings import Settings
-            Settings().set_last_folder(os.path.dirname(path))
-        except Exception:
-            pass
-        self.open_path(path)
+    def _pick_files(self, caption):
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, caption, self._start_folder(), FILE_FILTER)
+        if paths:
+            try:
+                from settings import Settings
+                Settings().set_last_folder(os.path.dirname(paths[0]))
+            except Exception:
+                pass
+        return list(paths)
 
-    def open_path(self, path):
-        """Read and describe `path`. A file that cannot be read is
-        reported in the dialog, never raised; the previous file is then
-        forgotten so Next cannot go ahead with something not shown."""
+    def _browse(self):
+        """Browse…: one or more files, which replace the list (the first
+        one picked is the reference)."""
+        try:
+            paths = self._pick_files("Open List-Mode Data")
+            if paths:
+                self.open_paths(paths)
+        except Exception as exc:  # a slot must never swallow it
+            QMessageBox.warning(self, self.windowTitle(),
+                                f"{type(exc).__name__}: {exc}")
+
+    def _browse_add(self):
+        """Add files…: further files after those already listed."""
+        try:
+            paths = self._pick_files("Add List-Mode Data")
+            if paths:
+                self.add_paths(paths)
+        except Exception as exc:  # a slot must never swallow it
+            QMessageBox.warning(self, self.windowTitle(),
+                                f"{type(exc).__name__}: {exc}")
+
+    def _read(self, paths):
+        """[(ListModeFile or None, RunInfo or None, error or None)] for
+        `paths`, read on the worker thread; one bad file does not stop
+        the others."""
+        paths = [str(p) for p in paths]
 
         def work(progress):
-            return (listmode_io.open_listmode(path),
-                    listmode_io.read_run_info(path))
+            out = []
+            for i, p in enumerate(paths):
+                progress(i, len(paths))
+                try:
+                    out.append((listmode_io.open_listmode(p),
+                                listmode_io.read_run_info(p), None))
+                except MemoryError:
+                    out.append((None, None, "Not enough memory for this step."))
+                except Exception as exc:
+                    out.append((None, None, str(exc) or type(exc).__name__))
+            return out
 
-        result, error = run_with_progress(
-            self, "Reading list-mode file",
-            f"Reading {os.path.basename(str(path))}…", work)
-        self.path = str(path)
+        if len(paths) == 1:
+            title = "Reading list-mode file"
+            label = f"Reading {os.path.basename(paths[0])}…"
+        else:
+            title = "Reading list-mode files"
+            label = f"Reading {len(paths)} list-mode files…"
+        result, error = run_with_progress(self, title, label, work)
         if error is not None:
+            return [(None, None, error)] * len(paths)
+        return result
+
+    def open_path(self, path):
+        """Read and describe `path`, which becomes the only file. A file
+        that cannot be read is reported in the dialog, never raised; the
+        previous file is then forgotten so Next cannot go ahead with
+        something not shown."""
+        return self.open_paths([path])
+
+    def open_paths(self, paths):
+        """Read `paths`, which replace the list; the first readable one is
+        the reference. Files that cannot be read, or cannot be sorted
+        with the first, are left out and named in the dialog with the
+        reason. Returns True when every file was taken."""
+        paths = [str(p) for p in paths]
+        if not paths:
+            return False
+        read = self._read(paths)
+        first, more, errors = None, [], []
+        for path, (lm, info, error) in zip(paths, read):
+            if error is not None:
+                errors.append(_read_failure(path, error))
+            elif first is None:
+                first = (path, lm, info)
+                if path != paths[0]:
+                    # The file picked first could not be read: say which
+                    # one is the reference now, never silently.
+                    errors.append(
+                        f"{os.path.basename(paths[0])} could not be read, so "
+                        f"{os.path.basename(path)} is now the first file "
+                        f"(the reference).")
+            else:
+                reason = file_incompatibility(first[1], lm)
+                if reason:
+                    errors.append(incompatible_message(
+                        os.path.basename(path), reason))
+                else:
+                    more.append(InputFile(lm, info))
+        if first is None:
+            self.path = paths[0]
             self.listmode = None
             self.run_info = None
-            self._show_file(error=error)
+            self.more = []
+            self._show_file(error="\n".join(errors))
             return False
-        self.listmode, self.run_info = result
-        self._show_file()
+        self.path, self.listmode, self.run_info = first
+        self.more = more
+        self._show_file(error="\n".join(errors) or None)
         self._snap_spin()
-        return True
+        return not errors
+
+    def add_paths(self, paths):
+        """Read `paths` and add them after the files already listed; each
+        one that cannot be read or sorted with the first file is refused
+        with its name and the reason. Returns True when every file was
+        added. With no file yet this is open_paths."""
+        if self.listmode is None:
+            return self.open_paths(paths)
+        paths = [str(p) for p in paths]
+        if not paths:
+            return False
+        errors = []
+        for path, (lm, info, error) in zip(paths, self._read(paths)):
+            if error is not None:
+                errors.append(_read_failure(path, error))
+                continue
+            reason = file_incompatibility(self.listmode, lm, self._channels())
+            if reason:
+                errors.append(incompatible_message(os.path.basename(path), reason))
+            else:
+                self.more.append(InputFile(lm, info))
+        self._refresh(error="\n".join(errors) or None)
+        return not errors
+
+    # ---------------------------------------------------------- file list
+    def files(self):
+        """Every listed file as InputFile, the reference first."""
+        if self.listmode is None:
+            return []
+        return [InputFile(self.listmode, self.run_info)] + list(self.more)
+
+    def file_paths(self):
+        if self.listmode is None:
+            return []
+        return [str(self.path)] + [f.path for f in self.more]
+
+    def make_first(self, index):
+        """Make file `index` (0 = the current first) the reference; the
+        others keep their order after it."""
+        files = self.files()
+        if not 0 < index < len(files):
+            return
+        paths = self.file_paths()
+        chosen = files.pop(index)
+        path = paths.pop(index)
+        self.path, self.listmode, self.run_info = path, chosen.listmode, chosen.run_info
+        self.more = files
+        self._refresh()
+
+    def remove_file(self, index):
+        """Take file `index` off the list. Removing the first makes the
+        next one the reference."""
+        files = self.files()
+        if not 0 <= index < len(files):
+            return
+        if index == 0:
+            if not self.more:
+                self.listmode = None
+                self.run_info = None
+                self.path = None
+                self._show_file()
+                self._snap_spin()
+                return
+            nxt = self.more.pop(0)
+            self.path, self.listmode, self.run_info = nxt.path, nxt.listmode, nxt.run_info
+        else:
+            del self.more[index - 1]
+        self._refresh()
+
+    def _selected_row(self):
+        rows = self.files_table.selectionModel().selectedRows()
+        return rows[0].row() if rows else -1
+
+    def _make_selected_first(self):
+        try:
+            self.make_first(self._selected_row())
+        except Exception as exc:  # a slot must never swallow it
+            QMessageBox.warning(self, self.windowTitle(),
+                                f"{type(exc).__name__}: {exc}")
+
+    def _remove_selected(self):
+        try:
+            self.remove_file(self._selected_row())
+        except Exception as exc:  # a slot must never swallow it
+            QMessageBox.warning(self, self.windowTitle(),
+                                f"{type(exc).__name__}: {exc}")
+
+    def _channels(self):
+        return tuple(c for c in (self.x_combo.currentData(),
+                                 self.y_combo.currentData()) if c is not None)
+
+    def files_problem(self):
+        """Why the further files cannot be sorted with the first and the
+        chosen detectors, naming each file; None when they all can."""
+        if self.listmode is None:
+            return None
+        problems = []
+        for f in self.more:
+            reason = file_incompatibility(self.listmode, f.listmode,
+                                          self._channels())
+            if reason:
+                problems.append(incompatible_message(
+                    os.path.basename(f.path), reason))
+        return "\n".join(problems) or None
+
+    def _refresh(self, error=None):
+        """Redisplay after the list changed, keeping the flag ticks and
+        the detectors chosen (a flag value new to the list gets its
+        default tick)."""
+        state = {}
+        for row in range(self.flags_table.rowCount()):
+            item = self.flags_table.item(row, COL_EXCLUDE)
+            state[int(item.data(Qt.ItemDataRole.UserRole))] = (
+                item.checkState() == Qt.CheckState.Checked)
+        x, y = self.x_combo.currentData(), self.y_combo.currentData()
+        counts = self._flag_counts_all()
+        defaults = listmode_io.default_excluded_flags(counts)
+        exclude = {v for v in counts if state.get(v, v in defaults)}
+        self._show_file(error=error, exclude=exclude)
+        if x is not None and y is not None and x != y \
+                and self.x_combo.findData(x) >= 0 and self.y_combo.findData(y) >= 0:
+            self._select_channel(self.x_combo, x)
+            self._select_channel(self.y_combo, y)
+            self._update_warnings()
+        self._snap_spin()
+
+    def _flag_counts_all(self):
+        total = {}
+        for f in self.files():
+            for v, n in f.listmode.flag_counts.items():
+                total[int(v)] = total.get(int(v), 0) + int(n)
+        return dict(sorted(total.items()))
 
     def _file_problem(self):
         lm = self.listmode
@@ -339,25 +668,30 @@ class ListModeInputDialog(StepDialog):
         self.error_label.setVisible(bool(error))
         self.error_label.setText(error or "")
 
-        warnings = []
-        if lm is not None and lm.stream == "FILTERED":
-            warnings.append(FILTERED_WARNING)
-        problem = self._file_problem()
-        if problem:
-            warnings.append(problem)
-        self.warning_label.setText("\n\n".join(warnings))
-        self.warning_label.setVisible(bool(warnings))
-
+        files = self.files()
+        several = len(files) > 1
         info = self.info_labels
         if lm is None:
             for label in info.values():
                 label.setText("—")
         else:
             info["tree"].setText(f"{lm.tree_name} ({lm.stream})")
-            info["entries"].setText(f"{lm.n_entries:,}")
-            info["channels"].setText(", ".join(
+            entries = f"{lm.n_entries:,}"
+            if several:
+                entries += (f" (all {len(files)} files: "
+                            f"{sum(f.listmode.n_entries for f in files):,})")
+            info["entries"].setText(entries)
+            channels = ", ".join(
                 f"CH{c}: {n:,}" for c, n in sorted(
-                    lm.events_per_channel.items())) or "none")
+                    lm.events_per_channel.items())) or "none"
+            if several:
+                totals = {}
+                for f in files:
+                    for c, n in f.listmode.events_per_channel.items():
+                        totals[c] = totals.get(c, 0) + int(n)
+                channels += " (all files: " + ", ".join(
+                    f"CH{c}: {n:,}" for c, n in sorted(totals.items())) + ")"
+            info["channels"].setText(channels)
             info["granularity"].setText(
                 "unknown (all timestamps are zero)" if not lm.granularity_ps
                 else f"{format_ps(lm.granularity_ps)} "
@@ -378,21 +712,78 @@ class ListModeInputDialog(StepDialog):
                     f"CH{c}: {_format_seconds(ch.live_time_s)} live, "
                     f"{_format_seconds(ch.real_time_s)} real"
                     for c, ch in sorted(ri.channels.items())) or "—")
+            if several:
+                info["live"].setText(
+                    f"{info['live'].text()}; all {len(files)} files: "
+                    f"{_live_totals(files)}")
 
+        self._fill_files()
         self._fill_flags(exclude)
         # Next stays enabled: apply_to_session says why it refuses,
         # which a greyed-out button would not.
         self._fill_channels()
 
+    def _update_warnings(self):
+        lm = self.listmode
+        warnings = []
+        if lm is not None and lm.stream == "FILTERED":
+            warnings.append(FILTERED_WARNING)
+        problem = self._file_problem()
+        if problem:
+            warnings.append(problem)
+        problem = self.files_problem()
+        if problem:
+            warnings.append(problem)
+        given = self.file_paths()
+        paths = [os.path.normcase(os.path.abspath(p)) for p in given]
+        twice = sorted({os.path.basename(g) for g, p in zip(given, paths)
+                        if paths.count(p) > 1})
+        if twice:
+            warnings.append(
+                "Listed more than once, so its events are counted that many "
+                "times: " + ", ".join(twice) + ".")
+        self.warning_label.setText("\n\n".join(warnings))
+        self.warning_label.setVisible(bool(warnings))
+
+    def _fill_files(self):
+        table = self.files_table
+        table.setRowCount(0)
+        for i, f in enumerate(self.files()):
+            path = self.path if i == 0 else f.path
+            ri = f.run_info
+            if ri is None or not ri.channels:
+                live = "no <run>_info.txt"
+            else:
+                live = ", ".join(f"CH{c} {_format_seconds(ch.live_time_s)}"
+                                 for c, ch in sorted(ri.channels.items()))
+            texts = {FCOL_FILE: f"{i + 1}. {os.path.basename(str(path))}"
+                                + ("  (reference)" if i == 0 else ""),
+                     FCOL_ENTRIES: f"{f.listmode.n_entries:,}",
+                     FCOL_LIVE: live}
+            table.insertRow(i)
+            for col, text in texts.items():
+                item = QTableWidgetItem(text)
+                item.setToolTip(str(path) if col == FCOL_FILE else text)
+                if col == FCOL_ENTRIES:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight
+                                          | Qt.AlignmentFlag.AlignVCenter)
+                table.setItem(i, col, item)
+        several = table.rowCount() > 1
+        self.first_button.setEnabled(several)
+        self.remove_button.setEnabled(table.rowCount() > 0)
+
     def _fill_flags(self, exclude):
         lm = self.listmode
-        counts = {} if lm is None else lm.flag_counts
+        first_counts = {} if lm is None else lm.flag_counts
+        counts = self._flag_counts_all()
         if exclude is None:
             exclude = listmode_io.default_excluded_flags(counts)
         exclude = {int(v) for v in exclude}
         table = self.flags_table
+        table.setColumnHidden(COL_ALL, len(self.files()) < 2)
         table.setRowCount(0)
-        for value, count in sorted(counts.items()):
+        for value, total in sorted(counts.items()):
+            count = first_counts.get(value, 0)
             row = table.rowCount()
             table.insertRow(row)
             box = QTableWidgetItem()
@@ -406,10 +797,11 @@ class ListModeInputDialog(StepDialog):
                               (COL_COUNT, f"{int(count):,}"),
                               (COL_MEANING, "; ".join(
                                   listmode_io.describe_flags(value))
-                               or "no flag set")):
+                               or "no flag set"),
+                              (COL_ALL, f"{int(total):,}")):
                 item = QTableWidgetItem(text)
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                if col == COL_COUNT:
+                if col in (COL_COUNT, COL_ALL):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight
                                           | Qt.AlignmentFlag.AlignVCenter)
                 table.setItem(row, col, item)
@@ -451,6 +843,8 @@ class ListModeInputDialog(StepDialog):
                 text = "X and Y must be different detectors."
         self.channel_label.setText(text)
         self.channel_label.setVisible(bool(text))
+        # A further file may lack a channel just chosen.
+        self._update_warnings()
 
     def _snap_spin(self):
         g = self.granularity_ps()

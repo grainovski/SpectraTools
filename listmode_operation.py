@@ -56,19 +56,25 @@ def _output_step(session, parent):
     return ListModeOutputDialog(session, parent)
 
 
-def default_steps(initial_path=None, open_path=None):
+def default_steps(initial_path=None, open_path=None, open_paths=None):
     """The five step factories, in order. The input step is a closure so
     it can be given the folder to start the file picker in and, for
-    File > Open of an SData file, a file to open on its first visit only
-    (a later visit shows what the session holds, which may be another
-    file the user chose since)."""
+    File > Open of SData files, the file (`open_path`) or files
+    (`open_paths`, the first one the reference) to open on its first
+    visit only (a later visit shows what the session holds, which may be
+    other files the user chose since)."""
+    if open_paths and len(open_paths) == 1:
+        open_path, open_paths = open_paths[0], None
     pending = [open_path] if open_path else []
+    pending_many = [list(open_paths)] if open_paths else []
+    first = open_path or (open_paths[0] if open_paths else None)
 
     def _input_step(session, parent):
         from listmode_input_dialog import ListModeInputDialog
         return ListModeInputDialog(
-            session, parent, initial_path=initial_path or open_path,
-            open_path=pending.pop() if pending else None)
+            session, parent, initial_path=initial_path or first,
+            open_path=pending.pop() if pending else None,
+            open_paths=pending_many.pop() if pending_many else None)
 
     return [_input_step, _singles_step, _gain_step, _time_window_step,
             _output_step]
@@ -80,9 +86,35 @@ def default_steps(initial_path=None, open_path=None):
 
 def input_key(session):
     """Everything step 1 chooses that the singles and pairs depend on.
-    Two equal keys mean a sort done for one is valid for the other."""
-    return (session.path, session.exclude_values, session.x_channel,
+    Two equal keys mean a sort done for one is valid for the other.
+    Only the FIRST file is in it: steps 2-4 look at that file alone.
+    So of the excluded flag values only those the first file holds
+    count: a later file can bring a value the first lacks (ticked by
+    default if it is pile-up or saturation), and that must not throw
+    away the first file's sort, gain match and windows."""
+    return (session.path, first_file_exclusions(session), session.x_channel,
             session.y_channel, int(session.max_dt_ps), int(session.nchan))
+
+
+def first_file_exclusions(session):
+    """The excluded flag values that select events of the first file:
+    exclude_values intersected with the first file's flag values (all of
+    them when the file's flag values are not known)."""
+    values = session.exclude_values
+    counts = getattr(session.listmode, "flag_counts", None)
+    if counts is None:
+        return values
+    return frozenset(v for v in values if v in {int(c) for c in counts})
+
+
+def more_files_key(session):
+    """The further files of a several-file sort, in order, and the full
+    set of excluded flag values (which may select events of a later file
+    only). A change here alone -- a later file added or removed, or an
+    exclusion only a later file is affected by -- makes only step 5's
+    results stale, never the first file's singles, pairs, gain or
+    windows."""
+    return (tuple(f.path for f in session.more_files), session.exclude_values)
 
 
 def _counted(chunks, progress, done, total):
@@ -95,8 +127,11 @@ def _counted(chunks, progress, done, total):
         yield chunk
 
 
-def sort_singles_and_pairs(session, progress=lambda done, total: None):
-    """(Singles, Pairs) for the session's step-1 choices.
+def sort_singles_and_pairs(session, progress=lambda done, total: None,
+                           listmode=None):
+    """(Singles, Pairs) for the session's step-1 choices, of the first
+    file -- or of `listmode` (a ListModeFile), which is how step 5 sorts
+    each further file of a several-file sort with the same choices.
 
     Two passes over the file rather than one shared pass: the sorter's
     two functions each take an iterable of chunks, and re-reading a few
@@ -108,10 +143,11 @@ def sort_singles_and_pairs(session, progress=lambda done, total: None):
     import listmode_io
     import listmode_sort
 
-    source = session.listmode if session.listmode is not None else session.path
+    lm = session.listmode if listmode is None else listmode
+    source = lm if lm is not None else session.path
     if source is None:
         raise listmode_sort.SortError("No list-mode file has been chosen.")
-    n = session.listmode.n_entries if session.listmode is not None else 0
+    n = lm.n_entries if lm is not None else 0
     total = max(1, 2 * n)
     exclude = session.exclude_values
     channels = tuple(sorted({int(session.x_channel), int(session.y_channel)}))
@@ -158,7 +194,7 @@ def _show_step(factory, session, parent):
 
 def run_listmode_operation(parent, send_spectra=None, open_matrix=None,
                            initial_path=None, steps=None, open_path=None,
-                           session=None):
+                           session=None, open_paths=None):
     """Run the whole operation; return the finished session, or None if
     the user cancelled (or a step failed, which is reported first).
 
@@ -167,7 +203,8 @@ def run_listmode_operation(parent, send_spectra=None, open_matrix=None,
     the step factories (tests use stubs); by default they are the five
     dialogs of the plan, with the input step starting its file picker at
     `initial_path` and, when `open_path` is given, opening that file
-    straight away. `session` lets the caller supply the session to run
+    straight away (`open_paths`: several files, the first the reference).
+    `session` lets the caller supply the session to run
     in (the main window does, so its hand-offs can read the run's path);
     the hand-offs given here are then stored on it.
     """
@@ -178,12 +215,14 @@ def run_listmode_operation(parent, send_spectra=None, open_matrix=None,
     if open_matrix is not None:
         session.open_matrix = open_matrix
     if steps is None:
-        steps = default_steps(initial_path, open_path)
+        steps = default_steps(initial_path, open_path, open_paths)
     steps = list(steps)
     index = 0
     try:
         while 0 <= index < len(steps):
             before = input_key(session) if index == INPUT_STEP else None
+            before_more = (more_files_key(session) if index == INPUT_STEP
+                           else None)
             result = _show_step(steps[index], session, parent)
             if result == CANCEL:
                 return None
@@ -195,6 +234,8 @@ def run_listmode_operation(parent, send_spectra=None, open_matrix=None,
             if index == INPUT_STEP:
                 if input_key(session) != before:
                     session.invalidate_from(1)
+                elif more_files_key(session) != before_more:
+                    session.invalidate_from(5)
                 if session.singles is None or session.pairs is None:
                     if _run_sort_job(session, parent) is not None:
                         continue  # stay on step 1
