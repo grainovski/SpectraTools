@@ -429,6 +429,10 @@ def test_exclude_by_flag_values_keeps_values_a_mask_would_drop():
 @needs_run
 def test_real_raw_minus_default_flag_values_equals_unfiltered_singles():
     raw_root = os.path.join(RUN, "RAW", "SDataR_Na22_261126_ANI_STEF.root")
+    if not os.path.exists(raw_root):
+        # The run folder is present but this file is not (renamed or not
+        # copied): skip by name like every other real-data test.
+        pytest.skip(f"untracked real run file absent: {raw_root}")
     excluded = {0x80, 0x480, 0xC80, 0x8000, 0x8800}
     raw = sort_singles(read_root_chunks(raw_root, "Data_R"), exclude_flags=excluded)
     unf = sort_singles(read_root_chunks(UNFILTERED_ROOT, "Data"))

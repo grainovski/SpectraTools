@@ -16,7 +16,6 @@ searchsorted, no chunking) -- and each test also re-derives its number
 that way, so a pinned constant cannot silently drift from the file.
 """
 
-import math
 from pathlib import Path
 
 import numpy as np
