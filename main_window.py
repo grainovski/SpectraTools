@@ -76,6 +76,7 @@ from spectrum_files import SPECTRUM_FILTER, load_spectrum_file
 from spk_io import save_spk
 import system_memory
 from theme import qt_stylesheet, refresh_builtin_toolbar_icons, style_axes, style_nav_toolbar_palette
+from value_format import count_text
 
 ZOOM_FACTOR = 1.5
 _ICON_SIZE = 24
@@ -1124,6 +1125,9 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         self._next_color_index += 1
         spectrum = LoadedSpectrum(path, data, next_color(color_index, self._theme), variance=variance)
         spectrum.color_index = color_index
+        # Made here, not read from a file: Reload Spectrum says so rather
+        # than re-reading whatever file the path-shaped name may name.
+        spectrum.made_here = True
         # A matrix cut or projection, or an operation on a spectrum that
         # has one, keeps its bins on the detector's channel scale.
         spectrum.axis = axis
@@ -1835,6 +1839,19 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         if active is None:
             return
 
+        if getattr(active, "made_here", False):
+            # Its name is path-shaped (in the folder of what it came from,
+            # so fits auto-log there), but nothing was ever read from that
+            # path; a same-named file there, if any, is not this spectrum.
+            QMessageBox.information(
+                self, "Reload Spectrum",
+                f"{os.path.basename(active.path)} was made in SpectraTools "
+                f"(a sum or difference, a matrix cut or projection, an "
+                f"efficiency-corrected copy or sorted singles), not read from "
+                f"a file, so there is no file to reload it from.",
+            )
+            return
+
         path = active.path
         object_path = None
         if "::" in path:
@@ -2020,8 +2037,12 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         from listmode_session import ListModeSession
 
         session = ListModeSession()
+        # Paths this session's tagged sends added (the gain-matched singles,
+        # 7.0.1), so a re-send replaces them instead of adding duplicates.
+        sent = {}
         session.send_spectra = (
-            lambda spectra: self._add_listmode_spectra(spectra, session))
+            lambda spectra, replace=None, note=None: self._add_listmode_spectra(
+                spectra, session, replace=replace, sent=sent, note=note))
         session.open_matrix = (
             lambda name, matrix, axes, variance=None: self._open_listmode_matrix(
                 name, matrix, axes, session, variance=variance))
@@ -2050,14 +2071,34 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
                   else str(default_folder(session)))
         return os.path.join(folder, safe + ext)
 
-    def _add_listmode_spectra(self, spectra, session):
-        """The singles of step 2, as ordinary spectra: (name, counts)
-        each. Raw counts, so no variance is attached (Poisson is right),
-        and one bin per ADC channel, so no channel axis either."""
+    def _add_listmode_spectra(self, spectra, session, replace=None, sent=None,
+                              note=None):
+        """The singles of step 2 (and, from 7.0.1, the gain-matched singles
+        of steps 3 and 5), as ordinary spectra: (name, counts) each.
+        Counts, so no variance is attached (Poisson is right -- a
+        gain-matched count is still one count, moved), and one bin per
+        ADC channel, so no channel axis either.
+
+        `replace` names a kind of send; the spectra this session added
+        under the same name before (recorded in `sent`) are removed first,
+        those the user has already closed aside, so going Back and
+        changing the gain leaves one set, not two. `note` goes to the
+        status bar (what the gain map dropped)."""
+        if replace is not None and sent is not None:
+            for path in sent.get(replace, []):
+                if any(s.path == path for s in self.spectra):
+                    self._remove_spectrum(path)
+        added = []
         for name, counts in spectra:
             self._add_combined_spectrum(
                 self._listmode_output_path(name, session, ".txt"),
                 np.asarray(counts))
+            added.append(self.spectra[-1].path)
+        if replace is not None and sent is not None:
+            sent[replace] = added
+        self._update_operations_availability()
+        if note:
+            self.fit_controller._show_status_message(note, 10000)
 
     def _open_listmode_matrix(self, name, matrix, axes, session, variance=None):
         """Step 5's Open result: the subtracted matrix in a Matrix panel,
@@ -2435,7 +2476,8 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         for spectrum in visible:
             index = int(round(to_index(axis_of(spectrum), raw)))
             if 0 <= index < len(spectrum.data):
-                parts.append(f"{os.path.basename(spectrum.path)}: {spectrum.data[index]}")
+                parts.append(f"{os.path.basename(spectrum.path)}: "
+                             f"{count_text(spectrum.data[index])}")
             else:
                 parts.append(f"{os.path.basename(spectrum.path)}: -")
         self.statusBar().showMessage("  |  ".join(parts))
@@ -2807,11 +2849,17 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         self.rebin_action.setEnabled(active is not None)
         self.save_spectrum_action.setEnabled(active is not None)
         self.close_spectrum_action.setEnabled(active is not None)
-        # A spectrum computed in memory -- an Add/Subtract result, or a
-        # matrix cut -- has no file behind it to re-read, so offering
-        # Reload for it would be an action that can only fail.
+        # A spectrum computed in memory -- an Add/Subtract result, a
+        # matrix cut or projection, sorted singles -- has no file behind it
+        # to re-read. Until 7.0.1 Reload was simply greyed out for it, so
+        # F5 did nothing and said nothing; it now stays available and says
+        # plainly that the spectrum was made here (see
+        # _reload_active_spectrum). A file spectrum whose file has gone is
+        # still greyed out, as before.
         self.reload_spectrum_action.setEnabled(
-            active is not None and os.path.exists(active.path.split("::", 1)[0])
+            active is not None and (
+                getattr(active, "made_here", False)
+                or os.path.exists(active.path.split("::", 1)[0]))
         )
         # Saving needs something to save; loading only needs somewhere to
         # put it.

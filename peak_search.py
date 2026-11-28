@@ -142,6 +142,16 @@ FLAT_SCORE = 3.0
 
 #: A width narrower than this is a noise spike, not a photopeak; wider
 #: than this at any realistic gain is a step or a broad structure.
+#:
+#: Kept at 60 in 7.0.1 for scintillators on a 16k ADC too, by measurement
+#: rather than habit: their lines are wider (Na-22 run: 66 ch at 511 keV,
+#: 105 at 1275), and raising this to 120 does let a full-resolution search
+#: find them in the 600-s run -- but not in the 30-s fixture's CH1, which
+#: has too few counts per channel and needs summing anyway, while
+#: gain_match.find_peaks' compression (x2 there) finds 511 and 1275 keV in
+#: all four spectra. And this limit is read by every search, so raising it
+#: would hand 60-120 channel humps (Compton edges, sums) on HPGe spectra
+#: to the fit as peaks. The workaround stays where the problem is.
 _MIN_FWHM = 1.2
 _MAX_FWHM = 60.0
 

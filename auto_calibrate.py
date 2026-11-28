@@ -146,8 +146,8 @@ EFFICIENCY_MIN_POINTS = 5
 #: Sanity bounds on the provisional straight line. A gain outside this
 #: range or an offset this large is not a spectrometer, it is a pairing
 #: that happens to be arithmetically consistent.
-_MIN_GAIN, _MAX_GAIN = 1e-3, 1e3
-_MAX_OFFSET = 500.0
+MIN_GAIN, MAX_GAIN = 1e-3, 1e3
+MAX_OFFSET = 500.0
 
 #: The refit pass looks for a found peak within this many expected
 #: widths of where the calibration says a source line should be. Half a
@@ -209,7 +209,13 @@ class MatchResult:
                 f"offset={self.offset:.4g}, rms={self.rms:.3g} keV)")
 
 
-def _strongest(values, count):
+# strongest_indices, usable_peaks, greedy_inliers and the MIN_GAIN /
+# MAX_GAIN / MAX_OFFSET bounds are public (7.0.1; they were underscored):
+# gain_match pairs two detectors' peaks with exactly these rules, so that
+# the count it finds is the count match would find.
+
+
+def strongest_indices(values, count):
     """Indices of the `count` largest, in their original order."""
     if len(values) <= count:
         return list(range(len(values)))
@@ -217,7 +223,7 @@ def _strongest(values, count):
     return sorted(int(i) for i in keep)
 
 
-def _usable(fwhms, weights, expected):
+def usable_peaks(fwhms, weights, expected):
     """Which fitted peaks may take part at all.
 
     A width the fit could not determine, a width far outside the trend,
@@ -230,7 +236,7 @@ def _usable(fwhms, weights, expected):
             & np.isfinite(expected) & (fwhms <= WIDTH_OUTLIER_RATIO * expected))
 
 
-def _inliers(channels, tolerances, energies, gain, offset):
+def greedy_inliers(channels, tolerances, energies, gain, offset):
     """Greedy one-to-one nearest matching under a provisional line.
 
     Greedy rather than optimal on purpose: this runs thousands of times,
@@ -306,7 +312,7 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
 
     `peak_weights` ranks peaks for anchor selection and, being the fitted
     areas, feeds the efficiency test. A peak whose weight is not positive
-    is never assigned; see _usable. `line_intensities` rank the lines
+    is never assigned; see usable_peaks. `line_intensities` rank the lines
     and feed the efficiency test too; without them the first
     ANCHOR_LINES are used and the efficiency test is skipped.
 
@@ -327,7 +333,7 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
         return MatchResult(reason="the source file has fewer than two lines")
 
     expected = expected_widths(channels, fwhms)
-    usable = _usable(fwhms, weights, expected)
+    usable = usable_peaks(fwhms, weights, expected)
     usable_count = int(np.count_nonzero(usable))
     unusable = int(channels.size - usable_count)
     if usable_count < MIN_INLIERS:
@@ -342,7 +348,7 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
     # taught this. Negative for a peak that must not be matched.
     unit_tolerance = np.where(usable, expected * inlier_fwhm, -1.0)
 
-    anchor_p = [i for i in _strongest(np.where(usable, weights, -np.inf), ANCHOR_PEAKS)
+    anchor_p = [i for i in strongest_indices(np.where(usable, weights, -np.inf), ANCHOR_PEAKS)
                 if usable[i]]
     intensity_of = None
     if line_intensities is None:
@@ -350,7 +356,7 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
     else:
         order = np.argsort(np.asarray(line_energies, dtype=float))
         sorted_int = np.asarray(line_intensities, dtype=float)[order]
-        anchor_l = _strongest(sorted_int, ANCHOR_LINES)
+        anchor_l = strongest_indices(sorted_int, ANCHOR_LINES)
         intensity_of = dict(zip(energies.tolist(), sorted_int.tolist()))
 
     best = MatchResult(reason="no consistent assignment was found")
@@ -373,14 +379,14 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
                     if span_c <= 0 or span_e <= 0:
                         continue
                     gain = span_e / span_c
-                    if not (_MIN_GAIN <= gain <= _MAX_GAIN):
+                    if not (MIN_GAIN <= gain <= MAX_GAIN):
                         continue
                     offset = energies[lo_e] - gain * channels[lo_c]
-                    if abs(offset) > _MAX_OFFSET:
+                    if abs(offset) > MAX_OFFSET:
                         continue
                     considered += 1
                     tolerances = gain * unit_tolerance
-                    pairs, rms = _inliers(channels, tolerances, energies,
+                    pairs, rms = greedy_inliers(channels, tolerances, energies,
                                           gain, offset)
                     better = (len(pairs) > len(best.pairs)
                               or (len(pairs) == len(best.pairs) and rms < best.rms))
@@ -426,7 +432,7 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
     # Over every peak, usable or not: a strong peak set aside for its
     # width still counts against the match, since the ratio below
     # already allows for a couple of them.
-    strongest = _strongest(peak_weights, STRONG_PEAKS_CHECKED)
+    strongest = strongest_indices(peak_weights, STRONG_PEAKS_CHECKED)
     matched_rows = {k for k, _e in best.pairs}
     strong_hits = sum(1 for k in strongest if k in matched_rows)
     if strong_hits < min(STRONG_PEAKS_REQUIRED, len(strongest)):

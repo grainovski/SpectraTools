@@ -40,6 +40,19 @@ CANCEL = "cancel"
 
 DEFAULT_MAX_DT_PS = 2_000_000  # +-2 us, the plan's default pairing range
 
+#: The operation's name, which every step's window title starts with.
+OPERATION_TITLE = "Sort List-Mode γγ Data"
+
+#: How many steps the operation has, as the titles count them.
+STEP_COUNT = 5
+
+
+def step_title(step, name):
+    """The window title of step `step` (1-5): one form for all five, e.g.
+    "Sort List-Mode γγ Data — Step 3 of 5: Gain Matching" (7.0.1; before,
+    the five steps wrote it four different ways)."""
+    return f"{OPERATION_TITLE} — Step {int(step)} of {STEP_COUNT}: {name}"
+
 
 @dataclass
 class InputFile:
@@ -67,7 +80,10 @@ class ListModeSession:
     # Hand-offs to the main window (set by the controller; may be None
     # in tests). send_spectra(list of (name, numpy array)) and
     # open_matrix(name, matrix, axes), with variance=<CellVariance> added
-    # as a keyword when the matrix has one (7.0.1).
+    # as a keyword when the matrix has one (7.0.1). The gain-matched
+    # singles (7.0.1) call send_spectra(spectra, replace=<tag>,
+    # note=<text>): the main window first removes what this session sent
+    # under the same tag, then adds these and shows the note.
     send_spectra: Optional[Callable] = None
     open_matrix: Optional[Callable] = None
 
@@ -95,6 +111,14 @@ class ListModeSession:
     # store an identity choice explicitly (gain_skipped = True).
     gain: Any = None                # gain_match.GainMatch
     gain_skipped: bool = False
+    # (below, above): X singles counts the gain map sent off the channel
+    # range when step 3 was last left with Next and its gain-matched
+    # singles went to the main window (7.0.1); None before that.
+    gain_matched_dropped: Optional[tuple] = None
+    # What those singles were made from, (gain, gain_skipped, singles) as
+    # objects: leaving step 3 again with the same choice (Back from step
+    # 4, then Next) does not send them again.
+    gain_matched_sent_for: Optional[tuple] = None
 
     # Step 4: time windows, in ps, inclusive; widths and weight from
     # listmode_sort.window_weight.
@@ -118,6 +142,9 @@ class ListModeSession:
     # for step 5's summary and its Send summed singles.
     file_counts: list = field(default_factory=list)
     summed_singles: Any = None
+    # (below, above) of the summed gain-matched singles step 5 sent
+    # (several files, 7.0.1); None before that.
+    summed_gain_matched_dropped: Optional[tuple] = None
 
     # Step 5: the output options the user chose (folder, base name,
     # formats, dense factor), so that Back and a later visit show them
@@ -161,10 +188,19 @@ class ListModeSession:
         sidecar or fitted to a separate calibration run would survive in
         principle, but one rule is easier to trust than two: the user can
         reload the sidecar in one click.
+
+        The step-4 time windows go too when step 1 changes (7.0.1): they
+        were placed on the first file's time spectrum, and a new first
+        file -- or a new detector assignment or pairing range, which
+        changes that spectrum -- gets them re-placed at the defaults for
+        its own data. A change to the later files only (invalidate_from(5))
+        keeps them, since steps 2-4 look at the first file alone.
         """
         if step <= 1:
             self.singles = None
             self.pairs = None
+            self.prompt_window = None
+            self.random_windows = []
         if step <= 2:
             self.gain = None
             self.gain_skipped = False

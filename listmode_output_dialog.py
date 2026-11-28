@@ -17,8 +17,8 @@ writing a .mtx in pure Python both take seconds to tens of seconds:
 3. The ticked files: .mtx from stochastic_round(S) (integer-only format;
    E[cell] = S), sparse JSON with S's exact floats, and dense
    CoMPASS-layout JSON of S compressed by f with
-   json_matrix_io.compress_matrix -- the one compress function used for
-   output (Task 4 carry-over; listmode_sort.compress is not used here).
+   json_matrix_io.compress_matrix -- the one compress function (7.0.1
+   dropped listmode_sort.compress, which only its own test used).
 
 Seeds: one base seed (matrix_symmetrize.DEFAULT_SEED) recorded in the
 metadata, with distinct derived streams for the prompt's gain dither
@@ -77,7 +77,7 @@ from PySide6.QtWidgets import (
 from json_matrix_io import (
     DENSE_MAX, axis_for_compression, compress_matrix, save_json_matrix,
 )
-from listmode_session import StepDialog, run_with_progress
+from listmode_session import StepDialog, run_with_progress, step_title
 from listmode_sort import (
     MatrixSort, SortError, SparseMatrix, add_matrices, add_singles,
     sort_matrix, sort_singles, stochastic_round, subtract,
@@ -89,7 +89,7 @@ from matrix_variance import CellVariance, estimate_bytes as variance_bytes
 from mtx_io import save_mtx
 import system_memory
 
-TITLE = "Sort List-Mode γγ Data – Step 5 of 5: Sort and Save"
+TITLE = step_title(5, "Sort and Save")
 
 #: Compression factors offered for the dense CoMPASS-layout JSON, and the
 #: X and Y rebin factors of the other files (those dividing nchan).
@@ -110,6 +110,14 @@ OPEN_OVERHEAD_BYTES = 128 * 2**20
 #: File i of a several-file sort dithers its prompt with seed + 3 i and its
 #: random with seed + 3 i + 1 (see the module docstring).
 FILE_SEED_STRIDE = 3
+#: The gain-matched singles sent to the main window (7.0.1) dither X with
+#: seed + SINGLES_SEED_OFFSET: a stream of its own, apart from every
+#: matrix stream (seed + 3 i, seed + 3 i + 1, seed + 2) of up to 333 files.
+SINGLES_SEED_OFFSET = 1000
+#: replace= tags of the two sends, so a re-send replaces this session's
+#: earlier spectra in the main window instead of adding duplicates.
+GAIN_MATCHED_TAG = "gain-matched singles"
+GAIN_MATCHED_SUMMED_TAG = "gain-matched summed singles"
 
 _BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _STREAM_PREFIX = re.compile(r"^SData[FR]?_", re.IGNORECASE)
@@ -242,6 +250,8 @@ class SortOutcome:
     error: str = None               # a writer failed after the sort
     per_file: list = field(default_factory=list)  # one dict per input file
     summed_singles: object = None   # Singles over all files (several only)
+    # GainMatchedSingles of summed_singles (several files only, 7.0.1).
+    summed_gain_matched: object = None
 
     @property
     def dropped(self):
@@ -268,6 +278,77 @@ def _x_map(session, seed):
 def channel_name(channel):
     """'CH<n>', the name a detector channel goes by in labels and metadata."""
     return f"CH{int(channel)}"
+
+
+@dataclass
+class GainMatchedSingles:
+    """What the main window is sent when step 3 is left with Next (7.0.1),
+    or after step 5 sorts several files: `spectra` [(name, counts)], Y's
+    raw singles first, then X's on Y's scale; `below` / `above` are X
+    counts the gain map sent below channel 0 / above nchan - 1 (dropped,
+    as the sort drops them); `skipped` when gain matching was skipped and
+    X is raw."""
+    spectra: list
+    below: int = 0
+    above: int = 0
+    skipped: bool = False
+    nchan: int = 0
+    x_name: str = "CH1"
+    y_name: str = "CH0"
+
+    def dropped_text(self):
+        """What the gain map dropped, as a sentence."""
+        if self.skipped:
+            return (f"Gain matching was skipped: {self.x_name} is on its own "
+                    f"scale and nothing was dropped.")
+        if self.above or self.below:
+            return (f"The gain map sent {self.above:,} {self.x_name} counts "
+                    f"above channel {self.nchan - 1} and {self.below:,} below "
+                    f"channel 0; they were dropped.")
+        return (f"No {self.x_name} count fell outside channels "
+                f"0–{self.nchan - 1}.")
+
+    def note(self):
+        """One line for the main window's status bar."""
+        if self.skipped:
+            return (f"Singles added: {self.y_name}, and {self.x_name} on its "
+                    f"own scale (gain matching was skipped).")
+        return (f"Singles added: {self.y_name}, and {self.x_name} gain-matched "
+                f"onto {self.y_name}'s scale. {self.dropped_text()}")
+
+
+def gain_matched_singles(session, singles, seed=DEFAULT_SEED, n_summed=None):
+    """The Y channel's singles as they are and the X channel's mapped onto
+    Y's scale count by count, with the dither the sort uses
+    (GainMatch.map_histogram, seed + SINGLES_SEED_OFFSET), as a
+    GainMatchedSingles. With the gain skipped X is sent raw. `n_summed`
+    (several files) marks the names as summed over that many files.
+    Y's is named "(gain reference)" so that it is told apart from the
+    plain "<run> CH0 singles" step 2's Send to main window adds.
+    Pure: no widgets, so the controller, the output step and the tests
+    share it."""
+    s = session
+    x, y = int(s.x_channel), int(s.y_channel)
+    x_name, y_name = channel_name(x), channel_name(y)
+    nchan = int(s.nchan)
+    tail = "" if not n_summed else f" ({int(n_summed)} files summed)"
+    rid = run_id(s)
+    raw_x = np.asarray(singles[x])
+    y_counts = np.asarray(singles[y])
+    if s.gain_skipped:
+        return GainMatchedSingles(
+            [(f"{rid} {y_name} singles (gain reference){tail}", y_counts),
+             (f"{rid} {x_name} singles (gain match skipped){tail}", raw_x)],
+            skipped=True, nchan=nchan, x_name=x_name, y_name=y_name)
+    if s.gain is None:
+        raise SortError("Gain matching has not been done; go back to step 3, "
+                        "or skip it there explicitly.")
+    mapped, below, above = s.gain.map_histogram(
+        raw_x, seed=int(seed) + SINGLES_SEED_OFFSET, nchan=nchan)
+    return GainMatchedSingles(
+        [(f"{rid} {y_name} singles (gain reference){tail}", y_counts),
+         (f"{rid} {x_name} singles gain-matched to {y_name}{tail}", mapped)],
+        below=below, above=above, nchan=nchan, x_name=x_name, y_name=y_name)
 
 
 def _meta(session, outcome, compression, compression_y=None):
@@ -438,6 +519,9 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
                                                        singles))
         del singles
     outcome.prompt, outcome.random = prompt, random
+    if outcome.summed_singles is not None:
+        outcome.summed_gain_matched = gain_matched_singles(
+            s, outcome.summed_singles, seed=seed, n_summed=count)
     outcome.result = subtract(outcome.prompt.matrix, outcome.random.matrix, outcome.w)
     outcome.variance = subtraction_variance(outcome.prompt.matrix,
                                             outcome.random.matrix, outcome.w)
@@ -629,6 +713,14 @@ class ListModeOutputDialog(StepDialog):
         open_row.addWidget(self.sent_label)
         open_row.addStretch(1)
         self.body.addLayout(open_row)
+        # Several files (7.0.1): the summed singles, Y raw and X
+        # gain-matched, go to the main window by themselves after the sort;
+        # this says what was sent and what the gain map dropped.
+        self.gain_matched_label = QLabel()
+        self.gain_matched_label.setWordWrap(True)
+        self.gain_matched_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.body.addWidget(self.gain_matched_label)
 
         for check in (self.mtx_check, self.sparse_check, self.dense_check):
             check.toggled.connect(self._options_changed)
@@ -797,6 +889,31 @@ class ListModeOutputDialog(StepDialog):
         self.open_button.setEnabled(True)
         self._update_send_singles()
         self.summary_label.setText(self.summary_text(outcome))
+        self.send_gain_matched_summed(outcome)
+
+    def send_gain_matched_summed(self, outcome):
+        """Several files (7.0.1): the singles summed over every file -- Y
+        raw, X gain-matched -- go to the main window as soon as the sort
+        is done, replacing the ones an earlier sort of this session sent.
+        Returns True when sent."""
+        s = self.session
+        matched = getattr(outcome, "summed_gain_matched", None)
+        if matched is None or s.send_spectra is None:
+            return False
+        try:
+            s.send_spectra(matched.spectra, replace=GAIN_MATCHED_SUMMED_TAG,
+                           note=matched.note())
+        except Exception as exc:  # a slot must never swallow it
+            QMessageBox.warning(self, self.windowTitle(),
+                                f"Could not add the gain-matched summed singles:"
+                                f"\n\n{type(exc).__name__}: {exc}")
+            return False
+        s.summed_gain_matched_dropped = (matched.below, matched.above)
+        self.gain_matched_label.setText(
+            "Added to the main window: "
+            + ", ".join(name for name, _ in matched.spectra) + ". "
+            + matched.dropped_text())
+        return True
 
     # ------------------------------------------------------- summed singles
     def _update_send_singles(self):

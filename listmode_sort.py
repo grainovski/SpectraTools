@@ -574,17 +574,10 @@ def to_dense(sparse, shape=None, dtype=None):
     return out.reshape(shape)
 
 
-def compress(sparse, factor):
-    """Sum factor x factor blocks: cell (r, c) goes to (r // f, c // f).
-
-    The new shape is ceil(n / factor) per axis, so a size that is not a
-    multiple of the factor keeps its last, partial block rather than
-    losing those counts.
-    """
-    f = int(factor)
-    if f < 1 or f != factor:
-        raise SortError("The compression factor must be a positive whole number.")
-    nrows, ncols = sparse.shape
-    new_shape = (-(-nrows // f), -(-ncols // f))
-    flat = (sparse.rows // f) * new_shape[1] + (sparse.cols // f)
-    return _accumulate(new_shape, flat, sparse.values)
+# There is no compress here any more (7.0.1). Every compressed output --
+# the dense JSON, Open result, the Matrix panel's Rebin... -- goes through
+# json_matrix_io.compress_matrix, which takes this module's sparse
+# (shape, index, values) triple directly and refuses a factor that does
+# not divide the axis (a ragged last bin would sit off the ChannelAxis
+# that describes the others). The sparse block-sum that lived here kept a
+# ragged last block instead, and nothing but its own test called it.

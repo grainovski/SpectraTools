@@ -248,9 +248,12 @@ def test_reload_clears_fits_when_the_channel_count_changes(qapp, tmp_path):
     assert spectrum.fits == []
 
 
-def test_reload_is_disabled_for_a_spectrum_with_no_file_behind_it(qapp, tmp_path):
-    """An Add/Subtract result or a matrix cut exists only in memory, so
-    offering Reload for it would be an action that can only fail."""
+def test_reload_on_a_spectrum_with_no_file_behind_it_says_so(qapp, tmp_path, monkeypatch):
+    """An Add/Subtract result or a matrix cut exists only in memory. Until
+    7.0.1 Reload was greyed out for it, so F5 did nothing at all; it now
+    stays available and says plainly that the spectrum was made in the
+    program (v7.0.1 B4), without touching the data."""
+    from PySide6.QtWidgets import QMessageBox
     from main_window import MainWindow
 
     path = tmp_path / "real.txt"
@@ -263,7 +266,16 @@ def test_reload_is_disabled_for_a_spectrum_with_no_file_behind_it(qapp, tmp_path
 
     main_window._add_combined_spectrum(str(tmp_path / "A + B"), np.full(50, 6))
     main_window._update_operations_availability()
-    assert main_window.reload_spectrum_action.isEnabled() is False
+    assert main_window.reload_spectrum_action.isEnabled() is True
+
+    told, warned = [], []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: told.append(a[2]))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
+    main_window.reload_spectrum_action.trigger()
+    assert warned == []
+    assert len(told) == 1 and "was made in SpectraTools" in told[0], told
+    assert "not read from a file" in told[0] and "A + B" in told[0]
+    assert np.array_equal(main_window.spectra[-1].data, np.full(50, 6))
 
 
 def test_reload_reports_a_file_that_has_gone_away(qapp, tmp_path, monkeypatch):

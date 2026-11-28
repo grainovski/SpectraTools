@@ -68,6 +68,11 @@ class LoadedSpectrum:
         # is every spectrum except a coarsely binned ROOT histogram and
         # what is cut or projected from one. See channel_axis.
         self.axis = None
+        # True for a spectrum computed in the program (a sum, difference,
+        # cut, projection, efficiency-corrected copy or sorted singles)
+        # rather than read from a file; set by
+        # MainWindow._add_combined_spectrum. Reload Spectrum reads it.
+        self.made_here = False
 
 
 def active_spectrum(spectra):

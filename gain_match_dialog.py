@@ -7,15 +7,25 @@ in one call; this dialog calls the four steps one by one instead
 see and override each of them: which spectra the peaks come from, which
 pairs are used, the polynomial order, and whether to gain match at all.
 
-Three guards are required by Task 3's review of the real Na-22 run
-(v7 plan, Task 5). There the automatic choice -- order 2 at four or more
-pairs -- takes its curvature from a feature near CH0 channel 150 that is
-probably the threshold edge, not a line both detectors see. Through the
-three real lines (511, 1275 and 1461 keV) a straight line fits to a few
-channels, while the quadratic differs from it by ~380 channels near ADC
-16000, far beyond the last pair, where nothing constrains it. A gain
-fitted that way passes through every point it was fitted to and looks
-entirely reasonable, which is why each guard is a visible part of the
+What the dialog does on the real Na-22 run (Na22_261126_ANI_STEF, its
+UNFILTERED SData with the default excluded flags, re-checked for 7.0.1;
+the 30-s fixture behaves the same): Find and pair peaks fits 4 CH1 and 3
+CH0 peaks (compressed by two, see gain_match.find_peaks) and pairs 3 by
+position. The lowest pair, CH0 ~150, is the threshold edge and starts
+unticked under the low-channel cutoff, so 2 pairs are ticked -- 511 and
+1275 keV, CH1 ~2189 -> CH0 ~2172 and ~5386 -> ~5391 -- and with two the
+order is 1: ch0 = -31.5 + 1.0068 ch1. With na22.sou chosen as the source
+the same two lines are paired by energy and give the same map.
+
+The three guards come from Task 3's review of the same run's FILTERED
+CoMPASS spectra (v7 plan, Task 5), where K-40's 1461 keV line is strong
+enough to make four pairs: before guard (c) the automatic choice was
+order 2, its curvature taken from the threshold feature near CH0 channel
+150, not a line both detectors see. A straight line through the three
+real lines fits to a few channels, while the quadratic leaves it by ~380
+channels near ADC 16000, far beyond the last pair, where nothing
+constrains it. A gain fitted that way passes through every point it was
+fitted to and looks entirely reasonable, which is why each guard is a visible part of the
 dialog rather than a check that fires once:
 
 (a) the map is drawn over the whole ADC range with the part outside the
@@ -61,7 +71,7 @@ import gain_match
 import peak_search
 from bundled_sources import bundled_source_files, bundled_sources_dir
 from histogram_io import ParseError
-from listmode_session import StepDialog, run_with_progress
+from listmode_session import StepDialog, run_with_progress, step_title
 from sou_io import load_sou
 from spectrum_files import SPECTRUM_FILTER, load_spectrum_file
 from theme import style_axes
@@ -94,15 +104,19 @@ SKIP_EXPLANATION = (
 # ------------------------------------------------------------- pure helpers
 
 
-_CHANNEL_TOKEN = re.compile(r"\bCH([01])\b")
+_CHANNEL_TOKEN = re.compile(r"\b(CH|ch)([01])\b")
 
 
 def relabel(text, x_channel=1, y_channel=0):
     """`text` written for the default assignment (X = CH1, Y = CH0) with
     every CH1 / CH0 renamed to the channels actually chosen in step 1.
-    Both are replaced in one pass, so swapping the two is safe."""
-    names = {"1": f"CH{int(x_channel)}", "0": f"CH{int(y_channel)}"}
-    return _CHANNEL_TOKEN.sub(lambda m: names[m.group(1)], text)
+    Both are replaced in one pass, so swapping the two is safe.
+
+    The lowercase formula notation (``ch0 = P(ch1)``, the plot titles and
+    the fit summary) is renamed the same way and keeps its case (7.0.1;
+    before, only the uppercase labels followed the session)."""
+    names = {"1": int(x_channel), "0": int(y_channel)}
+    return _CHANNEL_TOKEN.sub(lambda m: f"{m.group(1)}{names[m.group(2)]}", text)
 
 
 def _load_1d(path):
@@ -254,8 +268,7 @@ class GainMatchDialog(StepDialog):
                "FWHM CH1", "FWHM CH0", "Residual (ch)")
 
     def __init__(self, session, parent=None):
-        super().__init__(session, "Sort List-Mode γγ Data – "
-                         "Step 3: Gain Matching", parent)
+        super().__init__(session, step_title(3, "Gain Matching"), parent)
         self._theme = getattr(parent, "_theme", "light")
         self.gain = None            # the current GainMatch
         self.linear = None          # order-1 fit of the same pairs (guard b)
@@ -906,7 +919,8 @@ class GainMatchDialog(StepDialog):
             chi = ("" if g.reduced_chi2 is None
                    else f", reduced chi2 {g.reduced_chi2:.3g}")
             rms = "" if not np.isfinite(g.rms) else f"rms {g.rms:.3g} ch{chi}; "
-            self.summary.setText(f"ch0 = {terms}   ({rms}{range_text})")
+            formula = self._ch(f"ch0 = {terms}")
+            self.summary.setText(f"{formula}   ({rms}{range_text})")
         x = self.extrapolation
         if x is not None and x.warn:
             self.extrapolation_label.setText(
@@ -937,7 +951,7 @@ class GainMatchDialog(StepDialog):
         # (1) residuals per pair; excluded ones hollow, so the evidence
         # for leaving them out stays visible.
         ax = self.residual_axes
-        ax.set_title("Residuals ch0 - P(ch1)", fontsize=9)
+        ax.set_title(self._ch("Residuals ch0 - P(ch1)"), fontsize=9)
         ax.set_xlabel(self._ch("CH1 channel"), fontsize=8)
         ax.axhline(0.0, color="gray", lw=0.8)
         if g is not None and self.pairs:
@@ -947,7 +961,7 @@ class GainMatchDialog(StepDialog):
 
         # (2) the map over the whole ADC range, guard (a).
         ax = self.map_axes
-        ax.set_title("Map ch0 = P(ch1)", fontsize=9)
+        ax.set_title(self._ch("Map ch0 = P(ch1)"), fontsize=9)
         ax.set_xlabel(self._ch("CH1 channel"), fontsize=8)
         x = np.arange(nchan, dtype=float)
         covered = pair_range(self.pairs)

@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 import listmode_io
-from listmode_session import InputFile, StepDialog, run_with_progress
+from listmode_session import InputFile, StepDialog, run_with_progress, step_title
 
 FILE_FILTER = "CoMPASS list-mode data (*.root);;All files (*)"
 
@@ -162,8 +162,7 @@ class ListModeInputDialog(StepDialog):
 
     def __init__(self, session, parent=None, initial_path=None,
                  open_path=None, open_paths=None):
-        super().__init__(session, f"Sort List-Mode γγ Data — "
-                         f"1 of 5: Input", parent, first=True)
+        super().__init__(session, step_title(1, "Input"), parent, first=True)
         self._theme = getattr(parent, "_theme", "light")
         self._initial_path = initial_path
         # File > Open of SData files: read them as soon as the dialog

@@ -138,3 +138,46 @@ def compact_capped(value, error, max_decimals=CAPPED_DECIMALS):
     if digits == 0:
         return f"{number:.{decimals}f}"
     return f"{number:.{decimals}f}({digits})"
+
+
+#: Significant digits the cursor readout keeps for a non-integer count.
+#: Six is a float32's worth and more than any count of a subtracted
+#: matrix means; the 17 of repr() only showed rounding noise
+#: ("-0.33333333333333326").
+COUNT_SIG_DIGITS = 6
+
+
+def count_text(value):
+    """A count as the cursor readouts show it (7.0.1).
+
+    An integer -- a Python int or a numpy integer, which is what every
+    integer spectrum and matrix holds -- prints exactly as before, all
+    its digits. A float (a subtracted, scaled or variance-carrying
+    matrix) prints with COUNT_SIG_DIGITS significant digits, in plain
+    notation for anything a count can reach (below 1e15) and with no
+    trailing zeros, so 12.0 reads "12" and -1/3 "-0.333333". Non-finite
+    values print as an em dash, like `compact`.
+    """
+    if isinstance(value, (bool,)):
+        return str(int(value))
+    try:
+        import numpy as np
+        if isinstance(value, (int, np.integer)):
+            return str(int(value))
+    except ImportError:  # pragma: no cover -- numpy is a dependency
+        if isinstance(value, int):
+            return str(value)
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if not math.isfinite(number):
+        return "—"
+    if number == 0.0:
+        return "0"  # also -0.0, which "%g" would print with its sign
+    magnitude = math.floor(math.log10(abs(number)))
+    decimals = max(0, COUNT_SIG_DIGITS - 1 - magnitude)
+    text = f"{number:.{decimals}f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text

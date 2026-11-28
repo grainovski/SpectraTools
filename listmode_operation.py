@@ -30,6 +30,10 @@ TITLE = "Sort List-Mode γγ Data"
 #: pairs are sorted when the user leaves this step with Next.
 INPUT_STEP = 0
 
+#: Index (0-based) of the gain-matching step; leaving it with Next sends
+#: the gain-matched singles to the main window (7.0.1).
+GAIN_STEP = 2
+
 
 # ----------------------------------------------------------------------
 # Default steps. Each is a factory (session, parent) -> StepDialog,
@@ -175,6 +179,50 @@ def _run_sort_job(session, parent):
     return None
 
 
+def send_gain_matched_singles(session, parent):
+    """Step 3 left with Next (7.0.1, the user's "sort singles CH0 and CH1
+    after gain matching which display directly on the main spectrum
+    window"): the Y channel's singles and the X channel's mapped onto Y's
+    scale count by count -- the dither the sort uses, seeded -- go to the
+    main window at once, replacing this session's earlier ones; with the
+    gain skipped, X raw. The X counts the map sends off either end are
+    reported (the note in the main window's status bar, and
+    session.gain_matched_dropped).
+
+    Returns True when sent. Nothing is sent without a main window to send
+    to, singles, or a gain choice. A failure is shown and the operation
+    goes on: the singles are a convenience, not a step.
+    """
+    from listmode_output_dialog import GAIN_MATCHED_TAG, gain_matched_singles
+
+    if session.send_spectra is None or session.singles is None:
+        return False
+    if session.gain is None and not session.gain_skipped:
+        return False
+    made_from = (session.gain, bool(session.gain_skipped), session.singles)
+    previous = session.gain_matched_sent_for
+    if (previous is not None and previous[0] is made_from[0]
+            and previous[1] == made_from[1] and previous[2] is made_from[2]):
+        return False  # the same singles and gain as last time: already there
+    matched, error = run_with_progress(
+        parent, TITLE, "Gain-matching the singles…",
+        lambda progress: gain_matched_singles(session, session.singles))
+    if error is None:
+        try:
+            session.send_spectra(matched.spectra, replace=GAIN_MATCHED_TAG,
+                                 note=matched.note())
+        except Exception as exc:  # never let it end the operation
+            error = f"{type(exc).__name__}: {exc}"
+    if error is not None:
+        QMessageBox.warning(parent, TITLE,
+                            f"Could not add the gain-matched singles to the "
+                            f"main window:\n\n{error}")
+        return False
+    session.gain_matched_dropped = (matched.below, matched.above)
+    session.gain_matched_sent_for = made_from
+    return True
+
+
 # ----------------------------------------------------------------------
 # The controller
 # ----------------------------------------------------------------------
@@ -239,6 +287,8 @@ def run_listmode_operation(parent, send_spectra=None, open_matrix=None,
                 if session.singles is None or session.pairs is None:
                     if _run_sort_job(session, parent) is not None:
                         continue  # stay on step 1
+            if index == GAIN_STEP:
+                send_gain_matched_singles(session, parent)
             index += 1
     except Exception as exc:  # a slot must never swallow it
         QMessageBox.critical(parent, TITLE,

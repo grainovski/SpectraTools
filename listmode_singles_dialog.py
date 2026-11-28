@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 import theme
 from listmode_input_dialog import format_ps
-from listmode_session import StepDialog
+from listmode_session import StepDialog, step_title
 
 #: Line colours by channel. Fixed per channel rather than per position so
 #: CH0 is the same colour here and in the later steps' plots.
@@ -52,8 +52,7 @@ def singles_names(session):
 
 class ListModeSinglesDialog(StepDialog):
     def __init__(self, session, parent=None):
-        super().__init__(session, f"Sort List-Mode γγ Data — "
-                         f"2 of 5: Singles", parent)
+        super().__init__(session, step_title(2, "Singles"), parent)
         self._theme = getattr(parent, "_theme", "light")
         self.resize(760, 560)
 

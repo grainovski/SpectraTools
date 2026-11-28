@@ -41,6 +41,7 @@ from spectrum import (
     LoadedSpectrum, next_color, pan_button_is_active, panned_xlim,
 )
 from theme import refresh_builtin_toolbar_icons, style_axes, style_nav_toolbar_palette
+from value_format import count_text
 import system_memory
 
 # The projection trace's colour in dark theme. Pinned rather than taken
@@ -711,7 +712,7 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         data = self.spectra[0].data
         label = self.axis_selector.currentText()
         if 0 <= channel < len(data):
-            parts.append(f"{label}: {data[channel]}")
+            parts.append(f"{label}: {count_text(data[channel])}")
         else:
             parts.append(f"{label}: -")
         self.statusBar().showMessage("  |  ".join(parts))

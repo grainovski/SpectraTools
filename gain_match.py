@@ -68,6 +68,9 @@ DEFAULT_NCHAN = 16384
 #: both, plus K-40. An HPGe spectrum at 16k has 3-6 channel peaks, which
 #: compression by four would push below the minimum. So each factor is
 #: tried and the one that captures the peaks is kept; see find_peaks.
+#: Raising _MAX_FWHM instead was measured and rejected in 7.0.1 (see the
+#: note there): it would change every HPGe search, and the 30-s fixture's
+#: CH1 still needs compression to show its lines at all.
 COMPRESSIONS = (1, 2, 4, 8)
 
 #: A compression is accepted when its fitted peaks hold at least this
@@ -108,6 +111,11 @@ _MIN_CENTROID_ERR = 1e-3
 #: depends on the weights; the slope is already right to a part in 1e4
 #: after the first pass, so three is plenty.
 _WEIGHT_ITERATIONS = 3
+
+#: Counts expanded into events at a time by GainMatch.map_histogram:
+#: 2**22 of them is 32 MiB per int64 array, a handful of which are alive at
+#: once, whatever the run's length.
+MAP_HISTOGRAM_CHUNK = 1 << 22
 
 FORMAT_NAME = "spectratools-gain-match"
 FORMAT_VERSION = 1
@@ -311,20 +319,20 @@ def _candidates(channels, fwhms, weights, refs, ref_weights):
 
     The same anchors (the ANCHOR_PEAKS strongest usable peaks, the
     ANCHOR_LINES strongest references), the same sanity bounds and the
-    same inlier rule (auto_calibrate._inliers with a tolerance of
+    same inlier rule (auto_calibrate.greedy_inliers with a tolerance of
     INLIER_FWHM expected widths), so that the count found here is the
     count match would find. `refs` must be sorted.
     """
     expected = expected_widths(channels, fwhms)
-    usable = auto_calibrate._usable(fwhms, weights, expected)
+    usable = auto_calibrate.usable_peaks(fwhms, weights, expected)
     unit_tolerance = np.where(usable, expected * auto_calibrate.INLIER_FWHM, -1.0)
-    anchor_p = [i for i in auto_calibrate._strongest(np.where(usable, weights, -np.inf),
+    anchor_p = [i for i in auto_calibrate.strongest_indices(np.where(usable, weights, -np.inf),
                                                      auto_calibrate.ANCHOR_PEAKS)
                 if usable[i]]
     if ref_weights is None:
         anchor_l = list(range(min(auto_calibrate.ANCHOR_LINES, refs.size)))
     else:
-        anchor_l = auto_calibrate._strongest(ref_weights, auto_calibrate.ANCHOR_LINES)
+        anchor_l = auto_calibrate.strongest_indices(ref_weights, auto_calibrate.ANCHOR_LINES)
     out = []
     for ai in range(len(anchor_p)):
         for aj in range(ai + 1, len(anchor_p)):
@@ -341,12 +349,12 @@ def _candidates(channels, fwhms, weights, refs, ref_weights):
                     if span_e <= 0:
                         continue
                     gain = span_e / span_c
-                    if not (auto_calibrate._MIN_GAIN <= gain <= auto_calibrate._MAX_GAIN):
+                    if not (auto_calibrate.MIN_GAIN <= gain <= auto_calibrate.MAX_GAIN):
                         continue
                     offset = refs[lo_e] - gain * channels[lo_c]
-                    if abs(offset) > auto_calibrate._MAX_OFFSET:
+                    if abs(offset) > auto_calibrate.MAX_OFFSET:
                         continue
-                    pairs, rms = auto_calibrate._inliers(
+                    pairs, rms = auto_calibrate.greedy_inliers(
                         channels, gain * unit_tolerance, refs, gain, offset)
                     out.append((gain, offset, pairs, rms))
     return out, usable
@@ -400,7 +408,7 @@ def _assign(channels, fwhms, weights, refs, ref_weights=None):
         return _Assignment(pairs=result.pairs,
                            suspect={k for k, _e in result.suspect}, method="match")
 
-    strongest = auto_calibrate._strongest(np.where(usable, weights, -np.inf), 2)
+    strongest = auto_calibrate.strongest_indices(np.where(usable, weights, -np.inf), 2)
     strongest = [k for k in strongest if usable[k]]
     credible = [c for c in candidates
                 if all(k in {pk for pk, _m in c[2]} for k in strongest)]
@@ -623,13 +631,73 @@ class GainMatch:
         e = np.asarray(energies_int)
         n = self.nchan if nchan is None else int(nchan)
         rng = np.random.default_rng(seed)
-        u = rng.random(e.shape)
-        mapped = self.map(e.astype(float) - 0.5 + u)
+        return self._place(e, rng.random(e.shape), n)
+
+    def _place(self, e, u, n):
+        """floor(P(E - 1/2 + u) + 1/2) and the in-range mask: the one
+        placement rule apply and map_histogram share."""
+        mapped = self.map(np.asarray(e).astype(float) - 0.5 + u)
         channels = np.floor(mapped + 0.5)
         finite = np.isfinite(channels)
         channels = np.where(finite, channels, -1.0).astype(np.int64)
         mask = finite & (channels >= 0) & (channels < n)
         return channels, mask
+
+    def map_histogram(self, counts, seed=DEFAULT_SEED, nchan=None,
+                      chunk=MAP_HISTOGRAM_CHUNK):
+        """A CH1 histogram (counts per integer ADC channel) mapped onto
+        CH0's channels count by count: (int64 histogram of nchan channels,
+        counts mapped below channel 0, counts mapped above nchan - 1).
+
+        Exactly what apply would give for the histogram's events listed
+        channel by channel in increasing order -- each count placed with
+        its own u from ONE stream seeded by `seed`, by the same rule
+        (_place) -- and then binned; the counts that fall off either end
+        are returned, not clipped onto the edge (7.0.1, for the
+        gain-matched singles sent to the main window). Unlike
+        gain_match_dialog.mapped_histogram, which spreads each channel's
+        counts smoothly for display, this keeps integer counts with the
+        sort's dither, so the spectrum is what the matrix's X projection
+        would hold for the same events.
+
+        The events are expanded `chunk` at a time, consecutive draws from
+        the one generator, so a long run's tens of millions of counts
+        need no more memory than a chunk; the result does not depend on
+        `chunk` (numpy's generator gives the same doubles in one draw or
+        in consecutive ones).
+        """
+        counts = np.asarray(counts)
+        if counts.ndim != 1:
+            raise GainMatchError("A histogram to map must be one-dimensional.")
+        if counts.size and (counts.dtype.kind not in "iu"
+                            and not np.all(counts == np.floor(counts))):
+            raise GainMatchError("A histogram to map must hold whole counts.")
+        counts = counts.astype(np.int64)
+        if np.any(counts < 0):
+            raise GainMatchError("A histogram to map cannot hold negative counts.")
+        n = self.nchan if nchan is None else int(nchan)
+        rng = np.random.default_rng(seed)
+        out = np.zeros(n, dtype=np.int64)
+        below = above = 0
+        channels = np.flatnonzero(counts)
+        if channels.size == 0:
+            return out, 0, 0
+        per = counts[channels]
+        # Block boundaries in channel order, about `chunk` counts each (a
+        # single channel holding more is one block of its own).
+        ends = np.searchsorted(np.cumsum(per),
+                               np.arange(1, int(per.sum() // max(1, chunk)) + 1)
+                               * max(1, chunk), side="right")
+        bounds = np.unique(np.concatenate([[0], ends, [channels.size]]))
+        for lo, hi in zip(bounds[:-1], bounds[1:]):
+            e = np.repeat(channels[lo:hi], per[lo:hi])
+            placed, ok = self._place(e, rng.random(e.shape), n)
+            out += np.bincount(placed[ok], minlength=n)[:n]
+            off = placed[~ok]
+            # A non-finite placement is stored as -1, so it counts below.
+            below += int(np.count_nonzero(off < 0))
+            above += int(np.count_nonzero(off >= n))
+        return out, below, above
 
     def to_dict(self):
         return {

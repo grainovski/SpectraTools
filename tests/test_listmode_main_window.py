@@ -141,15 +141,23 @@ def _check_result(window, run_path, events, driver):
                              "ListModeOutputDialog"]
 
     # Singles: ordinary spectra in the main window, path-shaped, in the run
-    # folder, holding exactly each channel's events.
+    # folder, holding exactly each channel's events -- step 2's two (Send
+    # to main window), then, since 7.0.1, the two step 3 sends by itself
+    # when it is left with Next (gain skipped here, so CH1 raw).
     by_name = {os.path.basename(s.path): s for s in window.spectra}
-    assert set(by_name) == {"Run_A_CH0_singles.txt", "Run_A_CH1_singles.txt"}
-    for c in (0, 1):
-        s = by_name[f"Run_A_CH{c}_singles.txt"]
-        assert Path(s.path).parent == run_folder
-        assert s.variance is None and s.axis is None
-        np.testing.assert_array_equal(
-            s.data, np.bincount(e[ch == c], minlength=16384))
+    assert set(by_name) == {"Run_A_CH0_singles.txt", "Run_A_CH1_singles.txt",
+                            "Run_A_CH0_singles_gain_reference.txt",
+                            "Run_A_CH1_singles_gain_match_skipped.txt"}
+    for c, names in ((0, ("Run_A_CH0_singles.txt",
+                          "Run_A_CH0_singles_gain_reference.txt")),
+                     (1, ("Run_A_CH1_singles.txt",
+                          "Run_A_CH1_singles_gain_match_skipped.txt"))):
+        for name in names:
+            s = by_name[name]
+            assert Path(s.path).parent == run_folder
+            assert s.variance is None and s.axis is None
+            np.testing.assert_array_equal(
+                s.data, np.bincount(e[ch == c], minlength=16384))
 
     # The files of step 5, in the run folder.
     assert (run_folder / "Run_A_gg_sub.json").is_file()

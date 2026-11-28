@@ -58,10 +58,10 @@ from PySide6.QtWidgets import (
 
 import theme
 from fit_mode import is_bare_key_event
-from listmode_session import StepDialog
+from listmode_session import StepDialog, step_title
 from listmode_sort import SortError, dt_histogram, window_bins, window_weight
 
-TITLE = "Sort List-Mode γγ Data – Step 4 of 5: Time Windows"
+TITLE = step_title(4, "Time Windows")
 
 #: Default prompt half-width around the maximum bin (see module docstring).
 DEFAULT_PROMPT_HALF_WIDTH_PS = 10_000

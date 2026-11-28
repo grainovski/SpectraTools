@@ -20,7 +20,6 @@ import pytest
 from listmode_sort import (
     SortError,
     SparseMatrix,
-    compress,
     dt_bin_index,
     dt_histogram,
     pair_events,
@@ -288,10 +287,15 @@ def test_subtract_union_and_stochastic_round_and_compress():
     s = subtract(p, r, 0.5)
     np.testing.assert_array_equal(s.index, [0, 15])  # cell 5: 1 - 0.5*2 = 0, dropped
     np.testing.assert_allclose(s.values, [3.0, -2.0])
-    c = compress(SparseMatrix(shape, np.array([0, 1, 4, 5, 15]), np.array([1, 2, 3, 4, 5])), 2)
-    np.testing.assert_array_equal(to_dense(c), [[10, 0], [0, 5]])
-    c3 = compress(SparseMatrix(shape, np.array([15]), np.array([1])), 3)
-    assert c3.shape == (2, 2) and to_dense(c3)[1, 1] == 1
+    # 7.0.1: the one compress is json_matrix_io.compress_matrix, given
+    # the sparse triple; listmode_sort.compress is gone.
+    import listmode_sort
+    from json_matrix_io import compress_matrix
+    assert not hasattr(listmode_sort, "compress")
+    c = compress_matrix((shape, np.array([0, 1, 4, 5, 15]), np.array([1, 2, 3, 4, 5])), 2)
+    np.testing.assert_array_equal(c, [[10, 0], [0, 5]])
+    with pytest.raises(ValueError, match="does not divide"):
+        compress_matrix((shape, np.array([15]), np.array([1])), 3)
 
 
 def test_stochastic_round_preserves_mean_where_plain_rounding_does_not():
