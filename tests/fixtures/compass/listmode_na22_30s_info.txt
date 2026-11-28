@@ -1,0 +1,20 @@
+Run ID = listmode_na22_30s
+Start time = Thu Nov 26 11:41:27 2026
+Stop time = Thu Nov 26 11:41:57 2026
+
+TEST FIXTURE, NOT A COMPASS FILE. Trimmed from run Na22_261126_ANI_STEF (UNFILTERED stream, 600 s):
+the 32594 events with Timestamp < 30 s, unchanged and in file order.
+Real and live times are the run's own scaled to the 30 s kept (live is 30 s times live/real of the full run, per channel);
+dead time and calibration are copied. The count lines are left out: they count the RAW stream, which is not trimmed here.
+
+CH0@DT5780SCP_58363
+	Energy calibration: C0 = -19.567; C1 = 0.509; C2 = 0; unit = keV
+	Real time = 0:00:30.000
+	Live time = 0:00:29.949
+	Dead time = 0.17 %
+
+CH1@DT5780SCP_58363
+	Energy calibration: C0 = -35.906; C1 = 0.515; C2 = 0; unit = keV
+	Real time = 0:00:30.000
+	Live time = 0:00:29.946
+	Dead time = 0.18 %
