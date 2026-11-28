@@ -1260,18 +1260,32 @@ def test_help_says_what_a_large_reduced_chi_squared_means_for_a_fit():
 def test_help_says_the_source_files_ship_with_the_program():
     """5.2.3 packages ten .sou files and opens the dialog on them. The help
     told users to go and find a file, which was the only accurate reading
-    before and is wrong now.
+    before and is wrong now. 7.0.1 adds na22.sou, so the number is read
+    from what actually ships rather than written down here.
 
     The fragments are deliberately short and single-line: this file is
     hand-wrapped HTML, so a sentence-length anchor spans a newline and
     matches nothing, passing whatever the page actually says.
     """
+    from bundled_sources import bundled_source_files
+
+    words = {10: "Ten", 11: "Eleven", 12: "Twelve"}
+    shipped = len(bundled_source_files())
+    assert shipped in words, shipped
     howto = build_howto_html()
     kb = build_knowledge_database_html()
-    assert "Ten of these ship with SpectraTools" in howto
-    assert "Ten come with the program" in kb
-    for nuclide in ("Am-241", "Ba-133", "Eu-152", "Ra-226", "Y-88"):
+    assert f"{words[shipped]} of these ship with SpectraTools" in howto
+    assert f"{words[shipped]} come with the program" in kb
+    # Every shipped nuclide is named in the HowTo's list ("na22.sou" is
+    # "Na-22").
+    for path in bundled_source_files():
+        stem = os.path.splitext(os.path.basename(path))[0]
+        m = re.match(r"([a-z]+)(\d+)$", stem)
+        nuclide = f"{m.group(1).capitalize()}-{m.group(2)}"
         assert nuclide in howto, nuclide
+    # Control: a count that is not shipped is not claimed.
+    others = [w for n, w in words.items() if n != shipped]
+    assert not any(f"{w} of these ship" in howto for w in others)
 
 
 def test_help_documents_both_reasons_a_peak_is_skipped_on_export():
@@ -2002,6 +2016,15 @@ _LISTMODE_LABELS = (
     ("listmode_output_dialog.py", "Send summed singles"),
     ("listmode_output_dialog.py", "files_gg_sub"),
     ("listmode_output_dialog.py", "files summed)"),
+    # 7.0.1: rebinning, the variance, the gain-matched singles.
+    ("listmode_output_dialog.py", "Rebin X by"),
+    ("listmode_output_dialog.py", "and Y by"),
+    ("listmode_output_dialog.py", "bins (X × Y)"),
+    ("listmode_output_dialog.py", "same on Y"),
+    ("listmode_output_dialog.py", "Open rebinned"),
+    ("listmode_output_dialog.py", "Added to the main window:"),
+    ("listmode_operation.py", "Gain-matching the singles…"),
+    ("matrix_panel.py", "Variance: P + w²R"),
 )
 
 
@@ -2015,7 +2038,7 @@ def test_howto_names_the_list_mode_controls_as_the_dialogs_label_them():
         assert label in code, f"{source} no longer has the label {label!r}"
         assert label in text, f"the HowTo does not name {label!r} ({source})"
         checked += 1
-    assert checked == len(_LISTMODE_LABELS) == 52, checked
+    assert checked == len(_LISTMODE_LABELS) == 60, checked
     # Control: the same check rejects a label that is not there.
     assert "Sort and Save!" not in text
 
@@ -2095,22 +2118,213 @@ def test_howto_explains_the_filtered_stream_and_the_memory_check():
     assert "Symmetrize..." in text
 
 
-def test_knowledge_database_explains_random_subtraction():
+def _random_subtraction_kb_text():
     import html as _html
 
     page = build_knowledge_database_html()
     start = page.index("<h2>Random subtraction in a sorted γγ matrix</h2>")
     end = page.find("<h2>", start + 5)
-    text = _html.unescape(_rendered_text(page[start:end if end > 0 else None]))
+    return _html.unescape(_rendered_text(page[start:end if end > 0 else None]))
+
+
+def test_knowledge_database_explains_random_subtraction():
+    text = _random_subtraction_kb_text()
     assert "S = P − w · R" in text
     assert "N prompt / N random" in text
     assert "inclusively" in text
-    # The limitation is stated, not hidden.
+    # The limitation is stated, not hidden -- now only where it still
+    # applies (7.0.1; see the test below).
     assert "P+w²R" in text.replace(" ", "") and "too small" in text
     assert "stochastic rounding" in text.lower()
     # The TV citation, and that it points at what it says.
     assert "tv-1.9.13/src/VsCut.c" in text and "line 478" in text
     assert "lib/tv/vsMark.c" in text and "lines 29-37" in text
+
+
+# --- 7.0.1: rebinning, the subtraction variance, gain-matched singles ------
+
+
+def test_knowledge_database_says_where_the_variance_is_carried():
+    """7.0.0 documented that cut error bars on a random-subtracted matrix
+    were short by w(1 + w)R. 7.0.1 carries Var = P + w²R, so the page must
+    say the limitation is confined to the files that cannot carry it, and
+    state the rules the code applies -- each checked against the code."""
+    import numpy as np
+
+    import json_matrix_io
+    import listmode_sort
+    from matrix_cut import compute_cut_with_variance
+
+    text = _random_subtraction_kb_text()
+    flat = text.replace(" ", "")
+    assert "Var=P+w²·R" in flat
+    assert "Var(net)=Var(cut)+f²·Var(bg)" in flat
+    assert "f=Ncut/Nbg" in flat
+    # The variance the sort keeps is that formula, per cell.
+    P = listmode_sort.SparseMatrix((1, 2), np.array([0, 1]), np.array([5, 0]))
+    R = listmode_sort.SparseMatrix((1, 2), np.array([0, 1]), np.array([2, 3]))
+    var = listmode_sort.subtraction_variance(P, R, 0.5)
+    assert dict(zip(var.index.tolist(), var.values.tolist())) == {0: 5.5, 1: 0.75}
+    # A cut with a cell variance uses Var(cut) + f² Var(bg).
+    m = np.array([[1.0, -1.0], [2.0, 0.5]])          # [y][x]
+    v = np.array([[3.0, 4.0], [5.0, 6.0]])
+    net, variance = compute_cut_with_variance(
+        m, "x", [(0, 0)], [(1, 1)], cell_variance=v)
+    assert np.allclose(variance, [3.0 + 4.0, 5.0 + 6.0])
+    # The symmetrized diagonal: 4 V_ii, the missing 2 V_ii added.
+    assert "4·V ii" in text and "2·V ii" in text and "V + V T" in text
+    # Where the limitation still applies, by the code: .mtx, 7.0.0 JSON,
+    # CoMPASS; and it is the size the page gives.
+    assert "short by w (1 + w )R" in text
+    for kind in (".mtx", "7.0.0", "CoMPASS", "ROOT"):
+        assert kind in text, kind
+    assert json_matrix_io.load_json_matrix_full  # the reader that brings it
+    # Control: the 7.0.0 sentence that it is not written is gone.
+    assert "does not yet write the variance" not in text
+
+
+def _matrix_howto_text():
+    import html as _html
+
+    page = build_howto_html()
+    start = page.index("Matrix analysis</h3>")
+    end = page.index("<h3>", start)
+    return _html.unescape(_rendered_text(page[start:end]))
+
+
+#: (source file, label) for the Matrix-panel controls and messages 7.0.1
+#: added that section 15 names.
+_MATRIX_701_LABELS = (
+    ("matrix_panel.py", "Rebin..."),
+    ("rebin_dialog.py", "Rebin Matrix"),
+    ("matrix_panel.py", "Rebinned"),
+    ("matrix_panel.py", "Cannot rebin"),
+    ("matrix_panel.py", "Cannot symmetrize"),
+    ("matrix_panel.py", "Variance: P + w²R"),
+)
+
+
+def test_howto_names_the_rebin_and_variance_controls_as_the_panel_labels_them():
+    import io as _io
+
+    text = _matrix_howto_text()
+    for source, label in _MATRIX_701_LABELS:
+        code = _io.open(source, encoding="utf-8").read()
+        assert label in code, f"{source} no longer has the label {label!r}"
+        assert label in text, f"the HowTo does not name {label!r} ({source})"
+    # Control: the same check rejects a label that is not there.
+    assert "Rebin Matrix..." not in text
+
+
+def test_howto_rebin_rules_are_the_codes_rules():
+    """Factors, names, the remainder and the symmetrize refusal, each
+    derived from the code."""
+    from matrix_rebin import FACTORS, binning_suffix, dividing_factors
+
+    text = _matrix_howto_text()
+    assert f"×{FACTORS[1]}" in text and f"×{FACTORS[-1]}" in text
+    assert binning_suffix(4, 4) == "_x4" and "_x4 added for ×4 on both axes" in text
+    assert binning_suffix(2, 8) == "_x2y8" and "_x2y8 for ×2 on X and ×8 on Y" in text
+    # A CoMPASS ROOT matrix's 1023 bins: no factor above x1 divides them.
+    assert dividing_factors(1023) == [1]
+    assert "1023 bins, which no factor above ×1 divides" in text
+    assert "left out" in text and "binned differently" in text
+    # Control: a suffix the code never makes is not claimed.
+    assert binning_suffix(4, 4) != "_x4y4" and "_x4y4" not in text
+
+
+def test_howto_step5_rebin_and_open_result_are_the_codes():
+    import listmode_output_dialog as lod
+    from listmode_session import step_title
+    from matrix_rebin import binning_suffix
+
+    text = _listmode_howto_text()
+    n = 16384
+    factors = lod.rebin_factors(n)
+    assert factors == [1, 2, 4, 8, 16, 32, 64]
+    assert f"×{factors[0]} to ×{factors[-1]}" in text
+    # The size line, as the dialog formats it, for x4 on X and x1 on Y.
+    assert f"→ {n // 4:,} × {n // 1:,} bins (X × Y)" in text
+    # Names.
+    assert binning_suffix(4, 4) == "_x4" and "<base>_x4.mtx" in text
+    assert "<base>_x2y8.json" in text
+    assert lod.dense_suffix((16, 32)) == "_x16y32" and "<base>_x16y32.json" in text
+    # Opening without asking below the warning size: x4 on both is 128 MiB.
+    assert lod.OPEN_WARN_BYTES == 256 * 2**20 and "under 256 MiB" in text
+    assert (n // 4) ** 2 * 8 == 128 * 2**20 and "128 MiB" in text
+    # The variance line of the summary.
+    assert "P + w ²R summed over the cells" in text
+    # One title form for every step.
+    assert step_title(1, "Input") in text
+    assert step_title(5, "Sort and Save").split(" — ")[1] in text
+    # The step-4 windows are re-placed when step 1 changes, per the code.
+    from listmode_session import ListModeSession
+    s = ListModeSession(prompt_window=(-10, 10), random_windows=[(500, 900)])
+    s.invalidate_from(5)
+    assert s.prompt_window is not None             # a later file: kept
+    s.invalidate_from(1)
+    assert s.prompt_window is None and s.random_windows == []
+    assert "The time windows are placed afresh too" in text
+    assert "kept, not placed afresh" not in text   # control: 7.0.0's claim
+
+
+def test_howto_names_the_gain_matched_singles_as_the_main_window_does():
+    """The names section 16 gives are what the main window shows: the
+    operation's names made path-safe by MainWindow._listmode_output_path."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    import listmode_output_dialog as lod
+    from main_window import MainWindow
+
+    session = SimpleNamespace(
+        x_channel=1, y_channel=0, nchan=4, gain_skipped=False,
+        gain=SimpleNamespace(map_histogram=lambda c, seed, nchan: (c, 0, 0)),
+        run_info=None, path="F/UNFILTERED/SData_run.root", written=["F/x"])
+    singles = {0: np.ones(4, int), 1: np.ones(4, int)}
+
+    def shown(matched):
+        return [os.path.basename(MainWindow._listmode_output_path(
+            name, session, ".txt")) for name, _ in matched.spectra]
+
+    text = _listmode_howto_text()
+    names = shown(lod.gain_matched_singles(session, singles))
+    assert names == ["run_CH0_singles_gain_reference.txt",
+                     "run_CH1_singles_gain-matched_to_CH0.txt"], names
+    for name in names:
+        assert name.replace("run", "<run>", 1) in text, name
+    session.gain_skipped = True
+    skipped = shown(lod.gain_matched_singles(session, singles))[1]
+    assert skipped.replace("run", "<run>", 1) in text, skipped
+    summed = shown(lod.gain_matched_singles(session, singles, n_summed=3))[1]
+    assert summed.endswith("_3_files_summed.txt") and "_ n _files_summed" in text
+    # Control: the raw step-2 name is not the gain-matched one.
+    assert "<run>_CH1_singles.txt" not in text
+
+
+def test_howto_documents_the_readout_format_and_reload_of_made_spectra():
+    from value_format import COUNT_SIG_DIGITS, count_text
+
+    html = build_howto_html()
+    text = _rendered_text(html)
+    words = {6: "six"}
+    assert f"{words[COUNT_SIG_DIGITS]} significant digits" in text
+    assert count_text(-1 / 3) == "-0.333333" and "-0.333333" in text
+    assert count_text(float("nan")) == "—" and "reads &mdash;" in html
+    assert count_text(np_int(123456789)) == "123456789"
+    # F5 on a spectrum made in the program: the message's title, and that
+    # the code says it was made in SpectraTools.
+    code = open("main_window.py", encoding="utf-8").read()
+    assert '"Reload Spectrum"' in code and "was made in SpectraTools" in code
+    assert "F5 says so in a Reload Spectrum message" in text
+    # Control.
+    assert "-0.33333333333333326" not in text
+
+
+def np_int(value):
+    import numpy as np
+    return np.int64(value)
 
 
 def test_the_tv_lines_the_knowledge_database_cites_say_what_it_says():

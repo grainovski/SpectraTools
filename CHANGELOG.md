@@ -4,6 +4,99 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [7.0.1] - unreleased
+
+Follow-ups to the list-mode sort: matrices can be rebinned with different
+factors on X and Y, the error bars of a random-subtracted matrix now
+include the subtraction's own uncertainty, and the gain-matched singles go
+straight to the main window. Spectra, fits and calibrations are untouched.
+
+### Added
+
+- **Rebin X and Y independently.** Step 5 of Sort List-Mode γγ Data has
+  **Rebin X by** and **and Y by** (×1 to ×64, each axis its own factor) for
+  the `.mtx`, the sparse JSON and Open result; the line beside them gives
+  the size in bins. A rebinned file carries its binning in its name,
+  `<base>_x4.mtx` for ×4 on both axes or `<base>_x2y8.json` for ×2 on X
+  and ×8 on Y. The dense CoMPASS-style JSON can give Y its own compression
+  factor too (`<base>_x16y32.json`). Counts are summed exactly. In Open
+  result and the JSON files each axis reads in ADC channels, so a peak
+  keeps its channel; a rebinned `.mtx` records no factor and reopens one
+  bin per channel, so open the JSON to keep the ADC axis.
+- **Rebin... in the Matrix panel**, for any open matrix (`.mtx`, CoMPASS
+  or SpectraTools JSON, ROOT, a sort result, a symmetrized matrix): choose
+  the X and Y factors and the result opens in a new window, the original
+  left as it is. Bins at the end of an axis that do not fill a whole new
+  bin -- a CoMPASS ROOT matrix has 1023 -- are left out and the counts in
+  them reported. A symmetrized matrix is rebinned with one factor on both
+  axes, so it stays symmetric. Memory is checked first.
+- **The subtraction's variance is kept.** The sort now keeps each cell's
+  variance, Var = P + w²R, beside S = P − w·R. Step 5's summary gives its
+  total; both JSON files store it; Open result and File › Open Matrix hand
+  it to the Matrix panel, which shows **Variance: P + w²R**. Projections
+  and cuts of such a matrix take their error bars from it, a cut as
+  Var(net) = Var(cut) + f²·Var(bg); Symmetrize and Rebin carry it along.
+- **Gain-matched singles in the main window.** Leaving step 3 with Next
+  adds CH0's singles and CH1's singles mapped onto CH0's scale with the
+  gain match (`<run>_CH0_singles_gain_reference`,
+  `<run>_CH1_singles_gain-matched_to_CH0`) at once, with no button; with
+  gain matching skipped, CH1's go as they are. Counts the map sends off
+  either end are reported in the status bar. Going back and changing the
+  gain replaces them instead of adding more. With several files, the sums
+  over all files are added the same way after Sort and Save.
+- **Na-22 source file.** `na22.sou` (511 and 1274.537 keV) ships with the
+  other source files, now eleven, so a Na-22 run can pair its peaks by
+  energy in step 3.
+
+### Changed
+
+- **Cut error bars on a random-subtracted matrix are right** when it
+  carries its variance: 7.0.0 took the counts as their own variance, short
+  by w(1 + w)R. A `.mtx` has no room for the variance, so a matrix reopened
+  from one -- like a 7.0.0 JSON, a CoMPASS file or a ROOT matrix -- still
+  falls back to the counts; open the JSON to keep it.
+- **Symmetrize refuses a matrix binned differently on X and Y**, with the
+  reason, and folds a matrix that carries a variance only as it stands.
+- **Changing the first file in step 1** -- or its exclusions, a detector or
+  the pairing range -- now places the step-4 time windows afresh at their
+  defaults for the new data; 7.0.0 kept the old ones. Adding or removing a
+  later file still keeps them.
+- The five steps are titled one way, "Sort List-Mode γγ Data — Step 3 of
+  5: Gain Matching", and the gain-matching plot titles and fit summary
+  name the channels chosen in step 1.
+- **The cursor readout shows non-integer counts to six significant
+  digits** (-0.333333, not -0.33333333333333326). Integer counts are shown
+  as before.
+- **Reload Spectrum (F5) on a spectrum made in the program** -- a sum or
+  difference, a matrix cut, an efficiency-corrected copy, sorted singles --
+  says it was made in SpectraTools and has no file to reload. It used to be
+  greyed out with no explanation.
+
+### Documented
+
+- HowTo "15. Matrix analysis": Rebin..., the variance label and what it
+  changes, and Symmetrize's new refusal. "16. Sorting list-mode γγ data":
+  rebinning in step 5, the variance in the summary and the files, the
+  gain-matched singles, and the re-placed time windows. The cursor readout
+  and Reload Spectrum on spectra made in the program.
+- Knowledge Database "Random subtraction in a sorted γγ matrix": the
+  variance P + w²R and how projections, cuts and the symmetrized diagonal
+  use it; the 7.0.0 limitation now applies only to matrices without it.
+  "Bins and channels" covers per-axis factors and Rebin...; the source
+  file count is eleven.
+
+### Internal
+
+- A trimmed 30-second Na-22 list-mode file is a test fixture
+  (`tests/fixtures/compass/SData_listmode_na22_30s.root`, 389 KB), so reading,
+  pairing, the default windows and a one- and two-file sort run with the
+  suite; the real-data tests skip by name when their file is absent.
+- The helpers gain matching takes from automatic calibration are public;
+  `listmode_sort.compress` is gone in favour of
+  `json_matrix_io.compress_matrix`; the peak search's maximum width stays at
+  60 channels, with the measured reason recorded.
+- Test suite: 2349 collected.
+
 ## [7.0.0] - 2026-11-28
 
 A new operation sorts CAEN CoMPASS list-mode data into a random-subtracted

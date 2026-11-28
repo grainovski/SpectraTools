@@ -148,6 +148,12 @@ correction), keeps the X range you are looking at; only the
 first spectrum opens at full scale, and <kbd>Ctrl+0</kbd> returns to full
 scale at any time. Rebin is the exception: it renumbers the channels, so
 it shows the full spectrum again.</p>
+<p>The counts in the readout are shown as they are held. Whole-number counts
+-- every spectrum read from a file, and a matrix of whole counts -- appear
+with all their digits. A count that is not a whole number -- in a cut, a
+subtracted or scaled spectrum, or a random-subtracted matrix -- is shown to
+six significant digits, so a cell holding minus one third reads -0.333333,
+and a value that is not a number reads &mdash;.</p>
 <p>Marking always takes precedence over panning. While you hold a marking
 key -- <kbd>B</kbd>, <kbd>R</kbd> or <kbd>P</kbd> -- the left button
 places marks and does not pan, so a slightly unsteady hand cannot nudge
@@ -242,7 +248,12 @@ spectrum's file from disk while keeping its calibration, fits and
 marks -- useful for watching a measurement that is still counting. If
 the file has changed length, the fits and marks are cleared and the
 status bar says so: they are anchored to channel numbers, which after a
-length change may no longer point at the same thing.</p>
+length change may no longer point at the same thing. A spectrum made in
+the program rather than read from a file -- a sum or difference, a matrix
+cut, an efficiency-corrected copy, or singles from Sort List-Mode γγ Data
+-- has no file behind it, even though its name looks like a file name; for
+one of those, F5 says so in a <b>Reload Spectrum</b> message and changes
+nothing.</p>
 
 <h3>2. Working with multiple spectra</h3>
 <p>Loaded spectra appear in the Spectra panel, one row each. Exactly one
@@ -453,8 +464,8 @@ minimum whenever you can.</p>
 table, press <b>Load source...</b> and pick a <code>.sou</code> file: a
 plain-text list of one nuclide's lines, one per row, as four numbers --
 energy in keV, its error, relative intensity, its error -- with no
-header. Ten of these ship with SpectraTools -- Am-241, Am-243, Ba-133,
-Co-56, Eu-152, Na-24, Ra-226, Se-75, Ta-182 and Y-88 -- and the dialog
+header. Eleven of these ship with SpectraTools -- Am-241, Am-243, Ba-133,
+Co-56, Eu-152, Na-22, Na-24, Ra-226, Se-75, Ta-182 and Y-88 -- and the dialog
 opens on them until you load one of your own.
 Type the energies of <b>two</b> peaks you recognise, then press
 <b>Suggest remaining</b>. A straight line through those two anchors
@@ -643,9 +654,10 @@ current view, and <kbd>Ctrl+0</kbd> resets to the full spectrum.</p>
 gamma-gamma matrix exported by CAEN <b>CoMPASS</b> as <b>.json</b>, or a
 <b>.json</b> written by Sort List-Mode γγ Data
 (see "16. Sorting list-mode γγ data"). Only the histogram is read
-(plus, for a SpectraTools file, its compression factor), and the matrix
-panel cannot save a matrix back out; matrices are written only by Sort
-List-Mode γγ Data.</p>
+(plus, for a SpectraTools file, its X and Y compression factors and, when
+it has one, the variance of every cell -- see "Variance: P + w²R" below),
+and the matrix panel cannot save a matrix back out; matrices are written
+only by Sort List-Mode γγ Data.</p>
 <p>A CoMPASS <b>.json</b> matrix also stores a calibration and axis
 limits, but they don't describe the matrix's own bins: for a Co-60
 export they put the 1173 and 1332 keV lines near 388 and 445 keV, and
@@ -660,8 +672,8 @@ accounts for that, so X and Y are the same axes CoMPASS labels. The
 and opens through <b>File &gt; Open ROOT File...</b> -- prefer it, since
 it does record the bin width. A <b>.json</b> written by Sort List-Mode γγ
 Data is different: it records how it was made, may hold negative and
-fractional counts, and when compressed it records the factor, so it opens
-in ADC channels like the 16k singles.</p>
+fractional counts, and when compressed or rebinned it records the factor
+of each axis, so it opens in ADC channels like the 16k singles.</p>
 <p><b>A ROOT matrix is shown in detector channels, the way ROOT and HDTV
 show it.</b> CoMPASS stores its energy-energy matrix as 1023 bins over the
 same ADC range, 0-16383, as its 16k energy spectra -- about 16 ADC
@@ -701,7 +713,49 @@ whole counts, so the two-line matching is switched off and the matrix is
 folded exactly, fractions and negative cells kept. That is right for a
 Sort List-Mode result, whose CH1 axis was already gain-matched onto CH0's.
 Symmetrize refuses a matrix that is not square and one that is already
-symmetric, and says which.</p>
+symmetric, and says which. It also refuses (<b>Cannot symmetrize</b>) a
+matrix whose X and Y are binned differently -- one made by Rebin... with
+different factors on X and Y, or a ROOT matrix whose two axes have
+different bin widths -- because S = M + M<sup>T</sup> adds cell (i, j) to
+cell (j, i), which only means something when bin i spans the same channels
+on both axes; rebin the original with the same factor on X and Y, then
+symmetrize that. A matrix that carries a per-cell variance (see below) is
+folded only as it stands, its variance with it as V + V<sup>T</sup>: the
+two-line matching is switched off for it even when its cells are whole
+numbers, and the dialog says why.</p>
+<p><b>Rebin...</b> in the matrix panel sums blocks of bins into one, X
+and Y each by its own factor -- &times;1, &times;2, &times;4 and so on up
+to &times;64, as long as the factor is no larger than its axis (in bins) -- and opens
+the result in a new window, named after the matrix with <b>_x4</b> added
+for &times;4 on both axes or <b>_x2y8</b> for &times;2 on X and &times;8
+on Y; the matrix you started from stays as it is. Counts are summed
+exactly, nothing is split or interpolated, and each new bin sits at the
+mean channel of the bins it holds, so a peak keeps its channel and one
+energy calibration still serves (see "Bins and channels" on the Knowledge
+Database page). The <b>Rebin Matrix</b> dialog shows, for each axis, how
+many bins it keeps and how many channels each spans; OK stays greyed out
+while both factors are &times;1. When a factor does not divide its axis --
+a CoMPASS ROOT matrix has 1023 bins, which no factor above &times;1
+divides -- the last bins that do not fill a whole new bin are left out
+rather than made into a short last bin: the dialog names their channels
+first, and, if those bins held any counts, a <b>Rebinned</b> message
+afterwards says how many. A symmetrized matrix is rebinned with one factor on both axes (the Y
+factor follows X), so it stays symmetric and its doubled diagonal is still
+allowed for. A per-cell variance, when the matrix carries one, is summed
+over the same blocks. The program first checks that there is memory for
+the result, and refuses with the numbers (<b>Cannot rebin</b>) when there
+is not.</p>
+<p><b>Variance: P + w²R</b> appears in the panel's top bar when the matrix
+carries the variance of each of its cells: a random-subtracted matrix from
+Sort List-Mode γγ Data opened with its Open result, or from a SpectraTools
+JSON written by version 7.0.1 or later, and whatever Rebin... and
+Symmetrize... make of one. Its projections, and every cut activated from
+it, then take their error bars from that variance instead of from the
+counts, so fits and integrations on them weigh each channel by its real
+uncertainty (see "Random subtraction in a sorted γγ matrix" on the
+Knowledge Database page). A <b>.mtx</b>, a CoMPASS file, a ROOT matrix and
+a JSON written by 7.0.0 carry none, and their error bars come from the
+counts as before.</p>
 <p>Decoding a full-size <b>.mtx</b> matrix takes several seconds, so a
 <b>Reading matrix...</b> progress window appears while it works; the
 application stays responsive throughout, and the panel opens by itself
@@ -786,8 +840,9 @@ chosen on it, and steps 2-4 show it alone. Step 5 then sorts every file
 with exactly those settings, one file at a time, and adds their prompt
 and random matrices; pairs are formed only within a file, never between
 the end of one file and the start of the next.</p>
-<p>The operation is five dialogs in a row, each with <b>&lt; Back</b>,
-<b>Next &gt;</b> and <b>Cancel</b>. <b>Back</b> returns to the previous
+<p>The operation is five dialogs in a row, titled from "Sort List-Mode γγ
+Data — Step 1 of 5: Input" to "Step 5 of 5: Sort and Save", each with
+<b>&lt; Back</b>, <b>Next &gt;</b> and <b>Cancel</b>. <b>Back</b> returns to the previous
 step with what you chose there when you last left it with Next; what you
 changed on the current step before pressing Back is not kept, except step
 5's file options, which are kept as long as the list of files is
@@ -802,13 +857,14 @@ written stay. If you go back to step 1 and change the file (with several,
 the first one), the excluded flags (of the values the first file holds),
 a detector or the pairing range, the file is sorted again on Next
 and the gain match has to be redone (<b>Load coefficients...</b> brings a
-saved one back). The time windows chosen before are kept, not placed
-afresh, so check them in step 4. Adding or removing a later file (not the
+saved one back). The time windows are placed afresh too, at their defaults
+for the new data, since they were set on the first file's time spectrum.
+Adding or removing a later file (not the
 first) keeps steps 2-4 as they are -- even when that file brings a Flags
 value ticked by default -- and only drops a result step 5 has already
 sorted; so does ticking or unticking a Flags value that only later files
-hold. The Flags ticks apply to every file. The progress windows for reading, sorting and writing
-have no Cancel button.</p>
+hold. The Flags ticks apply to every file. The progress windows for reading,
+sorting, gain-matching the singles and writing have no Cancel button.</p>
 <ol>
 <li><b>Input.</b> <b>Browse&hellip;</b> picks one or more files, which
 replace the list; <b>Add files&hellip;</b> adds more after those listed.
@@ -883,7 +939,8 @@ switches to <b>Calibration run</b>. Under <b>Pairing</b>, <b>Source
 file</b> is optional: with <b>None (pair by position)</b> CH1's peaks are
 paired with CH0's by position; with a <b>.sou</b> file (the bundled ones
 are listed, or <b>Browse...</b>) each detector's peaks are identified by
-energy and peaks of the same energy are paired. <b>Sensitivity</b>
+energy and peaks of the same energy are paired; a Na-22 file (511 and
+1274.5 keV) is among the bundled ones. <b>Sensitivity</b>
 (default 5 sigma) is the peak search's. <b>Find and pair peaks</b>
 searches and fits both spectra and fills the table: CH1 and CH0
 centroids, the energy (with a source), both FWHMs and the residual, with
@@ -903,7 +960,8 @@ to one CH0 channel.</p>
 <p>The plots show each pair's residual (unticked pairs hollow), the map
 over the whole ADC range, and CH0's singles with the gain-matched CH1
 singles laid over them. The line under the table gives the polynomial,
-its rms and reduced chi-squared, and the CH1 channels the ticked pairs
+written ch0 = ... ch1 like the plot titles, with the channels chosen in
+step 1, its rms and reduced chi-squared, and the CH1 channels the ticked pairs
 cover. <b>Outside that range the map is extrapolated</b>: it is drawn
 dashed over a grey band, and with order 2 the straight line through the
 same pairs is drawn dotted beside it. When the quadratic leaves that
@@ -923,7 +981,26 @@ With a gain match, each CH1 event is placed at random inside its
 own ADC channel when the matrix is sorted (from a fixed seed, so the sort is reproducible) before
 it is mapped, which leaves no picket-fence pattern however non-integer
 the gain; events mapped outside 0-16383 are dropped and counted in step
-5.</p></li>
+5.</p>
+<p><b>Leaving step 3 with Next</b> adds two spectra to the main window at
+once, with no button to press: CH0's singles as they are,
+<b>&lt;run&gt;_CH0_singles_gain_reference.txt</b>, and CH1's singles put on
+CH0's scale with the gain match,
+<b>&lt;run&gt;_CH1_singles_gain-matched_to_CH0.txt</b>. CH1 is mapped count
+by count, each count placed at random inside its ADC channel by the same
+rule the sort uses (from a fixed seed of its own), so the second spectrum
+holds whole counts and shows no picket fence. Counts the map sends below
+channel 0 or above 16383 are dropped, as in the sort, and the main
+window's status bar says how many. With gain matching skipped, CH1's
+singles go as they are, as
+<b>&lt;run&gt;_CH1_singles_gain_match_skipped.txt</b>. A <b>Gain-matching
+the singles…</b> progress window shows while it works; if it fails, a
+warning says why and the operation carries on. Going back and changing the
+gain match replaces the two spectra added before instead of adding two
+more, and leaving step 3 again with the gain match unchanged adds nothing.
+They are counts, so they fit and integrate like any spectrum read from a
+file. With several files they are the first file's; step 5 adds the sums
+over all files.</p></li>
 <li><b>Time windows.</b> The spectrum of Δt = t(CH1) &minus; t(CH0) over
 the pairing range, one bin per timestamp tick, with the usual zoom
 toolbar and a <b>Log scale</b> box. Mark one prompt window and one or
@@ -956,9 +1033,23 @@ in a sorted γγ matrix" on the Knowledge Database page explains the
 weighting.</p></li>
 <li><b>Sort and save.</b> Under <b>Files</b>, tick what to write; the
 matrix is asymmetric, X on the x axis (CH1 by default) and Y on the y
-axis (CH0 by default):
+axis (CH0 by default). The boxes <b>Rebin X by</b> &hellip; <b>and Y by</b>
+&hellip; sum that many
+ADC channels into one bin on each axis, chosen independently from the
+powers of two that divide 16384, &times;1 to &times;64, for the .mtx, the
+sparse JSON and Open result; the text beside them gives the size, such as
+"&rarr; 4,096 &times; 16,384 bins (X &times; Y)" for &times;4 on X and
+&times;1 on Y. &times;1 on both, the default, is full resolution. Counts
+and their variance are summed exactly, and a bin of <i>f</i> channels sits
+at their mean channel, so a peak keeps its ADC channel -- in Open result
+and in both JSON files, which record the factors. A rebinned <b>.mtx</b>
+records no factor (only its name, such as <b>_x4</b>, does), so opened
+again with Open Matrix... it is shown one bin per channel: a peak at ADC
+2755 reads at about 688 for &times;4. Open the sparse JSON instead to keep
+the ADC axis.
 <ul>
-<li><b>.mtx</b> -- TV's format, 16384 &times; 16384. Its cells are whole
+<li><b>.mtx</b> -- TV's format, at that binning (16384 &times; 16384 at
+&times;1). It has no room for the variance. Its cells are whole
 numbers, so each value is <b>stochastically rounded</b>: a cell holding
 3.3 becomes 4 with probability 0.3 and 3 otherwise. Ordinary rounding
 would be biased: with <i>w</i> = 3/302 a cell holding one random pair
@@ -966,22 +1057,30 @@ and nothing else is &minus;0.0099, which rounds to 0, so in a sparsely
 filled matrix nearly the whole subtraction would vanish. Rounded at
 random, every cell keeps its expected value, and the fixed seed gives the
 same file every time.</li>
-<li><b>Sparse JSON</b> -- 16384 &times; 16384 with the exact values; read
-by SpectraTools.</li>
+<li><b>Sparse JSON</b> -- at that binning, with the exact values and the
+variance of every cell; read by SpectraTools.</li>
 <li><b>Dense CoMPASS-style JSON, compressed by</b> &times;4, &times;8,
 &times;16, &times;32 or &times;64 (&times;16 preselected: 1024 &times;
-1024, the size of CoMPASS's own energy-energy export). Exact values,
-factor &times; factor cells summed; a dense file is at most 4096 per
-axis.</li>
+1024, the size of CoMPASS's own energy-energy export). The box beside it
+reads <b>same on Y</b>, or gives Y a factor of its own. It is always
+compressed from the full-resolution result, whatever the rebin factors
+above: exact values and their variance, blocks of cells summed; a dense
+file is at most 4096 per axis.</li>
 </ul>
 <b>.mtx</b> and <b>Sparse JSON</b> are ticked by default. Both JSON files
 also record how the matrix was made: the run, the windows, <i>w</i>, the
-seed, the gain coefficients and the totals. Under <b>Where</b>, the
+seed, the gain coefficients, the totals and the X and Y factors. Under <b>Where</b>, the
 <b>Folder</b> starts two levels above the (first) SData file -- the run folder
 when the file is in CoMPASS's UNFILTERED, FILTERED or RAW folder -- and the <b>Base name</b> as
 <b>&lt;run&gt;_gg_sub</b> -- with several files, the first file's run and
 their number, <b>&lt;run&gt;_&lt;n&gt;files_gg_sub</b>; <b>Will write:</b> lists the files
-(&lt;base&gt;.mtx, &lt;base&gt;.json, &lt;base&gt;_x16.json). Files that
+(&lt;base&gt;.mtx, &lt;base&gt;.json, &lt;base&gt;_x16.json). A rebinned
+.mtx and sparse JSON carry the binning in their names --
+&lt;base&gt;_x4.mtx for &times;4 on both axes, &lt;base&gt;_x2y8.json for
+&times;2 on X and &times;8 on Y -- and so does a dense JSON whose Y factor
+differs (&lt;base&gt;_x16y32.json). When the sparse and the dense JSON would
+have the same name, because they are at the same binning, Sort and Save
+refuses and says so: untick one or change a factor. Files that
 already exist are replaced only after you confirm.
 <p><b>Sort and Save</b> sorts the prompt and random matrices from the
 pairs in the windows, applies the gain match, forms S = P &minus;
@@ -991,7 +1090,9 @@ failure never leaves a truncated file under the real name. The summary
 then gives the pairs in each window, how many were sorted and how many
 were dropped because X or Y lay outside 0-16383 (after the gain match,
 when there is one), <i>w</i>, the net
-total, the seed and each file written with its size. The button now
+total, the seed, the variance of the net -- P + <i>w</i>&sup2;R summed over
+the cells, with its square root, stored in each JSON but not in the .mtx --
+and each file written with its size. The button now
 reads <b>Finish</b>; changing an option turns it back into Sort and Save,
 to write again.</p>
 <p><b>With several files</b>, Sort and Save reads, pairs and sorts each
@@ -1009,31 +1110,52 @@ files record every input file with its counts and seeds. <b>Send summed
 singles</b>, offered only with several files, adds both detectors'
 singles summed over all files (ADC channels, the same flag exclusions)
 to the spectrum list, named after the first run with "(<i>n</i> files
-summed)"; step 2's Send to main window gives the first file's alone.</p>
-<p><b>Open result</b> opens S in a Matrix panel. At full resolution it is
+summed)"; step 2's Send to main window gives the first file's alone.
+Besides these, as soon as a sort of several files finishes, the singles
+summed over all of them go to the main window by themselves, as in step 3:
+CH0's as they are and CH1's gain-matched (as they are, when gain matching
+was skipped), named as in step 3 with _<i>n</i>_files_summed added. The
+line under the buttons begins <b>Added to the main window:</b>, names
+them and says what the gain map dropped; sorting again replaces
+them.</p>
+<p><b>Open result</b> opens S in a Matrix panel at the binning chosen
+under Files, with its variance (the panel shows <b>Variance: P +
+w²R</b>). At full resolution it is
 a 16384 &times; 16384 matrix of 8-byte values, 2 GiB, so you are asked
 first, with <b>Open full resolution</b> and, when the dense JSON is
-ticked, a compressed version (<b>Open &times;16 compressed</b> for the
-&times;16 file, 8 MiB). On the development machine a full-resolution
-result open in a Matrix panel took about 2.0 GiB of memory (measured
-+2,090 MiB resident, peak +2,118 MiB, all of it returned when the panel
-closed). Before opening,
+ticked at another binning, a compressed version (<b>Open &times;16
+compressed</b> for the &times;16 file, 8 MiB; <b>Open &times;16 on X,
+&times;32 on Y compressed</b> when its Y factor differs). Rebinned, the
+first button reads <b>Open rebinned &times;4</b> (or <b>Open rebinned
+&times;2 on X, &times;8 on Y</b>), and a result under 256 MiB -- &times;4
+on both axes is 4096 &times; 4096, 128 MiB -- opens without asking. On the development machine a full-resolution
+result open in a Matrix panel took about 2.0 GiB of memory (measured in
+7.0.0, before the variance was added: +2,090 MiB resident, peak +2,118 MiB,
+all of it returned when the panel closed; the variance now adds to that,
+and the memory check below counts it). Before opening,
 the program asks the operating system how much memory is free and
-refuses, with the numbers, when that is too little. <b>File &gt; Open
+refuses, with the numbers, when that is too little; the variance is
+counted in. <b>File &gt; Open
 Matrix...</b> does the same for a full-resolution sparse JSON, whose
-loading peaked at +2.15 GiB. The full-resolution matrix is one bin per
-ADC channel; a compressed one -- here, or a dense JSON written by Sort
-List-Mode γγ Data and opened with Open Matrix... -- reads in ADC
-channels, so a peak sits at the same channel as in the 16k singles. (A
-CoMPASS JSON still opens one bin per channel.)</p>
+loading peaked at +2.15 GiB in 7.0.0, before files carried a variance. The full-resolution matrix is one bin per
+ADC channel; a rebinned or compressed one -- here, or a JSON written by
+Sort List-Mode γγ Data and opened with Open Matrix... -- reads in ADC
+channels, each axis by its own factor, so a peak sits at the same channel
+as in the 16k singles. (A CoMPASS JSON still opens one bin per
+channel.)</p>
 <p><b>Then symmetrize, if you want to.</b> The result is asymmetric, and
 because CH1 was gain-matched onto CH0 its axes already share one scale.
 <b>Symmetrize...</b> in the Matrix panel folds it exactly as
 S + S<sup>T</sup>, negative and fractional cells kept, with the two-line
-matching switched off (see "15. Matrix analysis"). Do not symmetrize a
-matrix sorted with gain matching skipped. Cuts work as on any matrix,
-and negative counts in them are expected -- but see the Knowledge
-Database on what their error bars leave out.</p></li>
+matching switched off (see "15. Matrix analysis"), and its variance
+with it. Do not symmetrize a matrix sorted with gain matching skipped, and
+rebin X and Y by the same factor if you mean to symmetrize: Symmetrize
+refuses a matrix whose axes are binned differently. Cuts work as on any
+matrix, and negative counts in them are expected. Opened with Open result
+or from either JSON, the matrix carries its variance, and the error bars of
+its cuts include the subtraction's own uncertainty; reopened from the .mtx
+it has none, and they leave that out -- see "Random subtraction in a sorted
+γγ matrix" on the Knowledge Database page.</p></li>
 </ol>
 
 <h3>17. Efficiency calibration</h3>
@@ -1563,7 +1685,7 @@ reported.</p>
 
 <h3>Assigning energies from a source file</h3>
 <p>A <code>.sou</code> file describes one calibration nuclide's known
-lines. Ten come with the program, covering the common calibration
+lines. Eleven come with the program, covering the common calibration
 nuclides, so the first calibration needs no files of your own; the
 <b>Load source...</b> dialog starts there and afterwards remembers
 wherever you last took a source from.
@@ -2200,7 +2322,10 @@ spectrum from disk while keeping its calibration, fits and marks -- for
 watching a measurement that is still running. If the file has changed
 length, the fits and marks are cleared and you are told: they are
 anchored to channel numbers, which after a length change may no longer
-point at the same thing.</p>
+point at the same thing. A spectrum the program made -- a sum or
+difference, a matrix cut, an efficiency-corrected copy, sorted singles --
+was never read from a file, so there is nothing to re-read; Reload says so
+and leaves it as it is.</p>
 
 <h2>Exporting results</h2>
 <p>"Export Fit..." and "Export All Fits..." write in whichever format the
@@ -2458,11 +2583,14 @@ its channels. For bins narrower than one unit -- the usual keV case, where
 the whole-number rule above has nothing to average -- a bin's channel is
 its centre less a half, so a linear calibration a = 0.5, b = 1 labels such
 an axis in keV exactly. A TV <b>.mtx</b> or CoMPASS <b>.json</b> matrix records no
-bin width, so it is shown one bin per channel. A compressed <b>.json</b>
-written by Sort List-Mode γγ Data records its compression factor
-<i>f</i>, and its bin <i>b</i> is channel <i>f</i>&middot;<i>b</i> +
-(<i>f</i> &minus; 1)/2, the mean of the <i>f</i> ADC channels it
-sums.</p>
+bin width, so it is shown one bin per channel. A compressed or rebinned
+<b>.json</b> written by Sort List-Mode γγ Data records the factor
+<i>f</i> of each axis, and its bin <i>b</i> is channel
+<i>f</i>&middot;<i>b</i> + (<i>f</i> &minus; 1)/2, the mean of the
+<i>f</i> ADC channels it sums. The matrix panel's <b>Rebin...</b> follows
+the same rule on any axis: summing <i>f</i> bins of width <i>w</i> gives
+bins of width <i>w</i>&middot;<i>f</i> at the mean channel of the bins
+they hold, so a peak keeps its channel.</p>
 
 <h2>Gating on more than one peak</h2>
 <p>You can mark more than one cut region. Every marked gate is summed
@@ -2581,21 +2709,47 @@ fraction -- 3/302 with the default windows on 10 ns ticks. A cell
 with a random pair and no prompt pair holds &minus;<i>w</i>. Single cells are not counts;
 sums over many cells are. A projection or a cut adds up thousands of
 cells, and there the subtraction removes the random level on average.</p>
-<p><b>What it means for cuts.</b> A cut's error bars are worked out as
-in "Why a cut's uncertainty is not &radic;N": the counts summed in the
-gate and the background are taken as Poisson counts, so their sums
-serve as their variances (clamped at zero where a sum is negative). On a
-random-subtracted matrix that is not true. The cells' real variance is
-P + <i>w</i>&sup2;R, while the cut reads S = P &minus; <i>w</i>R as the
-variance, so the variance is short by <i>w</i>(1 + <i>w</i>)R -- roughly
-the random level that was subtracted under the gate. Cuts, fits and
-integrations on such a matrix therefore carry a variance short by that
-amount, and error bars correspondingly too small. It is negligible where the randoms under the gate
-are a small fraction of the counts, as with a narrow prompt window on a
-clean run, and it is not negligible where they are a large part. The
-program does not yet write the variance matrix P + <i>w</i>&sup2;R that
-would fix this; the prompt and random totals in step 5's summary, and in
-the JSON file, let you judge the size.</p>
+<p><b>The variance of each cell.</b> S is not a set of Poisson counts.
+P and R are, and R enters S multiplied by <i>w</i>, so a cell's variance
+is</p>
+<p style="text-align:center"><code>Var = P + <i>w</i>&sup2; &middot; R</code></p>
+<p>-- larger than the cell's own value wherever there are randoms, and
+positive where S is zero or negative. Sort List-Mode γγ Data keeps this
+variance beside S, cell by cell, summed over several files exactly as P
+and R are. Step 5's summary gives its total, both JSON files store it (the
+.mtx cannot), and Open result and <b>File &gt; Open Matrix...</b> hand it
+to the Matrix panel with the matrix, which then shows <b>Variance: P +
+w²R</b>. Rebin... sums it over the same blocks as the counts.</p>
+<p><b>What it means for cuts.</b> A projection of such a matrix takes as
+its variance the sum of Var over the cells it adds. A cut does the same for
+its gate and its background bands, and combines them as in "Why a cut's
+uncertainty is not &radic;N":</p>
+<p style="text-align:center"><code>Var(net) = Var(cut) + <i>f</i>&sup2; &middot; Var(bg),&nbsp;&nbsp;&nbsp; <i>f</i> = N<sub>cut</sub> / N<sub>bg</sub></code></p>
+<p>where Var(cut) and Var(bg) are Var summed over exactly the rows or
+columns whose counts were summed. Nothing needs clamping, since Var is
+never negative. Fits and integrations on the projection or the cut weigh
+each channel by it.</p>
+<p><b>The symmetrized diagonal.</b> Symmetrize... folds the variance with
+the counts, V + V<sup>T</sup>. Off the diagonal that is exact, since the two
+cells it adds, M<sub>ij</sub> and M<sub>ji</sub>, hold different events. A diagonal cell of the fold is one
+cell counted twice, 2&middot;S<sub>ii</sub>, whose variance is
+4&middot;V<sub>ii</sub>, not the 2&middot;V<sub>ii</sub> the fold holds; the
+missing 2&middot;V<sub>ii</sub> is added to every channel whose diagonal
+cell a cut or projection takes in, just as the doubled diagonal's counts are
+allowed for (see "15. Matrix analysis" on the HowTo page).</p>
+<p><b>When the counts still stand in for the variance.</b> A <b>.mtx</b>
+file has no room for the variance, so a matrix reopened from one carries
+none -- nor does a JSON written by version 7.0.0, a CoMPASS file or a ROOT
+matrix. Its cuts then take the summed counts as their variances (clamped
+at zero where a sum is negative), as for any matrix. On a
+random-subtracted matrix that reads S = P &minus; <i>w</i>R as the
+variance where the real one is P + <i>w</i>&sup2;R, so the variance is
+short by <i>w</i>(1 + <i>w</i>)R -- roughly the random level that was
+subtracted under the gate -- and the error bars are correspondingly too
+small. It is negligible where the randoms under the gate are a small
+fraction of the counts, as with a narrow prompt window on a clean run, and
+not negligible where they are a large part. To avoid it, open the sparse
+or dense JSON rather than the .mtx.</p>
 <p><b>Why .mtx needs stochastic rounding.</b> A <b>.mtx</b> cell holds a
 whole number, so S has to be rounded to be written. Ordinary rounding is
 biased for small values: &minus;0.0099 (one random pair, <i>w</i> =
