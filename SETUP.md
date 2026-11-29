@@ -103,11 +103,13 @@ verdict rests on. On a thermally limited laptop that happens often; the skip
 message prints the measured spread. A skip there says the timing could not
 resolve the question, not that the decoder regressed.
 
-Three more skip, each naming the missing file, when the untracked
-CoMPASS run `Na22_261126_ANI_STEF_180/` (the full 600 s list-mode run some
-sorting tests read, as `RAW/SDataR_Na22_261126_ANI_STEF.root` under that
-name) is not at the repository root -- 2383 passed. The committed 30 s
-fixture covers the rest of the list-mode tests. It is not in git;
+Nineteen more skip, each naming what is missing, when the untracked
+CoMPASS run `Na22_261126_ANI_STEF_180/` (the full 600 s two-detector
+Na-22 run) is not at the repository root -- 2369 passed. The tests read its
+files under their original names (`RAW/SDataR_…`, `FILTERED/SDataF_…`,
+`UNFILTERED/SData_…`, `…_info.txt`), so a renamed file skips the tests that
+read it: renaming only the RAW file skips 3. The committed 30 s fixture
+covers the rest of the list-mode tests. It is not in git;
 copy it from the migration payload's folder. Any other skip means something
 is missing.
 
