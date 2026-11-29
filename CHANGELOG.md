@@ -4,7 +4,7 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
-## [7.0.1] - unreleased
+## [7.0.1] - 2026-11-29
 
 Follow-ups to the list-mode sort: matrices can be rebinned with different
 factors on X and Y, the error bars of a random-subtracted matrix now
@@ -164,7 +164,7 @@ straight to the main window. Spectra, fits and calibrations are untouched.
   `listmode_sort.compress` is gone in favour of
   `json_matrix_io.compress_matrix`; the peak search's maximum width stays at
   60 channels, with the measured reason recorded.
-- Test suite: 2349 collected.
+- Test suite: 2388 collected (2278 without `uproot`).
 
 ## [7.0.0] - 2026-11-28
 

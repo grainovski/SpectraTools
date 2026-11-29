@@ -20,7 +20,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import uproot
+
+uproot = pytest.importorskip("uproot")
+
 
 import listmode_io
 from listmode_operation import sort_singles_and_pairs

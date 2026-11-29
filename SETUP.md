@@ -22,7 +22,7 @@ cd SpectraTools
 ```
 
 That brings the application, the tests, the packaging scripts, the docs, and
-all 46 tags (`v1.0.0` … `v7.0.0`). The repository is the source of truth for
+all 47 tags (`v1.0.0` … `v7.0.1`). The repository is the source of truth for
 everything under version control.
 
 **`master` is not always the released state.** Work is sometimes committed
@@ -88,12 +88,12 @@ Verify:
 .venv/Scripts/python.exe -m pytest -q
 ```
 
-Expect **2291 collected, 0 failed** (as of 7.0.0). A smaller
+Expect **2388 collected, 0 failed** (as of 7.0.1). A smaller
 number that still passes is the failure to watch for: a missing optional
 dependency makes pytest skip whole files rather than error, so read the
 count, not the colour.
 
-Two of the 2291 may report as **skipped** rather than passed, and that is
+Two of the 2388 may report as **skipped** rather than passed, and that is
 normal. The decode-speed guard and its control compare `lc_codec.decode_row`
 against a frozen copy of the pre-optimization decoder in the same process
 and assert a ratio, which cancels machine speed. It cannot cancel machine
@@ -103,14 +103,16 @@ verdict rests on. On a thermally limited laptop that happens often; the skip
 message prints the measured spread. A skip there says the timing could not
 resolve the question, not that the decoder regressed.
 
-Seventeen more skip, each naming the missing file, when the untracked
-CoMPASS run `Na22_261126_ANI_STEF_180/` (the list-mode data the 7.0.0 sorting
-tests read) is not at the repository root -- 2274 passed. It is not in git;
+Three more skip, each naming the missing file, when the untracked
+CoMPASS run `Na22_261126_ANI_STEF_180/` (the full 600 s list-mode run some
+sorting tests read, as `RAW/SDataR_Na22_261126_ANI_STEF.root` under that
+name) is not at the repository root -- 2383 passed. The committed 30 s
+fixture covers the rest of the list-mode tests. It is not in git;
 copy it from the migration payload's folder. Any other skip means something
 is missing.
 
 **Budget real time for it.** The Qt and matrix tests dominate: a full run
-took about 7 minutes on one machine (2026-11-28) and 16 on another
+took about 8 minutes on one machine (2026-11-29) and 16 on another
 (2026-11-26) -- load alone moves it by a factor of two; up to and including
 6.3.1 a run could take over an hour, so an older figure found elsewhere is stale -- and the matrix
 fixtures decode into 536 MB arrays, so peak memory reaches ~5 GB.
@@ -118,11 +120,13 @@ Running a single file (`-q tests/test_mtx_io.py`) is seconds, so prefer that
 while iterating.
 
 **A green run does not by itself mean the whole suite ran.**
-`tests/test_root_io.py`, `tests/test_root_ui.py`, `tests/test_channel_axis.py`
-and `tests/test_listmode_io.py` open with `pytest.importorskip("uproot")`, so a
+`tests/test_root_io.py`, `tests/test_root_ui.py`, `tests/test_channel_axis.py`,
+`tests/test_listmode_io.py`, `tests/test_listmode_sort.py`,
+`tests/test_listmode_fixture.py`, `tests/test_json_matrix_io.py` and
+`tests/test_view_kept_on_add.py` skip without `uproot` (`pytest.importorskip`), so a
 virtualenv predating v4.0.0 — when `uproot` was added to `requirements.txt`
-— silently collects 98 fewer tests and still reports all-passed. If the count
-comes out 98 short (2193 rather than 2291), that is this, and the fix is to re-run the install step above. Note
+— silently collects 110 fewer tests and still reports all-passed. If the count
+comes out 110 short (2278 rather than 2388), that is this, and the fix is to re-run the install step above. Note
 the Windows build needs `uproot` too: `build.ps1` passes
 `--collect-all awkward_cpp`, which fails outright without it.
 
