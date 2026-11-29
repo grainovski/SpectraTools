@@ -42,8 +42,16 @@ straight to the main window. Spectra, fits and calibrations are untouched.
   `<run>_CH1_singles_gain-matched_to_CH0`) at once, with no button; with
   gain matching skipped, CH1's go as they are. Counts the map sends off
   either end are reported in the status bar. Going back and changing the
-  gain replaces them instead of adding more. With several files, the sums
-  over all files are added the same way after Sort and Save.
+  gain replaces them instead of adding more, and so does sorting the same
+  run with the same detectors again in a later Sort List-Mode γγ Data, so
+  no "(2)" copies appear; spectra you loaded yourself and those added with
+  Send to main window are left alone. With several files, the sums over
+  all files are added the same way after Sort and Save, and a later sort of
+  the same files replaces them.
+- **Step 5 remembers its output folder.** After a save into a folder
+  other than the run folder, the next sort's step 5 starts in that folder
+  while it still exists; saving into the run folder again goes back to
+  each run's own folder.
 - **Na-22 source file.** `na22.sou` (511 and 1274.537 keV) ships with the
   other source files, now eleven, so a Na-22 run can pair its peaks by
   energy in step 3.
@@ -57,6 +65,13 @@ straight to the main window. Spectra, fits and calibrations are untouched.
   falls back to the counts; open the JSON to keep it.
 - **Symmetrize refuses a matrix binned differently on X and Y**, with the
   reason, and folds a matrix that carries a variance only as it stands.
+  For a subtracted (negative or fractional) matrix with a variance, its
+  note now also says the variance is folded with it, V + Vᵀ, with 4 V_ii
+  on the diagonal in cuts and projections.
+- **Open result names what it opens.** The Matrix panel is named after the
+  JSON file at the binning it opens; when no such file was written (the
+  factors, folder or base name changed after Sort and Save, or only the
+  `.mtx` was written), the name ends in `_not_saved`.
 - **Changing the first file in step 1** -- or its exclusions, a detector or
   the pairing range -- now places the step-4 time windows afresh at their
   defaults for the new data; 7.0.0 kept the old ones. Adding or removing a

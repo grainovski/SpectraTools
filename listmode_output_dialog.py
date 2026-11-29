@@ -114,8 +114,9 @@ FILE_SEED_STRIDE = 3
 #: seed + SINGLES_SEED_OFFSET: a stream of its own, apart from every
 #: matrix stream (seed + 3 i, seed + 3 i + 1, seed + 2) of up to 333 files.
 SINGLES_SEED_OFFSET = 1000
-#: replace= tags of the two sends, so a re-send replaces this session's
-#: earlier spectra in the main window instead of adding duplicates.
+#: The kinds of the two automatic sends; gain_matched_tag makes the
+#: replace= tag from one, so a re-send replaces the earlier spectra of the
+#: same run and channels in the main window instead of adding duplicates.
 GAIN_MATCHED_TAG = "gain-matched singles"
 GAIN_MATCHED_SUMMED_TAG = "gain-matched summed singles"
 
@@ -199,6 +200,36 @@ def default_folder(session):
     if session.path:
         return Path(session.path).resolve().parent.parent
     return Path.home()
+
+
+def remembered_folder():
+    """The folder step 5 last saved into when the user chose one other
+    than the run folder (Settings.listmode_output_folder), as a Path --
+    None when there is none or it no longer exists."""
+    try:
+        from settings import Settings
+        folder = Settings().listmode_output_folder()
+    except Exception:
+        return None
+    return Path(folder) if folder and Path(folder).is_dir() else None
+
+
+def remember_folder(session, folder):
+    """After a save: remember `folder` for the next run's step 5, or
+    forget the remembered one when `folder` is this run's own folder (the
+    default), so the next run writes into its own folder again."""
+    try:
+        from settings import Settings
+        same = Path(folder).resolve() == default_folder(session)
+        Settings().set_listmode_output_folder("" if same else str(folder))
+    except Exception:
+        pass
+
+
+def initial_folder(session):
+    """Step 5's folder when it has no options of its own for these files:
+    the remembered one if it still exists, else the run folder."""
+    return remembered_folder() or default_folder(session)
 
 
 def default_base_name(session):
@@ -315,6 +346,19 @@ class GainMatchedSingles:
                     f"own scale (gain matching was skipped).")
         return (f"Singles added: {self.y_name}, and {self.x_name} gain-matched "
                 f"onto {self.y_name}'s scale. {self.dropped_text()}")
+
+
+def gain_matched_tag(session, kind, n_summed=None):
+    """The replace= tag of an automatic singles send (`kind`:
+    GAIN_MATCHED_TAG from step 3, GAIN_MATCHED_SUMMED_TAG from step 5):
+    the kind, the run (its folder and ID), the X and Y channels and the
+    number of files summed (0 for one file's singles) -- what the
+    spectra's names say. Not the session: a second sort of the same run
+    in the same app run replaces the first one's spectra rather than
+    adding "(2)" copies beside them (7.0.1)."""
+    s = session
+    return (str(kind), str(default_folder(s)), run_id(s),
+            int(s.x_channel), int(s.y_channel), int(n_summed or 0))
 
 
 def gain_matched_singles(session, singles, seed=DEFAULT_SEED, n_summed=None):
@@ -869,6 +913,7 @@ class ListModeOutputDialog(StepDialog):
         if outcome.error:
             QMessageBox.warning(self, self.windowTitle(), outcome.error)
             return False
+        remember_folder(self.session, choice.folder)
         self._done = True
         self.next_button.setText("Finish")
         return True
@@ -894,14 +939,17 @@ class ListModeOutputDialog(StepDialog):
     def send_gain_matched_summed(self, outcome):
         """Several files (7.0.1): the singles summed over every file -- Y
         raw, X gain-matched -- go to the main window as soon as the sort
-        is done, replacing the ones an earlier sort of this session sent.
+        is done, replacing the ones an earlier sort of the same files
+        sent, in this session or an earlier one (gain_matched_tag).
         Returns True when sent."""
         s = self.session
         matched = getattr(outcome, "summed_gain_matched", None)
         if matched is None or s.send_spectra is None:
             return False
         try:
-            s.send_spectra(matched.spectra, replace=GAIN_MATCHED_SUMMED_TAG,
+            s.send_spectra(matched.spectra,
+                           replace=gain_matched_tag(s, GAIN_MATCHED_SUMMED_TAG,
+                                                    n_files(s)),
                            note=matched.note())
         except Exception as exc:  # a slot must never swallow it
             QMessageBox.warning(self, self.windowTitle(),
@@ -1038,10 +1086,47 @@ class ListModeOutputDialog(StepDialog):
             return "compressed"
         return None
 
+    def saved_file(self, how, fx, fy):
+        """The written JSON file that holds exactly what Open result opens
+        as `how` ('full' / 'compressed') at (fx, fy), or None. The sparse
+        JSON at the rebin choice, or the dense JSON at its compression,
+        each in the folder and under the base name now chosen; only these
+        hold S's exact values (the .mtx holds them stochastically rounded).
+        Every file in session.written is of the current result: changing
+        any earlier step clears the list (invalidate_from)."""
+        choice = self.choice()
+        kind = "dense" if how == "compressed" else "sparse"
+        written = {str(p) for p in self.session.written}
+        for k, path in choice.files():
+            if k != kind:
+                continue
+            binning = (factor_pair(choice.dense_factor) if k == "dense"
+                       else tuple(choice.rebin))
+            if binning == (fx, fy) and str(path) in written:
+                return path
+        return None
+
+    def open_label(self, how, fx, fy):
+        """The name Open result gives the Matrix panel (the main window
+        makes it a path in the run's folder): the base name and the
+        binning, as the JSON file at that binning is named, and, when no
+        such file was written -- the factors changed after the save, say
+        -- " (not saved)", so the panel never passes for a file that does
+        not exist."""
+        name = self.choice().base or default_base_name(self.session)
+        if how == "compressed" and fx == fy:
+            label = f"{name} (×{fx})"
+        else:
+            label = f"{name}{binning_suffix(fx, fy)}"
+        if self.saved_file(how, fx, fy) is None:
+            label += " (not saved)"
+        return label
+
     def open_result(self):
         """Hand S to the main window as a dense float64 [y][x] matrix,
-        asking first when it is big. Returns what was opened ('full' /
-        'compressed') or None."""
+        asking first when it is big, at the binning chosen now (whether or
+        not it was saved; see open_label for the name). Returns what was
+        opened ('full' / 'compressed') or None."""
         s = self.session
         S = s.result_matrix
         if S is None:
@@ -1073,12 +1158,8 @@ class ListModeOutputDialog(StepDialog):
         if problem:
             QMessageBox.warning(self, "Open result", problem)
             return None
-        name = self.choice().base or default_base_name(s)
+        label = self.open_label(how, fx, fy)
         try:
-            if how == "compressed" and fx == fy:
-                label = f"{name} (×{fx})"
-            else:
-                label = f"{name}{binning_suffix(fx, fy)}"
             if (fx, fy) == (1, 1):
                 matrix = to_dense(S, dtype=np.float64)
             else:
@@ -1111,7 +1192,7 @@ class ListModeOutputDialog(StepDialog):
                     and options.get("source_paths", [s.path]) == s.paths:
                 self._restore_options(options)
             else:
-                self.folder_edit.setText(str(default_folder(s)))
+                self.folder_edit.setText(str(initial_folder(s)))
                 self.base_edit.setText(default_base_name(s))
         finally:
             self._loading = False

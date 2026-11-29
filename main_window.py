@@ -421,6 +421,10 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         self.setCentralWidget(container)
 
         self.settings = Settings()
+        # The spectra each tagged list-mode send added (the gain-matched
+        # singles, 7.0.1), by tag, kept across sort sessions: a later send
+        # with the same tag (same run and channels) replaces them.
+        self._listmode_sent = {}
         self._theme = self.settings.theme()
         self._apply_theme(self._theme)
 
@@ -2037,9 +2041,11 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         from listmode_session import ListModeSession
 
         session = ListModeSession()
-        # Paths this session's tagged sends added (the gain-matched singles,
-        # 7.0.1), so a re-send replaces them instead of adding duplicates.
-        sent = {}
+        # What tagged sends added (the gain-matched singles, 7.0.1), shared
+        # by every session of this window: the tag names the run and the
+        # channels, not the session, so a second sort of the same run
+        # replaces the first one's spectra instead of adding "(2)" copies.
+        sent = self._listmode_sent
         session.send_spectra = (
             lambda spectra, replace=None, note=None: self._add_listmode_spectra(
                 spectra, session, replace=replace, sent=sent, note=note))
@@ -2079,21 +2085,27 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         gain-matched count is still one count, moved), and one bin per
         ADC channel, so no channel axis either.
 
-        `replace` names a kind of send; the spectra this session added
-        under the same name before (recorded in `sent`) are removed first,
-        those the user has already closed aside, so going Back and
-        changing the gain leaves one set, not two. `note` goes to the
-        status bar (what the gain map dropped)."""
+        `replace` is a send's tag (listmode_output_dialog.gain_matched_tag:
+        the kind, the run, the channels, the number of files); the spectra
+        an earlier send with the same tag added -- in this sort session or
+        an earlier one, recorded in `sent` -- are removed first, so going
+        Back and changing the gain, or sorting the same run again, leaves
+        one set, not two. Only those very spectrum objects are removed:
+        any the user has already closed are left aside, and nothing else
+        is touched -- not a file the user loaded under the same name, nor
+        the untagged sends (step 2's Send to main window, step 5's Send
+        summed singles). `note` goes to the status bar (what the gain map
+        dropped)."""
         if replace is not None and sent is not None:
-            for path in sent.get(replace, []):
-                if any(s.path == path for s in self.spectra):
-                    self._remove_spectrum(path)
+            for old in sent.get(replace, []):
+                if any(s is old for s in self.spectra):
+                    self._remove_spectrum(old.path)
         added = []
         for name, counts in spectra:
             self._add_combined_spectrum(
                 self._listmode_output_path(name, session, ".txt"),
                 np.asarray(counts))
-            added.append(self.spectra[-1].path)
+            added.append(self.spectra[-1])
         if replace is not None and sent is not None:
             sent[replace] = added
         self._update_operations_availability()

@@ -722,7 +722,11 @@ on both axes; rebin the original with the same factor on X and Y, then
 symmetrize that. A matrix that carries a per-cell variance (see below) is
 folded only as it stands, its variance with it as V + V<sup>T</sup>: the
 two-line matching is switched off for it even when its cells are whole
-numbers, and the dialog says why.</p>
+numbers, and the dialog says why. When such a matrix also holds negative
+or fractional counts -- a Sort List-Mode result opened with its variance --
+the dialog's note gives that reason and adds that the variance is folded
+with it, V + V<sup>T</sup>, with 4 V<sub>ii</sub> on the diagonal in cuts
+and projections.</p>
 <p><b>Rebin...</b> in the matrix panel sums blocks of bins into one, X
 and Y each by its own factor -- &times;1, &times;2, &times;4 and so on up
 to &times;64, as long as the factor is no larger than its axis (in bins) -- and opens
@@ -998,6 +1002,10 @@ the singles…</b> progress window shows while it works; if it fails, a
 warning says why and the operation carries on. Going back and changing the
 gain match replaces the two spectra added before instead of adding two
 more, and leaving step 3 again with the gain match unchanged adds nothing.
+Sorting the same run with the same detectors again, in a later Sort
+List-Mode γγ Data, replaces them too, so the list never holds a "(2)"
+copy of them; spectra you loaded yourself, and those added with Send to
+main window, are left alone.
 They are counts, so they fit and integrate like any spectrum read from a
 file. With several files they are the first file's; step 5 adds the sums
 over all files.</p></li>
@@ -1071,7 +1079,10 @@ file is at most 4096 per axis.</li>
 also record how the matrix was made: the run, the windows, <i>w</i>, the
 seed, the gain coefficients, the totals and the X and Y factors. Under <b>Where</b>, the
 <b>Folder</b> starts two levels above the (first) SData file -- the run folder
-when the file is in CoMPASS's UNFILTERED, FILTERED or RAW folder -- and the <b>Base name</b> as
+when the file is in CoMPASS's UNFILTERED, FILTERED or RAW folder. Once you
+have saved into another folder, the next sort's step 5 starts there
+instead, as long as that folder still exists; saving into the run folder
+again goes back to starting in each run's own folder. The <b>Base name</b> starts as
 <b>&lt;run&gt;_gg_sub</b> -- with several files, the first file's run and
 their number, <b>&lt;run&gt;_&lt;n&gt;files_gg_sub</b>; <b>Will write:</b> lists the files
 (&lt;base&gt;.mtx, &lt;base&gt;.json, &lt;base&gt;_x16.json). A rebinned
@@ -1116,11 +1127,17 @@ summed over all of them go to the main window by themselves, as in step 3:
 CH0's as they are and CH1's gain-matched (as they are, when gain matching
 was skipped), named as in step 3 with _<i>n</i>_files_summed added. The
 line under the buttons begins <b>Added to the main window:</b>, names
-them and says what the gain map dropped; sorting again replaces
-them.</p>
+them and says what the gain map dropped; sorting the same files again,
+in this Sort List-Mode γγ Data or a later one, replaces them.</p>
 <p><b>Open result</b> opens S in a Matrix panel at the binning chosen
 under Files, with its variance (the panel shows <b>Variance: P +
-w²R</b>). At full resolution it is
+w²R</b>). The panel is named after the JSON file that holds that matrix
+(&lt;base&gt;.json, &lt;base&gt;_x2y8.json, or &lt;base&gt;_x16.json for
+the compressed version). If no such file was written -- you changed the
+factors, the folder or the base name after Sort and Save, say, or wrote
+only the .mtx, whose cells are rounded -- the name ends in
+<b>_not_saved</b>: the panel still holds the result at the factors now
+chosen, and Sort and Save writes it. At full resolution it is
 a 16384 &times; 16384 matrix of 8-byte values, 2 GiB, so you are asked
 first, with <b>Open full resolution</b> and, when the dense JSON is
 ticked at another binning, a compressed version (<b>Open &times;16

@@ -139,6 +139,18 @@ def _close_windows_after_each_test():
 
 
 @pytest.fixture(autouse=True)
+def _no_remembered_listmode_output_folder():
+    """Forget Sort List-Mode's remembered step-5 folder before each test.
+
+    The redirected settings file above is one file for the whole session,
+    and a step-5 save remembers its folder there (7.0.1); pytest keeps
+    every tmp_path until the session ends, so without this a later test's
+    step 5 would open in an earlier test's folder instead of its run's."""
+    _settings.Settings().set_listmode_output_folder("")
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolated_matrix_cache(tmp_path_factory, monkeypatch):
     """Point the on-disk matrix cache at a scratch directory for every
     test.

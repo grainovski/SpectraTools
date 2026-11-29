@@ -32,6 +32,18 @@ class Settings:
         self._settings.setValue("last_source_folder", folder)
         self._settings.sync()
 
+    def listmode_output_folder(self) -> str:
+        """The folder Sort List-Mode γγ Data's step 5 last saved into,
+        when the user chose one other than the run folder; "" otherwise."""
+        value = self._settings.value("listmode_output_folder", "")
+        return value if isinstance(value, str) else ""
+
+    def set_listmode_output_folder(self, folder: str) -> None:
+        """Remember `folder` for step 5; "" forgets it (back to the run
+        folder)."""
+        self._settings.setValue("listmode_output_folder", folder)
+        self._settings.sync()
+
     def recent_files(self) -> list:
         value = self._settings.value("recent_files", [])
         if value is None:

@@ -390,3 +390,110 @@ def test_real_na22_full_resolution_write(qapp, tmp_path, no_dialogs):
     assert shape == (16384, 16384)
     np.testing.assert_array_equal(idx, rounded.index)
     np.testing.assert_array_equal(vals, rounded.values)
+
+
+# ----------------------------------------------------------------------
+# 7.0.1 real-app check: the remembered folder, Open result's name
+# ----------------------------------------------------------------------
+
+def _run_b_session(tmp_path):
+    """A second run, Run_B, with Run_A's synthetic pairs."""
+    run = tmp_path / "Run_B"
+    (run / "UNFILTERED").mkdir(parents=True)
+    s = make_session(tmp_path / "b_base")
+    s.path = str(run / "UNFILTERED" / "SData_Run_B.root")
+    return s
+
+
+def test_step5_remembers_the_last_chosen_output_folder(qapp, tmp_path, no_dialogs):
+    out = tmp_path / "my_outputs"
+    out.mkdir()
+    s = make_session(tmp_path)
+    d = ListModeOutputDialog(s)
+    # Nothing remembered yet: the run folder, as before.
+    assert d.folder_edit.text() == str(default_folder(s))
+    d.folder_edit.setText(str(out))
+    d.mtx_check.setChecked(False)
+    assert d.sort_and_save(), no_dialogs["warning"]
+
+    # The next run's step 5 opens in the folder chosen for the last save.
+    b = _run_b_session(tmp_path)
+    again = ListModeOutputDialog(b)
+    assert Path(again.folder_edit.text()) == out
+    assert again.base_edit.text() == "Run_B_gg_sub"        # base still per run
+    # Control: Run_B's own folder is a different one, so the check can fail.
+    assert default_folder(b) != out
+
+    # Saving into the run's own folder forgets it: the next run gets its own.
+    again.folder_edit.setText(str(default_folder(b)))
+    again.mtx_check.setChecked(False)
+    assert again.sort_and_save(), no_dialogs["warning"]
+    c = make_session(tmp_path / "c_base")
+    assert ListModeOutputDialog(c).folder_edit.text() == str(default_folder(c))
+
+    # A remembered folder that no longer exists falls back to the run folder.
+    d2 = ListModeOutputDialog(make_session(tmp_path / "d_base"))
+    d2.folder_edit.setText(str(out))
+    d2.base_edit.setText("second")          # no file to replace: no question
+    d2.mtx_check.setChecked(False)
+    assert d2.sort_and_save(), no_dialogs["warning"]
+    for p in out.iterdir():
+        p.unlink()
+    out.rmdir()
+    e = make_session(tmp_path / "e_base")
+    assert ListModeOutputDialog(e).folder_edit.text() == str(default_folder(e))
+
+
+def _block(m, fx, fy):
+    ny, nx = m.shape
+    return m.reshape(ny // fy, fy, nx // fx, fx).sum(axis=(1, 3))
+
+
+def test_open_result_after_a_rebin_change_names_the_unsaved_binning(
+        qapp, tmp_path, no_dialogs):
+    from main_window import MainWindow
+
+    s = make_session(tmp_path)
+    window = MainWindow()
+    s.open_matrix = lambda name, matrix, axes, variance=None: \
+        window._open_listmode_matrix(name, matrix, axes, s, variance=variance)
+    d = ListModeOutputDialog(s)
+    d.folder_edit.setText(str(tmp_path))
+    d.mtx_check.setChecked(False)
+    d.x_rebin_combo.setCurrentIndex(d.x_rebin_combo.findData(2))
+    d.y_rebin_combo.setCurrentIndex(d.y_rebin_combo.findData(2))
+    assert d.sort_and_save(), no_dialogs["warning"]
+    _P, _R, S, _a, _b = expected_matrices(s)
+    full = to_dense(S)
+
+    # Saved binning: the panel is named after the file, which holds it.
+    assert d.open_result() == "full"
+    panel = window._matrix_panels[-1]
+    assert Path(panel.path).name == "Run_A_gg_sub_x2.json"
+    saved, _meta, _axes = load_json_matrix_with_meta(tmp_path / "Run_A_gg_sub_x2.json")
+    np.testing.assert_allclose(panel.matrix, saved, atol=1e-9)
+
+    # The X factor changed after the save: Sort and Save is armed again,
+    # and Open result opens the binning now chosen -- named as not saved.
+    d.x_rebin_combo.setCurrentIndex(d.x_rebin_combo.findData(4))
+    assert d.next_button.text() == "Sort and Save"
+    assert d.open_result() == "full"
+    panel = window._matrix_panels[-1]
+    np.testing.assert_allclose(panel.matrix, _block(full, 4, 2), atol=1e-9)
+    assert panel.matrix.shape == (NCHAN // 2, NCHAN // 4)
+    assert Path(panel.path).name == "Run_A_gg_sub_x4y2_not_saved.json"
+    assert "not_saved" in panel.windowTitle()
+    assert not (tmp_path / "Run_A_gg_sub_x4y2.json").exists()
+    # Control: the saved x2 file is not what this panel holds.
+    assert panel.matrix.shape != saved.shape
+
+    # Saved at the new binning: the name is the file's again.
+    assert d.sort_and_save(), no_dialogs["warning"]
+    assert d.open_result() == "full"
+    panel = window._matrix_panels[-1]
+    assert Path(panel.path).name == "Run_A_gg_sub_x4y2.json"
+    written, _meta, _axes = load_json_matrix_with_meta(tmp_path / "Run_A_gg_sub_x4y2.json")
+    np.testing.assert_allclose(panel.matrix, written, atol=1e-9)
+    for p in list(window._matrix_panels):
+        p.close()
+    window.close()

@@ -609,3 +609,83 @@ def test_map_histogram_matches_apply_whatever_the_chunk():
     # Control: another seed gives another histogram.
     other, _b, _a = g.map_histogram(raw, seed=100)
     assert not np.array_equal(other, want)
+
+
+# ----------------------------------------------------------------------
+# Real-app check: a second sort session of the same run replaces the
+# automatic singles instead of adding "(2)" copies
+# ----------------------------------------------------------------------
+
+def send_raw_singles(d):
+    """Step 2: Send to main window (the raw singles, untagged), then Next."""
+    assert d.send_button.isEnabled()
+    d.send_button.click()
+    nxt(d)
+
+
+def test_second_session_replaces_the_step3_singles_of_the_same_run(
+        qapp, monkeypatch, na22, no_popups):
+    window = MainWindow()
+    run_folder = Path(na22).resolve().parent.parent
+    # A file of the user's own under the very name the step-3 Y singles get.
+    user_file = run_folder / Y_REF
+    user_file.write_text("\n".join(["7"] * 50) + "\n", encoding="utf-8")
+    window._load_files([str(user_file)])
+    user = window.spectra[0]
+
+    # Session 1: step 2's Send (raw, untagged), step 3's automatic send.
+    _drive(monkeypatch, Script(ListModeSinglesDialog=[send_raw_singles],
+                               GainMatchDialog=[find_pairs],
+                               TimeWindowDialog=[cancel]))
+    window._open_listmode_operation(open_path=na22)
+    first = sorted(_spectra(window))
+    raw = {f"{RUN}_CH0_singles.txt", f"{RUN}_CH1_singles.txt"}
+    # The user's file holds the plain name, so session 1's Y got "(2)".
+    assert first == sorted(raw | {Y_REF, f"{Y_REF} (2)", X_MATCHED}), first
+    auto1 = [s for s in window.spectra
+             if os.path.basename(s.path) in (f"{Y_REF} (2)", X_MATCHED)]
+
+    # Session 2 of the same run, the same channels: Next past step 2.
+    _drive(monkeypatch, Script(GainMatchDialog=[find_pairs],
+                               TimeWindowDialog=[cancel]))
+    window._open_listmode_operation(open_path=na22)
+    second = sorted(_spectra(window))
+    # Replaced, not added: no "(3)" for Y, no "(2)" for X.
+    assert second == first, second
+    assert not any(s in window.spectra for s in auto1)          # new objects
+    # The user's file and step 2's raw singles are untouched.
+    assert user in window.spectra and user.path == str(user_file)
+    np.testing.assert_array_equal(user.data[:50], np.full(50, 7))
+    assert raw <= set(_spectra(window))
+    assert not [m for m in no_popups if m[0] in ("warning", "critical")], no_popups
+    window.close()
+
+
+def test_second_two_file_sort_replaces_the_summed_singles(
+        qapp, monkeypatch, na22, na22_copy, tmp_path, no_popups):
+    window = MainWindow()
+    out = tmp_path / "out"
+    out.mkdir()
+
+    def sort_and_finish(d):
+        d.folder_edit.setText(str(out))
+        d.mtx_check.setChecked(False)
+        nxt(d)                                           # Sort and Save
+        assert d.next_button.text() == "Finish", d.summary_label.text()
+        nxt(d)                                           # Finish
+
+    y_sum = f"{RUN}_CH0_singles_gain_reference_2_files_summed.txt"
+    x_sum = f"{RUN}_CH1_singles_gain-matched_to_CH0_2_files_summed.txt"
+    for _ in range(2):
+        _drive(monkeypatch, Script(GainMatchDialog=[find_pairs],
+                                   ListModeOutputDialog=[sort_and_finish]))
+        window._open_listmode_operation(open_paths=[na22, na22_copy])
+        assert sorted(_spectra(window)) == sorted([Y_REF, X_MATCHED, y_sum, x_sum]), \
+            sorted(_spectra(window))
+    # Control: a one-file session of the first run replaces its step-3
+    # singles but not the two-file sums (another tail, another tag).
+    _drive(monkeypatch, Script(GainMatchDialog=[find_pairs], TimeWindowDialog=[cancel]))
+    window._open_listmode_operation(open_path=na22)
+    assert sorted(_spectra(window)) == sorted([Y_REF, X_MATCHED, y_sum, x_sum])
+    assert not [m for m in no_popups if m[0] in ("warning", "critical")], no_popups
+    window.close()

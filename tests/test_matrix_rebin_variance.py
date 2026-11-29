@@ -715,3 +715,51 @@ def test_real_na22_totals_and_the_511_gate_error(qapp, tmp_path):
           f"net {net_new.sum():.2f}, sigma from P + w^2 R {var_new.sum() ** 0.5:.4f} "
           f"(variance {var_new.sum():.4f}), sigma from counts {var_old.sum() ** 0.5:.4f} "
           f"(variance {var_old.sum():.4f})")
+
+
+# ----------------------------------------------------------------------
+# 7.0.1 real-app check: the Symmetrize note on a signed matrix with a
+# variance says the variance is folded too
+# ----------------------------------------------------------------------
+
+def _symmetrize_note(monkeypatch, panel):
+    """Click Symmetrize... on `panel`; the REAL dialog is built, its note
+    read, and it is accepted as it stands (no modal loop). Returns
+    (note text or None, the new panel)."""
+    seen = {}
+
+    def exec_(self):
+        seen["note"] = self.signed_note.text() if self.signed_note else None
+        seen["match"] = self.match_radio.isEnabled()
+        return 1
+    monkeypatch.setattr("symmetrize_dialog.SymmetrizeDialog.exec", exec_)
+    window = panel.main_window
+    before = len(window._matrix_panels)
+    panel.symmetrize_button.click()
+    assert len(window._matrix_panels) == before + 1, "nothing was folded"
+    assert seen["match"] is False
+    return seen["note"], window._matrix_panels[-1]
+
+
+def test_symmetrize_note_on_a_subtracted_matrix_with_variance(
+        signed_panel, monkeypatch, popups):
+    from matrix_panel import VARIANCE_FOLDED_TOO
+    from matrix_symmetrize import SIGNED_NEEDS_IDENTITY
+
+    window, panel, S, V = signed_panel
+    assert (S < 0).any() and not np.allclose(S, np.rint(S))    # signed, fractional
+    note, new = _symmetrize_note(monkeypatch, panel)
+    # The signed reason, and then the variance: folded as V + Vᵀ, 4 V_ii
+    # on the diagonal in cuts and projections.
+    assert note == f"{SIGNED_NEEDS_IDENTITY} {VARIANCE_FOLDED_TOO}", note
+    assert "variance" in note and "V + Vᵀ" in note and "4 V_ii" in note
+    # ... which is what the fold did.
+    np.testing.assert_allclose(new.variance.to_dense(), V + V.T, atol=1e-12)
+    T = _true_symmetric_variance(V)
+    np.testing.assert_allclose(new.spectra[0].variance, T.sum(axis=0), atol=1e-9)
+
+    # Control: the same matrix without a variance keeps the plain note.
+    plain = window._open_matrix_panel("C:/runs/Run_A/plain.json", matrix=S)
+    note, folded = _symmetrize_note(monkeypatch, plain)
+    assert note == SIGNED_NEEDS_IDENTITY
+    assert folded.variance is None

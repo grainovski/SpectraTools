@@ -26,7 +26,8 @@ from matrix_rebin import (
 )
 from matrix_variance import as_cell_variance, estimate_bytes as variance_bytes
 from matrix_symmetrize import (
-    SymmetrizeError, check_symmetrizable, holds_whole_counts, symmetrize,
+    SIGNED_NEEDS_IDENTITY, SymmetrizeError, check_symmetrizable,
+    holds_whole_counts, symmetrize,
 )
 from mtx_io import load_mtx
 from peak_fit import channel_indices
@@ -69,6 +70,14 @@ VARIANCE_NEEDS_IDENTITY = (
     "already share one scale -- true for a Sort List-Mode result, whose CH1 "
     "was gain-matched onto CH0 -- and it is folded exactly as S = M + Mᵀ, "
     "with the variance V + Vᵀ.")
+
+#: Added to the signed note (matrix_symmetrize.SIGNED_NEEDS_IDENTITY) when
+#: the subtracted matrix also carries a per-cell variance: the fold takes
+#: it along (_SymmetrizeWorker / _symmetrize_with: CellVariance.folded,
+#: and matrix_cut's diagonal term for cuts and projections).
+VARIANCE_FOLDED_TOO = (
+    "Its per-cell variance (P + w² R) is folded with it, as V + Vᵀ: on the "
+    "diagonal, where S holds 2 M_ii, cuts and projections count 4 V_ii.")
 
 
 def _axis_width(axis):
@@ -952,9 +961,10 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         whole = holds_whole_counts(self.matrix)
         extra = {}
         if self.variance is not None:
-            # A variance only survives the identity fold.
-            if whole:
-                extra = {"identity_note": VARIANCE_NEEDS_IDENTITY}
+            # A variance only survives the identity fold. A signed matrix
+            # gets the signed note with the variance's fold added to it.
+            extra = {"identity_note": VARIANCE_NEEDS_IDENTITY if whole
+                     else f"{SIGNED_NEEDS_IDENTITY} {VARIANCE_FOLDED_TOO}"}
             whole = False
         dialog = SymmetrizeDialog(
             self, self.projections["x"], self.projections["y"],

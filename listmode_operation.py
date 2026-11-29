@@ -184,7 +184,8 @@ def send_gain_matched_singles(session, parent):
     after gain matching which display directly on the main spectrum
     window"): the Y channel's singles and the X channel's mapped onto Y's
     scale count by count -- the dither the sort uses, seeded -- go to the
-    main window at once, replacing this session's earlier ones; with the
+    main window at once, replacing the earlier ones of the same run and
+    channels, from this session or an earlier one; with the
     gain skipped, X raw. The X counts the map sends off either end are
     reported (the note in the main window's status bar, and
     session.gain_matched_dropped).
@@ -193,7 +194,9 @@ def send_gain_matched_singles(session, parent):
     to, singles, or a gain choice. A failure is shown and the operation
     goes on: the singles are a convenience, not a step.
     """
-    from listmode_output_dialog import GAIN_MATCHED_TAG, gain_matched_singles
+    from listmode_output_dialog import (
+        GAIN_MATCHED_TAG, gain_matched_singles, gain_matched_tag,
+    )
 
     if session.send_spectra is None or session.singles is None:
         return False
@@ -209,8 +212,9 @@ def send_gain_matched_singles(session, parent):
         lambda progress: gain_matched_singles(session, session.singles))
     if error is None:
         try:
-            session.send_spectra(matched.spectra, replace=GAIN_MATCHED_TAG,
-                                 note=matched.note())
+            session.send_spectra(
+                matched.spectra, replace=gain_matched_tag(session, GAIN_MATCHED_TAG),
+                note=matched.note())
         except Exception as exc:  # never let it end the operation
             error = f"{type(exc).__name__}: {exc}"
     if error is not None:
