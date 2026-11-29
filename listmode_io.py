@@ -179,6 +179,22 @@ def _require_uproot(path):
     return uproot
 
 
+#: How much of a reading library's own message a ParseError quotes.
+_DETAIL_CHARS = 100
+
+
+def _short_detail(exc):
+    """A reading library's exception as one short line: its type and the
+    start of its message, whitespace collapsed. uproot's own messages run
+    to many lines (chunk lengths, basket dumps), which the dialogs showed
+    as they were (v7.0.1 audit)."""
+    text = " ".join(str(exc).split())
+    if len(text) > _DETAIL_CHARS:
+        text = text[:_DETAIL_CHARS - 1].rstrip() + "…"
+    name = type(exc).__name__
+    return f"{name}: {text}" if text else name
+
+
 def _open_tree(path):
     """(uproot file handle, tree name) for a validated SData file.
 
@@ -192,7 +208,8 @@ def _open_tree(path):
     try:
         handle = uproot.open(path)
     except Exception as exc:
-        raise ParseError(f"Not a readable ROOT file ({exc}): {path}") from exc
+        raise ParseError(
+            f"Not a readable ROOT file ({_short_detail(exc)}): {path}") from exc
     try:
         classes = {k.split(";")[0]: c
                    for k, c in handle.classnames(recursive=True).items()}
@@ -252,11 +269,25 @@ def _to_chunk(arrays, path):
 
 
 def _iterate(handle, tree_name, path, step_size):
+    """The events as EventChunks. A file that opens but whose event data
+    cannot be read -- truncated, or damaged in a basket -- fails with a
+    ParseError naming it, not with the reading library's own exception
+    (a chunk-length OSError, a zlib error, an uproot DeserializationError)."""
     tree = handle[tree_name]
     if tree.num_entries == 0:
         return
-    for arrays in tree.iterate(_EVENT_BRANCHES, step_size=step_size,
-                               library="np"):
+    events = tree.iterate(_EVENT_BRANCHES, step_size=step_size, library="np")
+    while True:
+        try:
+            arrays = next(events)
+        except StopIteration:
+            return
+        except (ParseError, MemoryError):
+            raise
+        except Exception as exc:
+            raise ParseError(
+                f"{Path(path).name} could not be read: the file is damaged "
+                f"or incomplete ({_short_detail(exc)}).") from exc
         yield _to_chunk(arrays, path)
 
 

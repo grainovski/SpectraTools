@@ -99,21 +99,16 @@ class CellVariance:
         return _sp().issparse(self._data)
 
     @property
-    def nbytes(self):
-        d = self._data
-        if self.is_sparse:
-            return int(d.data.nbytes + d.indices.nbytes + d.indptr.nbytes)
-        return int(d.nbytes)
-
-    @property
     def nnz(self):
         return int(self._data.nnz) if self.is_sparse else int(np.count_nonzero(self._data))
 
-    def total(self):
-        return float(self._data.sum())
-
     def to_dense(self):
         return self._data.toarray() if self.is_sparse else np.array(self._data)
+
+    def dense_array(self):
+        """The dense array without a copy when it is held dense -- this
+        object's own array, so for reading only."""
+        return self._data.toarray() if self.is_sparse else self._data
 
     def to_sparse_triple(self):
         """(shape, sorted flat indices, values) of the non-zero cells."""
@@ -125,8 +120,12 @@ class CellVariance:
         else:
             flat = np.flatnonzero(self._data)
             vals = self._data.ravel()[flat]
-        order = np.argsort(flat, kind="stable")
-        flat, vals = flat[order], vals[order]
+        # flatnonzero is ascending, and so is a CSR with sorted indices: a
+        # stable argsort of strictly increasing indices is the identity,
+        # so it is skipped (an O(n) check against an O(n log n) sort).
+        if flat.size > 1 and not np.all(flat[1:] > flat[:-1]):
+            order = np.argsort(flat, kind="stable")
+            flat, vals = flat[order], vals[order]
         keep = vals != 0
         return (ny, nx), flat[keep], vals[keep]
 
@@ -183,10 +182,23 @@ class CellVariance:
         return CellVariance(out)
 
 
-def _check_values(values):
+def variance_problem(values):
+    """What makes `values` unusable as variances: "not finite", "negative"
+    (checked in that order) or None. The one check behind every variance
+    the app takes in -- here, and json_matrix_io's writer and reader --
+    each of which words its own message."""
     if values.size and not np.all(np.isfinite(values)):
-        raise ValueError("variance values must be finite")
+        return "not finite"
     if values.size and np.any(values < 0):
+        return "negative"
+    return None
+
+
+def _check_values(values):
+    problem = variance_problem(values)
+    if problem == "not finite":
+        raise ValueError("variance values must be finite")
+    if problem == "negative":
         raise ValueError("variance values must not be negative")
 
 

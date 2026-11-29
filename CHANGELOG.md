@@ -54,7 +54,11 @@ straight to the main window. Spectra, fits and calibrations are untouched.
   each run's own folder.
 - **Na-22 source file.** `na22.sou` (511 and 1274.537 keV) ships with the
   other source files, now eleven, so a Na-22 run can pair its peaks by
-  energy in step 3.
+  energy in step 3. Its intensities follow ENSDF (NNDC NuDat 3:
+  annihilation 179.91 %, 1274.537 keV 99.940 %). The 511 keV line carries an
+  intensity error of 100000, as in `na24.sou`, so an efficiency fit gives
+  the annihilation line, whose yield depends on where the positrons stop,
+  no weight.
 
 ### Changed
 
@@ -65,6 +69,18 @@ straight to the main window. Spectra, fits and calibrations are untouched.
   falls back to the counts; open the JSON to keep it.
 - **Symmetrize refuses a matrix binned differently on X and Y**, with the
   reason, and folds a matrix that carries a variance only as it stands.
+- **Symmetrize refuses a sort whose gain match was skipped**, with the
+  reason: its X axis is CH1 on CH1's own scale, so folding it as it stands
+  would add counts at different energies together. This holds for Open
+  result, for a Rebin... of it and for its JSON file opened with File ›
+  Open Matrix (the file records `"gain": "skipped"`). The notes in the
+  Symmetrize dialog no longer say every Sort List-Mode result was
+  gain-matched.
+- **Step 1 lists each file once.** Picking or adding a file already in the
+  list (the same file, however its path is written) leaves it out with a
+  note naming it. It used to be taken again with a warning, and its events
+  were sorted twice, doubling every count; to do that on purpose, copy the
+  file under another name.
   For a subtracted (negative or fractional) matrix with a variance, its
   note now also says the variance is folded with it, V + Vᵀ, with 4 V_ii
   on the diagonal in cuts and projections.
@@ -86,6 +102,44 @@ straight to the main window. Spectra, fits and calibrations are untouched.
   difference, a matrix cut, an efficiency-corrected copy, sorted singles --
   says it was made in SpectraTools and has no file to reload. It used to be
   greyed out with no explanation.
+
+### Fixed
+
+- **Escape or the close button on a progress window** (reading the files
+  in step 1, sorting the singles and pairs, step 3's calibration run, peak
+  search and gain-matched singles, step 5's Sort and Save, Open Matrix, Rebin...,
+  Symmetrize...) no longer ends the wait early. It used to: the window
+  closed, the program then hung until the work was done, and the step went
+  on with neither a result nor an error -- step 5 wrote its files and then
+  failed with an internal error, recording nothing. The window now stays
+  until the work is done. Closing the main window while a Matrix panel's
+  Rebin... or Symmetrize... runs closes everything and opens nothing
+  afterwards.
+- **Step 4 with a fine timestamp.** The Δt plot had one bin per timestamp
+  tick, built when the step opened: with a 1 ps tick over ±20 µs that is
+  4 × 10⁷ bins and 4.7 GiB. Beyond 100,000 bins the plot now shows bins of
+  a whole number of ticks (the axis label gives the width); the windows,
+  their counts and w are still worked out per tick, unchanged.
+- **Closed Matrix panels are destroyed**, and the Rebin..., Symmetrize...
+  and progress dialogs are deleted after use; each closed panel used to
+  keep about 7 MB for the rest of the session.
+- **A JSON matrix that is not one** (for example `"data": null`) is
+  reported in **Could not open matrix**, naming the file. It used to fall
+  through to a second, silent read as a `.mtx`.
+- **A damaged or truncated list-mode file** is reported in one line, "…
+  could not be read: the file is damaged or incomplete (…)", instead of the
+  reading library's own multi-line text.
+- **Step 5 no longer waits on an unreachable network folder.** The
+  remembered output folder is checked for at most half a second; a share
+  that does not answer in time is treated as gone and the run folder is
+  offered instead.
+- **Faster and leaner, with every output byte-for-byte unchanged.**
+  Symmetrize builds S = M + Mᵀ in 256 × 256 tiles (16384²: 7.1 s → 1.7 s,
+  2 GiB less peak memory); the dense JSON is written 256 columns at a time
+  and a dense variance stays dense (about 240 MiB less peak memory at
+  4096²); the random-subtracted matrix and its variance share one sort
+  (1.8× faster on large sorts); sparse cells already in order are no longer
+  re-sorted.
 
 ### Documented
 

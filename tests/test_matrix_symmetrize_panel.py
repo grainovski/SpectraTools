@@ -169,6 +169,10 @@ class _AcceptedDialog:
     def exec(self):
         return 1
 
+    def deleteLater(self):
+        # The panel deletes its dialog once read (7.0.1), as QDialog can.
+        pass
+
 
 def test_the_dialog_path_symmetrizes_off_the_gui_thread(qapp, monkeypatch):
     """A full 8192x8192 fold took 8.6 s. Run on the GUI thread that is a

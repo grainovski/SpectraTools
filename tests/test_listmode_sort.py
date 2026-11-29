@@ -443,3 +443,28 @@ def test_real_raw_minus_default_flag_values_equals_unfiltered_singles():
     for c in (0, 1):
         np.testing.assert_array_equal(raw[c], unf[c])
     assert raw.excluded == 831
+
+
+def test_subtract_with_variance_is_subtract_and_variance_bit_for_bit():
+    """One np.unique for both (7.0.1): the same cells and bits as the
+    two computed apart from their definitions."""
+    from listmode_sort import subtract_with_variance, subtraction_variance
+
+    rng = np.random.default_rng(11)
+    n = 16384
+    pi = np.unique(rng.integers(0, n * n, 20000))
+    ri = np.unique(np.r_[rng.integers(0, n * n, 3000), pi[:500]])
+    P = SparseMatrix((n, n), pi, rng.integers(1, 40, len(pi)).astype(np.int64))
+    R = SparseMatrix((n, n), ri, rng.integers(1, 40, len(ri)).astype(np.int64))
+    w = 0.0099337748
+    S, V = subtract_with_variance(P, R, w)
+    index = np.concatenate([P.index, R.index])
+    uniq, inv = np.unique(index, return_inverse=True)
+    pv, rv = P.values.astype(np.float64), R.values.astype(np.float64)
+    s_ref = np.bincount(inv, weights=np.concatenate([pv, -w * rv]), minlength=len(uniq))
+    v_ref = np.bincount(inv, weights=np.concatenate([pv, w ** 2 * rv]), minlength=len(uniq))
+    assert np.array_equal(S.index, uniq[s_ref != 0]) and np.array_equal(S.values, s_ref[s_ref != 0])
+    assert np.array_equal(V.index, uniq[v_ref != 0]) and np.array_equal(V.values, v_ref[v_ref != 0])
+    for a, b in ((S, subtract(P, R, w)), (V, subtraction_variance(P, R, w))):
+        assert a.shape == b.shape and np.array_equal(a.index, b.index)
+        assert a.values.dtype == b.values.dtype and np.array_equal(a.values, b.values)

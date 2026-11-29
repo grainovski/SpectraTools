@@ -75,6 +75,7 @@ import numpy as np
 from channel_axis import ChannelAxis
 from histogram_io import ParseError
 from int64_cast import checked_round_to_int64
+from matrix_rebin import rebin_dense
 from mtx_io import coalesce_sparse
 
 META_KEY = "spectratools"
@@ -150,9 +151,13 @@ def compress_matrix(matrix, factor, factor_y=None):
         )
     cy, cx = ny // fy, nx // f
     if not isinstance(matrix, tuple):
-        out = dense.reshape(cy, fy, cx, f)
-        out = out.astype(np.int64 if dense.dtype.kind in "iub" else np.float64)
-        return out.sum(axis=(1, 3))
+        # The same block sum as the panel's Rebin..., a band of rows at a
+        # time with no whole-matrix dtype copy; with the factors dividing
+        # the shape it leaves nothing out.
+        return rebin_dense(dense, f, fy)[0]
+    # The sparse block sum stays here rather than going through
+    # matrix_rebin.rebin_sparse: that one returns sparse cells, sorted by
+    # an np.unique, and gives the same dense array 2-4x slower.
     integer = vals.dtype.kind in "iu"
     target = (idx // nx // fy) * cx + (idx % nx) // f
     out = np.zeros(cy * cx, dtype=np.int64 if integer else np.float64)
@@ -239,11 +244,15 @@ def _write_array(fh, values, kind):
     fh.write("]")
 
 
-def _variance_triple(variance, ny, nx):
-    """The variance to write as (flat indices, values), or None."""
+def _checked_variance(variance, ny, nx):
+    """The variance to write, checked: None, (flat indices, values) for a
+    sparse triple, or a matrix_variance.CellVariance -- left as it is, so
+    that a dense variance written in the dense layout stays dense rather
+    than going dense -> sparse triple -> dense (an argsort and two more
+    arrays of the matrix's size)."""
     if variance is None:
         return None
-    from matrix_variance import as_cell_variance
+    from matrix_variance import as_cell_variance, variance_problem
 
     if isinstance(variance, tuple):
         if len(variance) != 3:
@@ -251,16 +260,45 @@ def _variance_triple(variance, ny, nx):
         vy, vx, idx, vals = coalesce_sparse(*variance)
         cv_shape = (vy, vx)
         vals = np.asarray(vals, dtype=np.float64)
-        if vals.size and (not np.all(np.isfinite(vals)) or np.any(vals < 0)):
+        if variance_problem(vals):
             raise ValueError("variance values must be finite and not negative")
+        out = idx, vals
     else:
-        cv = as_cell_variance(variance)
-        cv_shape, idx, vals = cv.to_sparse_triple()
+        out = as_cell_variance(variance)
+        cv_shape = out.shape
     if tuple(cv_shape) != (ny, nx):
         raise ValueError(
             f"the variance is {cv_shape[1]} x {cv_shape[0]} but the matrix is "
             f"{nx} x {ny} (X x Y)")
-    return idx, vals
+    return out
+
+
+#: Columns of the [y][x] array transposed per step while the dense layout
+#: is written: CoMPASS's rows are X, and transposing the whole array would
+#: copy it (128 MiB at 4096 x 4096 in float64, for the data and again for
+#: a variance).
+_DENSE_COLUMNS = 256
+
+
+def _write_dense_rows(fh, array, kind=None):
+    """Writes [array.T[0], array.T[1], ...] -- the CoMPASS layout's
+    data[x][y] of a [y][x] array -- transposing _DENSE_COLUMNS columns at
+    a time. `kind` is _value_kind's for every row, or None to take each
+    row's own (the variance's rule). Adding 0.0 turns a -0.0 into 0.0 and
+    leaves every other value as it is; a sparse variance never held -0.0
+    (its zeros are not stored), so neither may a dense one here."""
+    nx = array.shape[1]
+    fh.write("[")
+    for x0 in range(0, nx, _DENSE_COLUMNS):
+        block = np.ascontiguousarray(array[:, x0:x0 + _DENSE_COLUMNS].T)
+        if kind is None:
+            block += 0.0
+        for k in range(block.shape[0]):
+            if x0 + k:
+                fh.write(",")
+            row = block[k]
+            fh.write("[" + _json_numbers(row, _value_kind(row) if kind is None else kind) + "]")
+    fh.write("]")
 
 
 def save_json_matrix(path, matrix, meta, layout="sparse", variance=None):
@@ -298,7 +336,7 @@ def save_json_matrix(path, matrix, meta, layout="sparse", variance=None):
         if dense.ndim != 2 or dense.size == 0:
             raise ValueError(f"a matrix must be a non-empty 2-D array (got shape {dense.shape})")
         ny, nx = dense.shape
-    var = _variance_triple(variance, ny, nx)
+    var = _checked_variance(variance, ny, nx)
 
     if layout == "dense":
         if ny > DENSE_MAX or nx > DENSE_MAX:
@@ -322,26 +360,21 @@ def save_json_matrix(path, matrix, meta, layout="sparse", variance=None):
                       "limits": [0, ny * fy], "nBins": ny},
             META_KEY: meta,
         }
-        transposed = np.ascontiguousarray(dense.T)      # CoMPASS rows are X
+        if var is None:
+            vdense = None
+        elif isinstance(var, tuple):
+            vdense = np.zeros(ny * nx, dtype=np.float64)
+            vdense[var[0]] = var[1]
+            vdense = vdense.reshape(ny, nx)
+        else:
+            vdense = var.dense_array()
         with open(path, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(document_head)[:-1])
-            fh.write(', "data": [')
-            for x in range(nx):
-                if x:
-                    fh.write(",")
-                fh.write("[" + _json_numbers(transposed[x], kind) + "]")
-            fh.write("]")
-            if var is not None:
-                vdense = np.zeros(ny * nx, dtype=np.float64)
-                vdense[var[0]] = var[1]
-                vt = np.ascontiguousarray(vdense.reshape(ny, nx).T)
-                del vdense
-                fh.write(', "variance": [')
-                for x in range(nx):
-                    if x:
-                        fh.write(",")
-                    fh.write("[" + _json_numbers(vt[x], _value_kind(vt[x])) + "]")
-                fh.write("]")
+            fh.write(', "data": ')
+            _write_dense_rows(fh, dense, kind)      # CoMPASS rows are X
+            if vdense is not None:
+                fh.write(', "variance": ')
+                _write_dense_rows(fh, vdense)
             fh.write("}")
         return
 
@@ -359,7 +392,10 @@ def save_json_matrix(path, matrix, meta, layout="sparse", variance=None):
         fh.write(', "v": ')
         _write_array(fh, vals, kind)
         if var is not None:
-            vidx, vvals = var
+            if isinstance(var, tuple):
+                vidx, vvals = var
+            else:
+                _shape, vidx, vvals = var.to_sparse_triple()
             fh.write(', "variance": {"x": ')
             _write_array(fh, vidx % nx, "int")
             fh.write(', "y": ')
@@ -480,9 +516,12 @@ def _dense_variance(data, shape, path):
 
 
 def _check_variance_values(values, path):
-    if values.size and not np.all(np.isfinite(values)):
+    from matrix_variance import variance_problem
+
+    problem = variance_problem(values)
+    if problem == "not finite":
         raise _variance_error(path, "holds values that are not finite")
-    if values.size and np.any(values < 0):
+    if problem == "negative":
         raise _variance_error(path, "holds negative values")
 
 

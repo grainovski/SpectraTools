@@ -426,12 +426,22 @@ class SparseMatrix(NamedTuple):
         return np.bincount(self.rows, weights=self.values, minlength=self.shape[0])
 
 
-def _accumulate(shape, index, values):
-    """SparseMatrix with duplicate flat indices summed and zeros dropped."""
+def _group(index):
+    """np.unique(index, return_inverse=True), or None for no index: the
+    grouping _accumulate sums by, computed once when two value arrays
+    share one index (subtract_with_variance)."""
+    if len(index) == 0:
+        return None
+    return np.unique(index, return_inverse=True)
+
+
+def _accumulate(shape, index, values, grouped=None):
+    """SparseMatrix with duplicate flat indices summed and zeros dropped.
+    `grouped` is _group(index), when the caller already has it."""
     if len(index) == 0:
         return SparseMatrix(tuple(shape), np.zeros(0, dtype=np.int64),
                             np.zeros(0, dtype=np.asarray(values).dtype))
-    uniq, inv = np.unique(index, return_inverse=True)
+    uniq, inv = _group(index) if grouped is None else grouped
     values = np.asarray(values)
     summed = np.bincount(inv, weights=values.astype(np.float64), minlength=len(uniq))
     if values.dtype.kind in "iu":
@@ -519,12 +529,7 @@ def subtract(prompt, random, w):
     Exact: no rounding happens here (JSON stores these floats). Cells that
     come out exactly zero are dropped.
     """
-    if tuple(prompt.shape) != tuple(random.shape):
-        raise SortError("The prompt and random matrices have different shapes.")
-    index = np.concatenate([prompt.index, random.index])
-    values = np.concatenate([prompt.values.astype(np.float64),
-                             -float(w) * random.values.astype(np.float64)])
-    return _accumulate(prompt.shape, index, values.astype(np.float64))
+    return subtract_with_variance(prompt, random, w, variance=False)[0]
 
 
 def subtraction_variance(prompt, random, w):
@@ -536,13 +541,30 @@ def subtraction_variance(prompt, random, w):
     negative still has P + w**2 R. Several files sum P and R first, so
     this is also the per-file variances summed exactly. Unlike S, no cell
     cancels: every cell of P or R has a positive variance."""
+    return subtract_with_variance(prompt, random, w, subtract=False)[1]
+
+
+def subtract_with_variance(prompt, random, w, subtract=True, variance=True):
+    """(subtract(prompt, random, w), subtraction_variance(prompt, random,
+    w)) from ONE np.unique of the union of the cells -- the sort of up to
+    2 * 10**7 indices that each would otherwise do on its own. Either can
+    be left out (None in its place). Bit-identical to the two computed
+    apart: the same cells summed by the same np.bincount in the same
+    order."""
     if tuple(prompt.shape) != tuple(random.shape):
         raise SortError("The prompt and random matrices have different shapes.")
-    w2 = float(w) ** 2
     index = np.concatenate([prompt.index, random.index])
-    values = np.concatenate([prompt.values.astype(np.float64),
-                             w2 * random.values.astype(np.float64)])
-    return _accumulate(prompt.shape, index, values)
+    pv = prompt.values.astype(np.float64)
+    rv = random.values.astype(np.float64)
+    grouped = _group(index)
+    s = v = None
+    if subtract:
+        s = _accumulate(prompt.shape, index, np.concatenate([pv, -float(w) * rv]),
+                        grouped)
+    if variance:
+        w2 = float(w) ** 2
+        v = _accumulate(prompt.shape, index, np.concatenate([pv, w2 * rv]), grouped)
+    return s, v
 
 
 def stochastic_round(sparse, seed=DEFAULT_SEED):

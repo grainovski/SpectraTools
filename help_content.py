@@ -711,7 +711,11 @@ scaled, such as the random-subtracted matrix from <b>Sort List-Mode γγ
 Data</b> -- can be symmetrized too, but only as it stands: rebinning moves
 whole counts, so the two-line matching is switched off and the matrix is
 folded exactly, fractions and negative cells kept. That is right for a
-Sort List-Mode result, whose CH1 axis was already gain-matched onto CH0's.
+Sort List-Mode result sorted with the gain match, whose CH1 axis was
+already gain-matched onto CH0's. A result sorted with the gain match
+skipped has CH1 on its own scale, so Symmetrize refuses it (<b>Cannot
+symmetrize</b>), as it does a Rebin... of it and its JSON file reopened
+with Open Matrix...; sort the run again with the gain match first.
 Symmetrize refuses a matrix that is not square and one that is already
 symmetric, and says which. It also refuses (<b>Cannot symmetrize</b>) a
 matrix whose X and Y are binned differently -- one made by Rebin... with
@@ -763,7 +767,10 @@ counts as before.</p>
 <p>Decoding a full-size <b>.mtx</b> matrix takes several seconds, so a
 <b>Reading matrix...</b> progress window appears while it works; the
 application stays responsive throughout, and the panel opens by itself
-when the read finishes. Loading is fastest from a local disk -- reading
+when the read finishes. That window, like those of Rebin... and
+Symmetrize..., cannot be closed or escaped while the work runs. A file that
+cannot be read as a matrix is reported in a <b>Could not open matrix</b>
+message naming it. Loading is fastest from a local disk -- reading
 a matrix across a network share, or from a Windows drive inside WSL, is
 noticeably slower.
 The matrix panel computes both its X and Y projections up front; pick
@@ -868,7 +875,9 @@ first) keeps steps 2-4 as they are -- even when that file brings a Flags
 value ticked by default -- and only drops a result step 5 has already
 sorted; so does ticking or unticking a Flags value that only later files
 hold. The Flags ticks apply to every file. The progress windows for reading,
-sorting, gain-matching the singles and writing have no Cancel button.</p>
+sorting, gain-matching the singles and writing have no Cancel button, and
+<kbd>Esc</kbd> or the window's close button does not close them either:
+each stays until its work is done.</p>
 <ol>
 <li><b>Input.</b> <b>Browse&hellip;</b> picks one or more files, which
 replace the list; <b>Add files&hellip;</b> adds more after those listed.
@@ -881,13 +890,16 @@ sorted with the first is left out, named, with the reason: a different
 stream (all must be RAW, all UNFILTERED or all FILTERED), a different
 timestamp granularity, timestamps that are all zero, or events not in
 time order. A file that cannot be read at all is left out too, named with
-the reader's error; if it was the first one picked, the message says so
+the reader's error (a truncated or damaged file: "could not be read: the
+file is damaged or incomplete", with a short detail); if it was the first one picked, the message says so
 and which file is now the first. Add files&hellip;
 also leaves out a file with no events on a detector chosen under
 <b>Pairing</b>; a listed file that lacks a detector chosen later is named
 in red with that reason, and Next is refused until the detectors or the
-list change. A file listed twice is
-allowed, but a warning says its events are counted twice. The <b>File</b>
+list change. A file already in the list (the same file, however its path
+is written) is not added again: a note in red names it, and each file is
+sorted once. To sort the same data twice on purpose, copy the file under
+another name. The <b>File</b>
 box then shows what the first file holds: the tree and stream (RAW, UNFILTERED or
 FILTERED -- CoMPASS's tree name says which), the number of entries, events
 per channel, the timestamp granularity found in the file (10 ns unless
@@ -1010,7 +1022,10 @@ They are counts, so they fit and integrate like any spectrum read from a
 file. With several files they are the first file's; step 5 adds the sums
 over all files.</p></li>
 <li><b>Time windows.</b> The spectrum of Δt = t(CH1) &minus; t(CH0) over
-the pairing range, one bin per timestamp tick, with the usual zoom
+the pairing range, one bin per timestamp tick -- or, when that would be
+more than 100,000 bins (a fine timestamp of 1 ps over a wide range), bins
+of a whole number of ticks, as the axis label says; the windows, their
+counts and w are still worked out per tick -- with the usual zoom
 toolbar and a <b>Log scale</b> box. Mark one prompt window and one or
 more random windows. <b>A drag on the plot</b> either <b>sets the prompt
 window</b> or <b>adds a random window</b>, as the radio buttons say;
@@ -1161,13 +1176,13 @@ channels, each axis by its own factor, so a peak sits at the same channel
 as in the 16k singles. (A CoMPASS JSON still opens one bin per
 channel.)</p>
 <p><b>Then symmetrize, if you want to.</b> The result is asymmetric, and
-because CH1 was gain-matched onto CH0 its axes already share one scale.
+when CH1 was gain-matched onto CH0 in step 3 its axes already share one scale.
 <b>Symmetrize...</b> in the Matrix panel folds it exactly as
 S + S<sup>T</sup>, negative and fractional cells kept, with the two-line
 matching switched off (see "15. Matrix analysis"), and its variance
-with it. Do not symmetrize a matrix sorted with gain matching skipped, and
-rebin X and Y by the same factor if you mean to symmetrize: Symmetrize
-refuses a matrix whose axes are binned differently. Cuts work as on any
+with it. A matrix sorted with gain matching skipped is refused, with the
+reason; and rebin X and Y by the same factor if you mean to symmetrize:
+Symmetrize refuses a matrix whose axes are binned differently. Cuts work as on any
 matrix, and negative counts in them are expected. Opened with Open result
 or from either JSON, the matrix carries its variance, and the error bars of
 its cuts include the subtraction's own uncertainty; reopened from the .mtx

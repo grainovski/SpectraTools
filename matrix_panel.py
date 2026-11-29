@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
-    QProgressDialog,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -66,10 +65,36 @@ REBIN_OVERHEAD_BYTES = 128 * 2**20
 VARIANCE_NEEDS_IDENTITY = (
     "This matrix carries a per-cell variance (P + w² R, from Sort List-Mode "
     "γγ Data), which can only be carried through the fold as it stands: "
-    "rebinning Y onto X's scale moves whole counts at random. Its axes must "
-    "already share one scale -- true for a Sort List-Mode result, whose CH1 "
-    "was gain-matched onto CH0 -- and it is folded exactly as S = M + Mᵀ, "
-    "with the variance V + Vᵀ.")
+    "rebinning Y onto X's scale moves whole counts at random. It is folded "
+    "exactly as S = M + Mᵀ, with the variance V + Vᵀ, which is right only "
+    "when its axes already share one scale -- true for a Sort List-Mode "
+    "result sorted with the gain match, whose X channel was gain-matched "
+    "onto Y.")
+
+#: Why a signed or fractional matrix (no variance) is folded only as it
+#: stands -- the library's own note, so the panel and Symmetrize itself say
+#: the same thing. A result sorted with the gain match skipped is refused
+#: before it is shown (GAIN_SKIPPED_NO_SYMMETRIZE).
+SIGNED_IDENTITY_NOTE = SIGNED_NEEDS_IDENTITY
+
+#: Why Symmetrize... refuses a Sort List-Mode result whose gain match was
+#: skipped (step 3): its X is CH1 on CH1's own scale and its Y is CH0, and
+#: such a matrix (it carries a variance or signed counts) can only be
+#: folded as it stands, which would add cell (i, j) to cell (j, i) across
+#: two different energy scales.
+GAIN_SKIPPED_NO_SYMMETRIZE = (
+    "This matrix was sorted with the gain match skipped (step 3 of Sort "
+    "List-Mode γγ Data), so its X and Y axes (two detectors, each on its "
+    "own gain) are on different energy scales. Symmetrizing it would fold it exactly as "
+    "S = M + Mᵀ, adding counts at different energies together. Sort the "
+    "run again with the gain match (step 3: Find and pair), then "
+    "symmetrize that result.")
+
+
+def gain_skipped_in(meta):
+    """Whether a SpectraTools JSON's metadata block (or None) records a
+    sort whose gain match was skipped: ``"gain": "skipped"``."""
+    return isinstance(meta, dict) and meta.get("gain") == "skipped"
 
 #: Added to the signed note (matrix_symmetrize.SIGNED_NEEDS_IDENTITY) when
 #: the subtracted matrix also carries a per-cell variance: the fold takes
@@ -246,6 +271,11 @@ class _SymmetrizeWorker(QThread):
         super().__init__(parent)
         self._matrix, self._a, self._b = matrix, a, b
         self._variance = variance
+        #: The outcome, set on the worker thread and read by the panel
+        #: after wait() -- not from the queued signals, which have not been
+        #: delivered by then (v7.0.1 audit). Exactly one is set.
+        self.result = None
+        self.error = None
 
     def run(self):
         # Looked up at call time, so a test can substitute the module's
@@ -264,16 +294,20 @@ class _SymmetrizeWorker(QThread):
             result = tuple(result) + (
                 None if variance is None else variance.folded(),)
         except SymmetrizeError as exc:
-            self.failed.emit(str(exc))
-            return
+            self.error = str(exc)
         except MemoryError:
-            self.failed.emit(
-                "Not enough memory to symmetrize this matrix: it needs about "
-                "three copies of it at once.")
-            return
+            self.error = ("Not enough memory to symmetrize this matrix: it "
+                          "needs about three copies of it at once.")
+        except Exception as exc:
+            self.error = f"{type(exc).__name__}: {exc}"
+        else:
+            self.result = result
         finally:
             del matrix, variance
-        self.succeeded.emit(result)
+        if self.error is not None:
+            self.failed.emit(self.error)
+        else:
+            self.succeeded.emit(self.result)
 
 
 class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
@@ -288,10 +322,21 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
     does not close, the other (wired in Task 6)."""
 
     def __init__(self, main_window, path, matrix=None, symmetric_diagonal=None, axes=None,
-                 variance=None):
+                 variance=None, gain_skipped=False):
         super().__init__()
         self.main_window = main_window
         self.path = path
+        # True for a Sort List-Mode result sorted with the gain match
+        # skipped (from Open result, or a SpectraTools JSON whose metadata
+        # says "gain": "skipped"), and for what Rebin... makes of one: its
+        # X is CH1 on its own scale, so Symmetrize... refuses it.
+        self.gain_skipped = bool(gain_skipped)
+        # A Rebin... or Symmetrize... worker is running (dialog_utils.
+        # run_busy): a close then leaves the panel's deletion to the end
+        # of the job, whose frame is still running and whose worker is
+        # this panel's child.
+        self._busy = False
+        self._closed = False
         # The ChannelAxis of X and of Y (None = one bin per channel). Set
         # for a ROOT matrix, whose bins can each span many ADC channels --
         # see channel_axis. Everything that shows a channel number, and
@@ -947,6 +992,9 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
     def _open_symmetrize_dialog(self):
         """Symmetrize...: refuse with the reason, or ask how Y is put on X's
         scale and build the symmetric matrix in a new panel."""
+        if self.gain_skipped:
+            QMessageBox.information(self, "Cannot symmetrize", GAIN_SKIPPED_NO_SYMMETRIZE)
+            return
         mismatch = self._binning_mismatch()
         if mismatch is not None:
             QMessageBox.information(self, "Cannot symmetrize", mismatch)
@@ -964,18 +1012,30 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
             # A variance only survives the identity fold. A signed matrix
             # gets the signed note with the variance's fold added to it.
             extra = {"identity_note": VARIANCE_NEEDS_IDENTITY if whole
-                     else f"{SIGNED_NEEDS_IDENTITY} {VARIANCE_FOLDED_TOO}"}
+                     else f"{SIGNED_IDENTITY_NOTE} {VARIANCE_FOLDED_TOO}"}
             whole = False
+        elif not whole:
+            extra = {"identity_note": SIGNED_IDENTITY_NOTE}
         dialog = SymmetrizeDialog(
             self, self.projections["x"], self.projections["y"],
             axes=(self.channel_axes["x"], self.channel_axes["y"]),
             whole_counts=whole, **extra)
-        if not dialog.exec() or dialog.mapping is None:
+        accepted = dialog.exec()
+        mapping = dialog.mapping
+        # Parented to this panel: deleted once read, or every Symmetrize...
+        # left a dialog (and its projections) behind for the panel's life.
+        dialog.deleteLater()
+        if not accepted or mapping is None:
             return
-        if self.variance is not None and tuple(dialog.mapping) != (0.0, 1.0):
+        if self.variance is not None and tuple(mapping) != (0.0, 1.0):
             QMessageBox.information(self, "Cannot symmetrize", VARIANCE_NEEDS_IDENTITY)
             return
-        result, error = self._run_symmetrize(*dialog.mapping)
+        result, error = self._run_symmetrize(*mapping)
+        if self._closed:
+            # Closed while folding (closing the main window closes every
+            # panel): open nothing, and finish the deferred delete.
+            self.deleteLater()
+            return
         if error is not None:
             QMessageBox.warning(self, "Could not symmetrize", error)
             return
@@ -984,40 +1044,27 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
     def _run_symmetrize(self, a, b):
         """Fold in a worker thread behind a progress dialog.
 
-        Returns ((S, D, lost), None) or (None, error message). The same
-        shape as main_window._load_matrix_with_progress, and safe for the
-        same reason: the worker's signals reach this thread queued, so the
-        dialog cannot be closed before its exec() has started.
+        Returns ((S, D, lost, V or None), None) or (None, error message).
+        The same shape as main_window._load_matrix_with_progress: the
+        outcome is read from the worker after it has finished, and the
+        dialog can be neither escaped nor closed while it runs
+        (dialog_utils.run_busy).
         """
-        dialog = QProgressDialog("Symmetrizing...", None, 0, 100, self)
-        dialog.setWindowTitle("Symmetrize Matrix")
-        dialog.setWindowModality(Qt.WindowModality.WindowModal)
-        dialog.setMinimumDuration(0)
-        dialog.setAutoClose(False)
-        dialog.setAutoReset(False)
-        dialog.setValue(0)
+        from dialog_utils import run_busy
 
-        outcome = {"result": None, "error": None}
         worker = _SymmetrizeWorker(self.matrix, a, b, self, variance=self.variance)
-
-        def on_progress(done, total):
-            if total:
-                dialog.setValue(int(done * 100 / total))
-
-        worker.progressed.connect(on_progress)
-        worker.succeeded.connect(lambda r: outcome.__setitem__("result", r))
-        worker.failed.connect(lambda msg: outcome.__setitem__("error", msg))
-        worker.finished.connect(dialog.close)
-        worker.start()
-        dialog.exec()
-        worker.wait()
-        # Parented to this panel, so without deleteLater the worker (and
-        # the closures above, which hold the folded matrix) lived as long
-        # as the panel -- 2 GiB each at 16384 x 16384, still resident after
-        # both panels were closed. Same cleanup as run_with_progress.
-        worker.deleteLater()
-        dialog.deleteLater()
-        return outcome["result"], outcome["error"]
+        self._busy = True
+        try:
+            # Deletes the worker and the dialog afterwards: the worker holds
+            # the folded matrix (2 GiB at 16384 x 16384) until it is read.
+            run_busy(self, "Symmetrize Matrix", "Symmetrizing...", worker)
+        finally:
+            self._busy = False
+        result, error = worker.result, worker.error
+        worker.result = None
+        if error is None and result is None:
+            error = "The fold ended without a result."
+        return result, error
 
     def _symmetrize_with(self, a, b):
         """Fold this matrix into S = M' + M'.T (Y mapped by x = a + b*y),
@@ -1025,6 +1072,8 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         thread, no modal loop. Returns the new panel. Refuses (SymmetrizeError)
         what the dialog path refuses: unequal binnings, and a matrix with a
         variance under any map but the identity."""
+        if self.gain_skipped:
+            raise SymmetrizeError(GAIN_SKIPPED_NO_SYMMETRIZE)
         mismatch = self._binning_mismatch()
         if mismatch is not None:
             raise SymmetrizeError(mismatch)
@@ -1074,11 +1123,15 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         return system_memory.shortfall_message(
             f"Rebinning to {nx:,} x {ny:,} cells", needed)
 
-    def _rebin_arrays(self, fx, fy, progress=None):
-        """(rebinned matrix, counts left out, rebinned variance or None)."""
-        matrix, left_out = rebin_dense(self.matrix, fx, fy, progress=progress)
-        variance = None if self.variance is None else self.variance.rebinned(fx, fy)
-        return matrix, left_out, variance
+    def _rebin_arrays(self, fx, fy, progress=None, source=None):
+        """(rebinned matrix, counts left out, rebinned variance or None).
+        `source` is (matrix, variance) to rebin instead of this panel's own:
+        the worker is handed them before it starts, so a panel closed
+        while it runs (which releases its matrix) cannot pull them away."""
+        matrix, variance = source if source is not None else (self.matrix, self.variance)
+        rebinned, left_out = rebin_dense(matrix, fx, fy, progress=progress)
+        variance = None if variance is None else variance.rebinned(fx, fy)
+        return rebinned, left_out, variance
 
     def _open_rebin_dialog(self):
         """Rebin...: ask for the X and Y factors, rebin on a worker thread
@@ -1091,16 +1144,32 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
                 self, np.shape(self.matrix),
                 axes=(self.channel_axes["x"], self.channel_axes["y"]),
                 symmetrized=self.symmetric_diagonal is not None)
-            if not dialog.exec() or dialog.factors is None:
+            accepted = dialog.exec()
+            factors = dialog.factors
+            # Parented to this panel: deleted once read, or every Rebin...
+            # left a dialog behind for the panel's life.
+            dialog.deleteLater()
+            if not accepted or factors is None:
                 return None
-            fx, fy = dialog.factors
+            fx, fy = factors
             problem = self._rebin_problem(fx, fy)
             if problem:
                 QMessageBox.warning(self, "Cannot rebin", problem)
                 return None
-            result, error = run_with_progress(
-                self, "Rebin Matrix", "Rebinning the matrix…",
-                lambda progress: self._rebin_arrays(fx, fy, progress))
+            source = (self.matrix, self.variance)
+            self._busy = True
+            try:
+                result, error = run_with_progress(
+                    self, "Rebin Matrix", "Rebinning the matrix…",
+                    lambda progress: self._rebin_arrays(fx, fy, progress, source))
+            finally:
+                self._busy = False
+                del source
+            if self._closed:
+                # Closed while rebinning (closing the main window closes
+                # every panel): open nothing, and finish the deferred delete.
+                self.deleteLater()
+                return None
             if error is not None:
                 QMessageBox.warning(self, "Could not rebin", error)
                 return None
@@ -1130,6 +1199,8 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
             d = np.diag(matrix)
             diagonal = d // 2 if d.dtype.kind in "iu" else d / 2.0
         extra = {} if variance is None else {"variance": variance}
+        if self.gain_skipped:
+            extra["gain_skipped"] = True
         panel = self.main_window._open_matrix_panel(
             f"{root}{binning_suffix(fx, fy)}{ext}", matrix=matrix,
             symmetric_diagonal=diagonal, axes=axes, **extra)
@@ -1223,3 +1294,13 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         self.projections = {}
         self.variance = None
         self.projection_variances = {}
+        # And destroy the panel itself (7.0.1): closing only hid it, and
+        # every closed panel kept its canvas, toolbar and figure -- about
+        # 7 MB of native memory each -- for the rest of the session. It is
+        # out of main_window._matrix_panels by now, which is the only list
+        # that holds panels. While a Rebin... or Symmetrize... job is
+        # still running, the deletion waits for it: that job's frame is
+        # this panel's method and its worker is this panel's child.
+        self._closed = True
+        if not self._busy:
+            self.deleteLater()

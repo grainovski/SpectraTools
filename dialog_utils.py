@@ -25,8 +25,84 @@ logged, and the window simply never appears again -- see
 where an exception leaving a Qt slot hid a defect the same way.
 """
 
-from PySide6.QtCore import QEvent, QObject
-from PySide6.QtWidgets import QApplication, QWidget
+import gc
+
+from PySide6.QtCore import QEvent, QEventLoop, QObject, Qt
+from PySide6.QtWidgets import QApplication, QProgressDialog, QWidget
+
+
+class BusyProgressDialog(QProgressDialog):
+    """A progress dialog with no Cancel that the user cannot dismiss
+    either: Escape and the window's close button are ignored until the
+    work behind it has finished (``finish``).
+
+    A plain QProgressDialog without a Cancel button still closes on
+    Escape or its title-bar X. Before 7.0.1 that ended the wait early:
+    the caller then blocked the GUI in QThread.wait() for the rest of the
+    job, and the worker's queued result was never delivered, so the step
+    went on with no result and no error (v7.0.1 audit).
+    """
+
+    def __init__(self, title, label, parent=None):
+        super().__init__(label, None, 0, 100, parent)
+        self._finished = False
+        self.setWindowTitle(title)
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.setMinimumDuration(0)
+        self.setAutoClose(False)
+        self.setAutoReset(False)
+        self.setValue(0)
+
+    def finish(self):
+        """The work is done: let the dialog close, and close it."""
+        self._finished = True
+        self.close()
+
+    def reject(self):
+        # Escape (and QDialog's own close handling) arrive here.
+        if self._finished:
+            super().reject()
+
+    def closeEvent(self, event):
+        if not self._finished:
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+
+def run_busy(parent, title, label, worker):
+    """Run the QThread `worker` behind a BusyProgressDialog and return
+    once it has finished. The caller reads the outcome from the worker
+    itself (attributes its run() set), never from queued signals, which
+    are not delivered until the event loop next runs.
+
+    `worker` may have a ``progressed(done, total)`` signal; the bar
+    follows it. The wait is a local event loop that only the worker's
+    own ``finished`` ends, so nothing the user does can cut it short;
+    the dialog and the worker are deleteLater'd afterwards.
+    """
+    dialog = BusyProgressDialog(title, label, parent)
+
+    def on_progress(done, total):
+        if total > 0:
+            dialog.setValue(max(0, min(100, int(done * 100 / total))))
+
+    if hasattr(worker, "progressed"):
+        worker.progressed.connect(on_progress)
+    loop = QEventLoop()
+    worker.finished.connect(loop.quit)
+    # Collect now, on this thread: a cycle holding a parentless Qt object
+    # that the collector happens to break on the worker thread would
+    # destroy that object there, which aborts Qt.
+    gc.collect()
+    dialog.show()
+    worker.start()
+    if not worker.isFinished():
+        loop.exec()
+    worker.wait()
+    dialog.finish()
+    dialog.deleteLater()
+    worker.deleteLater()
 
 
 class RaiseOnClickFilter(QObject):

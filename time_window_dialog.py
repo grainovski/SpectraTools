@@ -59,7 +59,9 @@ from PySide6.QtWidgets import (
 import theme
 from fit_mode import is_bare_key_event
 from listmode_session import StepDialog, step_title
-from listmode_sort import SortError, dt_histogram, window_bins, window_weight
+from listmode_sort import (
+    SortError, dt_bin_index, dt_histogram, window_bins, window_weight,
+)
 
 TITLE = step_title(4, "Time Windows")
 
@@ -81,6 +83,13 @@ RANDOM_COLOR = "#1f77b4"
 LIGHT_LINE_COLOR = "black"
 DARK_LINE_COLOR = "#e0e0e0"   # theme.DARK_TEXT
 
+#: The most bins the plotted dt histogram has. One bin per timestamp tick
+#: is 2 max_dt / tick + 1 bins: 401 for 10 ns ticks and +-2 us, but 4 * 10**7
+#: for a 1 ps tick and +-20 us -- several GiB built on the GUI thread
+#: (v7.0.1 audit). Beyond this the plot shows coarser bins of a whole
+#: number of ticks; the windows, their counts and w stay in ticks, exact.
+MAX_DISPLAY_BINS = 100_000
+
 MODE_PROMPT = "prompt"
 MODE_RANDOM = "random"
 
@@ -93,19 +102,24 @@ def snapped_max_dt(max_dt_ps, granularity_ps):
     return (int(max_dt_ps) // g) * g
 
 
-def default_windows(centres, counts, granularity_ps, max_dt_ps):
+def default_windows(centres, counts, granularity_ps, max_dt_ps, peak_bin=None):
     """(prompt, randoms) for a first visit, in ps, on bin centres.
 
     Prompt: the maximum bin +- DEFAULT_PROMPT_HALF_WIDTH_PS (at least one
     bin each side). Randoms: +-[DEFAULT_RANDOM_INNER_PS, max]; when the
     range is too short for that, the outer half of each side, and none
     at all when not even that leaves room beside the prompt (the dialog
-    then says so and the user places them).
+    then says so and the user places them). `peak_bin` (in ticks) is used
+    instead of the maximum of `counts` when given: the dialog finds it
+    itself when its plot shows bins coarser than a tick.
     """
     g = int(granularity_ps)
     k_max = int(max_dt_ps) // g
     counts = np.asarray(counts)
-    peak = int(centres[int(np.argmax(counts))] // g) if counts.sum() > 0 else 0
+    if peak_bin is not None:
+        peak = int(peak_bin)
+    else:
+        peak = int(centres[int(np.argmax(counts))] // g) if counts.sum() > 0 else 0
     half = max(1, int(round(DEFAULT_PROMPT_HALF_WIDTH_PS / g)))
     lo, hi = max(-k_max, peak - half), min(k_max, peak + half)
     prompt = (lo * g, hi * g)
@@ -227,15 +241,47 @@ class TimeWindowDialog(StepDialog):
         self._g = int(g)
         self._max = snapped_max_dt(session.max_dt_ps, self._g)
         dt = np.zeros(0, dtype=np.int64) if pairs is None else pairs.dt
-        self._centres, self._counts = dt_histogram(dt, self._g, self._max)
-        self._k = len(self._centres) // 2
-        self._cumsum = np.concatenate([[0], np.cumsum(self._counts)])
+        self._k = int(dt_bin_index(np.array([self._max]), self._g)[0])
+        self._build_histogram(dt)
 
         self._build_plot()
         self._build_controls()
         self.load_from_session()
 
     # ------------------------------------------------------------ building
+    def _build_histogram(self, dt):
+        """The plotted histogram (_centres, _counts, _display_ticks ticks
+        per bin) and what the window counts are read from.
+
+        Up to MAX_DISPLAY_BINS tick bins: one bin per tick, counted by a
+        cumulative sum, as before 7.0.1. More than that (a fine-timestamp
+        digitizer's 1 ps tick): the plot gets bins of c ticks, centred on
+        multiples of c ticks, so it stays under the cap, and the counts
+        come from the pairs' tick bins sorted once -- memory and time
+        scale with the pairs, not with the range in ticks."""
+        n_ticks = 2 * self._k + 1
+        self._cumsum = self._sorted_bins = None
+        self._peak_bin = None
+        if n_ticks <= MAX_DISPLAY_BINS:
+            self._display_ticks = 1
+            self._centres, self._counts = dt_histogram(dt, self._g, self._max)
+            self._cumsum = np.concatenate([[0], np.cumsum(self._counts)])
+            return
+        c = -(-n_ticks // MAX_DISPLAY_BINS)
+        self._display_ticks = c
+        bins = dt_bin_index(dt, self._g)
+        bins = bins[(bins >= -self._k) & (bins <= self._k)]
+        self._sorted_bins = np.sort(bins)
+        kd = int(dt_bin_index(np.array([self._k]), c)[0])
+        coarse = dt_bin_index(self._sorted_bins, c)
+        self._counts = np.bincount(coarse + kd, minlength=2 * kd + 1).astype(np.int64)
+        self._centres = np.arange(-kd, kd + 1, dtype=np.int64) * (c * self._g)
+        if len(self._sorted_bins):
+            # The tallest tick (the first of equal ones), so the default
+            # prompt sits exactly where it would on the tick histogram.
+            values, n = np.unique(self._sorted_bins, return_counts=True)
+            self._peak_bin = int(values[int(np.argmax(n))])
+
     def _build_plot(self):
         self._figure = Figure(figsize=(7.5, 3.6))
         self.canvas = FigureCanvasQTAgg(self._figure)
@@ -247,7 +293,8 @@ class TimeWindowDialog(StepDialog):
         x_name = f"CH{int(self.session.x_channel)}"
         y_name = f"CH{int(self.session.y_channel)}"
         self.axes.set_xlabel(f"Δt = t({x_name}) − t({y_name})  [ns]")
-        self.axes.set_ylabel(f"Pairs / {self._g / 1000:g} ns")
+        width = self._g * self._display_ticks
+        self.axes.set_ylabel(f"Pairs / {width / 1000:g} ns")
         self.axes.set_xlim(-self._max / 1000.0 - self._g / 2000.0,
                            self._max / 1000.0 + self._g / 2000.0)
         self._figure.tight_layout()
@@ -370,25 +417,26 @@ class TimeWindowDialog(StepDialog):
         return window
 
     def _free_span(self):
+        """The longest run of tick bins in -k..k that no window covers or
+        touches, as a (lo, hi) window in ps; the first of equal runs. In
+        intervals, not one flag per tick: a 1 ps tick has 10**7 ticks."""
         k = self._k
-        used = np.zeros(2 * k + 1, dtype=bool)
         prompt, randoms = self.windows()
+        used = []
         for w in [prompt] + randoms:
             b = window_bins(w, self._g, self._max)
             if b is not None:
-                used[max(0, b[0] + k - 1):min(2 * k + 1, b[1] + k + 2)] = True
-        best, start = None, None
-        for i in range(2 * k + 2):
-            free = i <= 2 * k and not used[i]
-            if free and start is None:
-                start = i
-            elif not free and start is not None:
-                if best is None or i - start > best[1] - best[0]:
-                    best = (start, i)
-                start = None
+                used.append((max(-k, b[0] - 1), min(k, b[1] + 1)))
+        used.sort()
+        best, start = None, -k
+        for lo, hi in used + [(k + 1, k + 1)]:
+            if lo > start:
+                if best is None or lo - start > best[1] - best[0] + 1:
+                    best = (start, lo - 1)
+            start = max(start, hi + 1)
         if best is None:
             return None
-        return ((best[0] - k) * self._g, (best[1] - 1 - k) * self._g)
+        return (best[0] * self._g, best[1] * self._g)
 
     def mark_span(self, xmin_ns, xmax_ns, mode=None):
         """What a drag from xmin to xmax (ns) does: snap both ends to the
@@ -424,6 +472,9 @@ class TimeWindowDialog(StepDialog):
         b = self._bins(window)
         if b is None:
             return 0
+        if self._cumsum is None:
+            sb = self._sorted_bins
+            return int(np.searchsorted(sb, b[1], "right") - np.searchsorted(sb, b[0], "left"))
         return int(self._cumsum[b[1] + self._k + 1] - self._cumsum[b[0] + self._k])
 
     def _describe(self, window):
@@ -537,7 +588,8 @@ class TimeWindowDialog(StepDialog):
             self.set_windows(tuple(s.prompt_window), [tuple(w) for w in s.random_windows])
         else:
             self.set_windows(*default_windows(self._centres, self._counts,
-                                              self._g, self._max))
+                                              self._g, self._max,
+                                              peak_bin=self._peak_bin))
 
     def apply_to_session(self):
         if self._fatal:

@@ -169,9 +169,13 @@ def coalesce_sparse(shape, flat_indices, values):
             f"sparse matrix index out of range for a {ny} x {nx} matrix "
             f"(valid flat indices are 0..{ny * nx - 1})"
         )
-    order = np.argsort(indices, kind="stable")
-    indices = indices[order]
-    vals = vals[order]
+    # A sorter's output (np.unique) is already strictly increasing; then a
+    # stable argsort is the identity and there is nothing to sum, so both
+    # are skipped -- an O(n) check against an O(n log n) sort.
+    if indices.size > 1 and not np.all(indices[1:] > indices[:-1]):
+        order = np.argsort(indices, kind="stable")
+        indices = indices[order]
+        vals = vals[order]
     if indices.size > 1 and np.any(indices[1:] == indices[:-1]):
         starts = np.flatnonzero(np.r_[True, indices[1:] != indices[:-1]])
         if vals.dtype.kind in "iu":

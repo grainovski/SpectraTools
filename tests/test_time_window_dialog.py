@@ -229,3 +229,75 @@ def test_real_na22_prompt_and_random_windows(qapp):
     print(f"\nNa-22 real: w={r['w']:.6g} prompt={r['prompt_counts']} "
           f"random={r['random_total']} expected={r['expected_random']:.2f} "
           f"net={r['net']:.2f} +- {r['net_sigma']:.2f}")
+
+def _free_span_by_ticks(d):
+    """The pre-7.0.1 _free_span: one flag per tick bin (the reference)."""
+    from listmode_sort import window_bins
+    k = d._k
+    used = np.zeros(2 * k + 1, dtype=bool)
+    prompt, randoms = d.windows()
+    for w in [prompt] + randoms:
+        b = window_bins(w, d._g, d._max)
+        if b is not None:
+            used[max(0, b[0] + k - 1):min(2 * k + 1, b[1] + k + 2)] = True
+    best, start = None, None
+    for i in range(2 * k + 2):
+        free = i <= 2 * k and not used[i]
+        if free and start is None:
+            start = i
+        elif not free and start is not None:
+            if best is None or i - start > best[1] - best[0]:
+                best = (start, i)
+            start = None
+    return None if best is None else ((best[0] - k) * d._g, (best[1] - 1 - k) * d._g)
+
+
+def test_a_fine_tick_plots_at_most_the_cap_and_counts_stay_exact(qapp):
+    """A 1 ps tick (fine-timestamp digitizers) over +-200 ns is 400,001
+    tick bins; the plot is capped at MAX_DISPLAY_BINS coarser bins (v7.0.1
+    audit: +-20 us built 4 * 10**7 bins, 4.7 GiB, on the GUI thread), while
+    the windows, their counts and w stay in ticks and match the sort."""
+    g, max_dt = 1, 200_000
+    rng = np.random.default_rng(5)
+    dt = np.concatenate([rng.normal(3_217, 400, 20_000).round(),
+                         rng.integers(-max_dt, max_dt + 1, 30_000)]).astype(np.int64)
+    pairs = Pairs(dt, rng.integers(0, 64, len(dt)), rng.integers(0, 64, len(dt)))
+    s = make_session(pairs, granularity=g, max_dt=max_dt)
+    d = TimeWindowDialog(s)
+    assert len(d._counts) <= 100_000           # time_window_dialog.MAX_DISPLAY_BINS
+    assert int(d._counts.sum()) == len(dt)          # every pair is plotted
+    # The default prompt sits on the tallest tick, as on a tick histogram.
+    ticks = np.bincount(dt + max_dt)
+    peak = int(np.argmax(ticks)) - max_dt
+    prompt, _randoms = d.windows()
+    assert prompt == (peak - 10_000, peak + 10_000)
+    windows = [((-1_237, 4_411), [(-190_003, -50_001), (60_007, 199_999)]),
+               ((7, 7), [(-200_000, -100_000)])]
+    for prompt, randoms in windows:
+        d.set_windows(prompt, randoms)
+        assert d.windows() == (prompt, randoms)
+        assert d.readout["prompt_counts"] == int(window_mask(dt, prompt, g).sum())
+        for w, n in zip(randoms, d.readout["random_counts"]):
+            assert n == int(window_mask(dt, w, g).sum())
+        assert d.readout["w"] == window_weight(prompt, randoms, g, max_dt)[0]
+        assert d._free_span() == _free_span_by_ticks(d)
+    d.close()
+    d.deleteLater()
+
+
+def test_free_span_matches_the_tick_by_tick_search(qapp):
+    """_free_span works on intervals since 7.0.1; it must give what the
+    flag-per-tick search gave, on a coarse tick where both are cheap."""
+    s = make_session()
+    d = TimeWindowDialog(s)
+    rng = np.random.default_rng(3)
+    for _ in range(40):
+        a, b = sorted(rng.integers(-200, 201, 2))
+        rs = []
+        for _ in range(int(rng.integers(0, 4))):
+            lo, hi = sorted(rng.integers(-200, 201, 2))
+            rs.append((int(lo) * G, int(hi) * G))
+        d.set_windows((int(a) * G, int(b) * G), rs)
+        assert d._free_span() == _free_span_by_ticks(d)
+    d.close()
+    d.deleteLater()

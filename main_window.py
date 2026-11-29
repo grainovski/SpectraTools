@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDockWidget,
     QFileDialog,
-    QProgressDialog,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -58,7 +57,7 @@ from help_content import (
 )
 import fit_persist
 from histogram_io import ParseError, save_histogram
-from matrix_panel import MatrixPanel
+from matrix_panel import MatrixPanel, gain_skipped_in
 import matrix_cache
 from json_matrix_io import load_json_matrix_full, memory_needed_to_open, sparse_shape
 from mtx_io import load_mtx
@@ -317,8 +316,40 @@ class _MatrixLoadWorker(QThread):
         #: (matrix_variance.CellVariance), else None -- every .mtx, CoMPASS
         #: and 7.0.0 file. Read by the GUI thread after wait().
         self.variance = None
+        #: A SpectraTools JSON's ``spectratools`` metadata block (dict),
+        #: else None. Read by the GUI thread after wait().
+        self.meta = None
+        #: The outcome, kept here as well as signalled: the GUI thread
+        #: reads them after wait(), when the queued signals have not been
+        #: delivered yet (v7.0.1 audit). Exactly one is set once run()
+        #: has returned.
+        self.matrix = None
+        self.error = None
+        self.loaded.connect(self._keep_matrix, Qt.ConnectionType.DirectConnection)
+        self.failed.connect(self._keep_error, Qt.ConnectionType.DirectConnection)
+
+    def _keep_matrix(self, matrix):
+        self.matrix = matrix
+
+    def _keep_error(self, message):
+        self.error = message
 
     def run(self):
+        # Nothing may escape run(): an exception escaping it would end the
+        # thread with neither a matrix nor an error, and the panel would
+        # then try to decode the file again on the GUI thread (v7.0.1
+        # audit: a JSON whose "data" is null raised TypeError here).
+        try:
+            self._run()
+        except MemoryError:
+            self.failed.emit(
+                f"Not enough memory to open {os.path.basename(self._path)}.")
+        except Exception as exc:
+            self.failed.emit(
+                f"{os.path.basename(self._path)} could not be read as a "
+                f"matrix ({type(exc).__name__}: {exc}).")
+
+    def _run(self):
         # A JSON matrix reads in well under a second, so it skips the
         # cache below entirely: the cache exists for the .mtx decode, and
         # caching a fast read would only add a copy to keep in step with
@@ -373,7 +404,7 @@ class _MatrixLoadWorker(QThread):
                     "with a compression factor) needs far less.")
                 return
         try:
-            matrix, _meta, axes, variance = load_json_matrix_full(self._path)
+            matrix, meta, axes, variance = load_json_matrix_full(self._path)
         except ParseError as exc:
             self.failed.emit(str(exc))
             return
@@ -383,6 +414,7 @@ class _MatrixLoadWorker(QThread):
             return
         self.axes = axes
         self.variance = variance
+        self.meta = meta
         self.loaded.emit(matrix)
 
 
@@ -1406,14 +1438,22 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
             "JSON matrix, CoMPASS or SpectraTools (*.json);;All files (*)"
         )
         if path:
-            matrix, error, axes, variance = self._load_matrix_with_progress(
+            matrix, error, axes, variance, meta = self._load_matrix_with_progress(
                 path, with_variance=True)
+            if error is None and matrix is None:
+                # Never hand MatrixPanel matrix=None from here: it would
+                # decode the file again, on the GUI thread, as a .mtx.
+                error = f"{os.path.basename(path)} could not be read as a matrix."
             if error is not None:
                 QMessageBox.warning(self, "Could not open matrix", error)
                 return
             # A SpectraTools JSON's variance (7.0.1) goes with the matrix;
-            # without one (.mtx, CoMPASS, 7.0.0) the call is as before.
+            # without one (.mtx, CoMPASS, 7.0.0) the call is as before. So
+            # does whether its sort skipped the gain match (Symmetrize...
+            # refuses such a matrix).
             extra = {} if variance is None else {"variance": variance}
+            if gain_skipped_in(meta):
+                extra["gain_skipped"] = True
             self._open_matrix_panel(path, matrix=matrix, axes=axes, **extra)
             self.settings.set_last_folder(os.path.dirname(path))
 
@@ -2116,10 +2156,13 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         """Step 5's Open result: the subtracted matrix in a Matrix panel,
         with the axes the step gives it ((None, None) at full resolution,
         each axis's rebin / compression ChannelAxis otherwise) and, since
-        7.0.1, its per-cell variance P + w**2 R."""
+        7.0.1, its per-cell variance P + w**2 R. A sort that skipped the
+        gain match says so, and the panel then refuses Symmetrize...: its
+        X is still on CH1's own scale."""
         return self._open_matrix_panel(
             self._listmode_output_path(name, session, ".json"),
-            matrix=matrix, axes=axes, variance=variance)
+            matrix=matrix, axes=axes, variance=variance,
+            gain_skipped=bool(getattr(session, "gain_skipped", False)))
 
     def _open_root_matrix(self, path, object_path):
         from root_io import RootError, load_matrix
@@ -2142,8 +2185,9 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
 
         Returns (matrix, None, axes) or (None, error_message, None), axes
         being the (x_axis, y_axis) the file gives the matrix (see
-        _MatrixLoadWorker.axes). With with_variance=True a fourth value,
-        the file's per-cell variance or None (_MatrixLoadWorker.variance).
+        _MatrixLoadWorker.axes). With with_variance=True two more values:
+        the file's per-cell variance or None (_MatrixLoadWorker.variance)
+        and its SpectraTools metadata block or None (_MatrixLoadWorker.meta).
 
         This used to run on the GUI thread behind a wait cursor and a
         status message flushed with processEvents(). That told the user
@@ -2156,60 +2200,39 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         The dialog has no cancel button on purpose: load_mtx builds the
         matrix in one pass with no unwind path, so a cancel could only be
         honoured between rows and would leave a half-decoded array to
-        throw away. A few seconds does not warrant that machinery.
+        throw away. A few seconds does not warrant that machinery. Escape
+        and the dialog's close button do not end the wait either
+        (dialog_utils.run_busy, 7.0.1).
 
         Deliberately NOT folded into _open_matrix_panel: that method is
         the synchronous seam every other caller (and every test) uses to
         get a panel back immediately, and threading it would turn a
         simple call into an event-loop dependency.
         """
-        dialog = QProgressDialog("Reading matrix...", None, 0, 100, self)
-        dialog.setWindowTitle("Open Matrix")
-        dialog.setWindowModality(Qt.WindowModality.WindowModal)
-        dialog.setMinimumDuration(0)
-        dialog.setAutoClose(False)
-        dialog.setAutoReset(False)
-        dialog.setValue(0)
+        from dialog_utils import run_busy
 
-        outcome = {"matrix": None, "error": None}
         worker = _MatrixLoadWorker(path, self)
-
-        def on_progress(done, total):
-            if total:
-                dialog.setValue(int(done * 100 / total))
-
-        worker.progressed.connect(on_progress)
-        worker.loaded.connect(lambda m: outcome.__setitem__("matrix", m))
-        worker.failed.connect(lambda msg: outcome.__setitem__("error", msg))
-        # close(), not accept()/reject(): this dialog is only ever
-        # dismissed by the load finishing, so there is no accepted vs
-        # rejected distinction to preserve.
-        worker.finished.connect(dialog.close)
-        worker.start()
-        dialog.exec()
-        # The nested event loop above ends when the dialog closes, which
-        # the finished signal drives -- but wait() makes the hand-off
-        # explicit rather than relying on that ordering, and guarantees
-        # the thread is done before its results are read.
-        worker.wait()
-        # Parented to this window: without deleteLater every matrix opened
-        # left its worker (and progress dialog) behind for the life of the
-        # app. Same cleanup as listmode_session.run_with_progress.
-        axes = worker.axes
-        variance = worker.variance
-        worker.deleteLater()
-        dialog.deleteLater()
-        if outcome["error"] is not None:
-            return (None, outcome["error"], None) + ((None,) if with_variance else ())
+        # Waits for the worker to finish, then deleteLater's it and the
+        # dialog: parented to this window, they would otherwise pile up for
+        # every matrix opened. The outcome is read from the worker, set on
+        # its own thread, not from its queued signals.
+        run_busy(self, "Open Matrix", "Reading matrix...", worker)
+        matrix, error = worker.matrix, worker.error
+        axes, variance, meta = worker.axes, worker.variance, worker.meta
+        worker.matrix = worker.variance = None
+        if error is None and matrix is None:
+            error = f"{os.path.basename(path)} could not be read as a matrix."
+        if error is not None:
+            return (None, error, None) + ((None, None) if with_variance else ())
         if with_variance:
-            return outcome["matrix"], None, axes, variance
-        return outcome["matrix"], None, axes
+            return matrix, None, axes, variance, meta
+        return matrix, None, axes
 
     def _open_matrix_panel(self, path, matrix=None, symmetric_diagonal=None, axes=None,
-                           variance=None):
+                           variance=None, gain_skipped=False):
         panel = MatrixPanel(self, path, matrix=matrix,
                             symmetric_diagonal=symmetric_diagonal, axes=axes,
-                            variance=variance)
+                            variance=variance, gain_skipped=gain_skipped)
         self._matrix_panels.append(panel)
         panel.show()
         return panel

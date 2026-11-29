@@ -257,3 +257,32 @@ def test_a_compressed_file_puts_a_peak_at_its_full_resolution_channel(tmp_path):
     assert abs(ChannelAxis(0.0, f).to_channel(x_bin) - full_x) > 5
     # Control: without the axis the same peak reads ~5600 channels low.
     assert abs(x_bin - full_x) > 1000
+
+
+def test_dense_variance_written_column_block_by_block(tmp_path):
+    """The dense layout is written 256 columns at a time (7.0.1) and a
+    dense variance stays dense: the file is the same whether the variance
+    comes dense, as a CellVariance or as a sparse triple -- including a
+    -0.0 cell, written 0.0 as the sparse triple (which drops it) gives --
+    and data[x] is column x across a block boundary."""
+    from matrix_variance import CellVariance
+
+    rng = np.random.default_rng(3)
+    ny, nx = 7, 600
+    m = rng.integers(0, 5, (ny, nx))
+    var = np.where(rng.random((ny, nx)) < 0.5, rng.exponential(2.0, (ny, nx)), 0.0)
+    var[0, 300] = -0.0
+    var[1, 300] = 0.5                   # a float-valued column holding -0.0
+    flat = np.flatnonzero(var)
+    paths = []
+    for i, v in enumerate((var, CellVariance.from_dense(var),
+                           CellVariance.from_sparse((ny, nx), flat, var.ravel()[flat]),
+                           ((ny, nx), flat, var.ravel()[flat]))):
+        p = tmp_path / f"v{i}.json"
+        save_json_matrix(p, m, META, layout="dense", variance=v)
+        paths.append(p.read_bytes())
+    assert all(p == paths[0] for p in paths)
+    doc = json.loads(paths[0])
+    assert doc["data"][257] == m[:, 257].tolist()
+    assert np.array_equal(np.array(doc["variance"]).T, var)
+    assert b"-0.0" not in paths[0]

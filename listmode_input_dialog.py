@@ -94,6 +94,19 @@ def incompatible_message(name, reason):
     return f"{name} cannot be sorted together with the first file: {reason}."
 
 
+def same_file_key(path):
+    """What makes two paths the same file here: the resolved path,
+    case-folded where the file system ignores case (os.path.normcase)."""
+    return os.path.normcase(os.path.realpath(str(path)))
+
+
+def duplicate_message(name):
+    """Why a file already listed is not added again (7.0.1: it used to be,
+    and its events were sorted twice, doubling every count)."""
+    return (f"{name} is already in the list and was not added again: each "
+            f"file is sorted once.")
+
+
 def snap_max_dt_ps(value_ps, granularity_ps):
     """`value_ps` rounded to the nearest whole number of timestamp ticks,
     and at least one tick.
@@ -482,8 +495,17 @@ class ListModeInputDialog(StepDialog):
         paths = [str(p) for p in paths]
         if not paths:
             return False
+        errors, unique, seen = [], [], set()
+        for path in paths:
+            key = same_file_key(path)
+            if key in seen:
+                errors.append(duplicate_message(os.path.basename(path)))
+            else:
+                seen.add(key)
+                unique.append(path)
+        paths = unique
         read = self._read(paths)
-        first, more, errors = None, [], []
+        first, more = None, []
         for path, (lm, info, error) in zip(paths, read):
             if error is not None:
                 errors.append(_read_failure(path, error))
@@ -526,7 +548,19 @@ class ListModeInputDialog(StepDialog):
         paths = [str(p) for p in paths]
         if not paths:
             return False
-        errors = []
+        errors, fresh = [], []
+        seen = {same_file_key(p) for p in self.file_paths()}
+        for path in paths:
+            key = same_file_key(path)
+            if key in seen:
+                errors.append(duplicate_message(os.path.basename(path)))
+            else:
+                seen.add(key)
+                fresh.append(path)
+        paths = fresh
+        if not paths:
+            self._refresh(error="\n".join(errors))
+            return False
         for path, (lm, info, error) in zip(paths, self._read(paths)):
             if error is not None:
                 errors.append(_read_failure(path, error))

@@ -743,8 +743,11 @@ def _symmetrize_note(monkeypatch, panel):
 
 def test_symmetrize_note_on_a_subtracted_matrix_with_variance(
         signed_panel, monkeypatch, popups):
+    # 7.0.1 audit: the panel's own signed note, which does not say every
+    # Sort List-Mode result was gain-matched (one sorted with the gain
+    # match skipped is refused instead; test_v701_audit_fixes).
+    from matrix_panel import SIGNED_IDENTITY_NOTE as SIGNED_NEEDS_IDENTITY
     from matrix_panel import VARIANCE_FOLDED_TOO
-    from matrix_symmetrize import SIGNED_NEEDS_IDENTITY
 
     window, panel, S, V = signed_panel
     assert (S < 0).any() and not np.allclose(S, np.rint(S))    # signed, fractional

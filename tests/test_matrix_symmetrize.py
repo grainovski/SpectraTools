@@ -301,3 +301,43 @@ def test_rebin_reports_progress_to_completion():
     assert calls[0] == (0, 200)
     assert calls[-1] == (200, 200)
     assert all(d1 <= d2 for (d1, _), (d2, _) in zip(calls, calls[1:]))
+
+
+# --- 7.0.1 performance: the tiled fold is the plain M + M.T, bit for bit ---
+
+@pytest.mark.parametrize("n", [2, 255, 256, 257, 600])
+@pytest.mark.parametrize("kind", ["int32", "float_signed", "float32"])
+def test_tiled_fold_equals_whole_matrix_sum(n, kind):
+    """symmetrize builds S tile by tile (matrix_symmetrize._fold); it must
+    give exactly m.astype(dtype) + m.astype(dtype).T, dtype and bits, at
+    sizes that are and are not multiples of the tile."""
+    from matrix_symmetrize import symmetrize
+
+    rng = np.random.default_rng(n)
+    if kind == "int32":
+        m = rng.poisson(2.0, (n, n)).astype(np.int32)
+        dtype = np.int64
+    else:
+        m = rng.poisson(1.0, (n, n)) - 0.0099337748 * rng.poisson(0.5, (n, n))
+        m = m.astype(np.float32 if kind == "float32" else np.float64)
+        dtype = np.float64
+    m[0, 1] = 7                         # never symmetric
+    s, d, lost = symmetrize(m)
+    ref = m.astype(dtype) + m.astype(dtype).T
+    assert s.dtype == ref.dtype and d.dtype == ref.dtype and lost == 0
+    assert np.array_equal(s.view(np.uint8), ref.view(np.uint8))
+    assert np.array_equal(d, np.diag(m).astype(dtype))
+
+
+def test_holds_whole_counts_sees_a_late_band():
+    """Checked band by band: a negative or fractional cell in the last
+    rows is still found."""
+    m = np.ones((3000, 4), dtype=np.float64)
+    assert holds_whole_counts(m)
+    m[-1, 0] = -1.0
+    assert not holds_whole_counts(m)
+    m[-1, 0] = 0.5
+    assert not holds_whole_counts(m)
+    m[-1, 0] = np.nan
+    assert not holds_whole_counts(m)
+    assert not holds_whole_counts(-np.ones((3000, 2), dtype=np.int64))

@@ -402,12 +402,28 @@ def test_a_detector_a_later_file_lacks_refuses_next_by_name(qapp, tmp_path, warn
     assert d.step_result == NEXT
 
 
-def test_a_file_listed_twice_is_flagged_not_refused(qapp, tmp_path, warnings):
+def test_a_file_listed_twice_is_refused_with_a_note(qapp, tmp_path, warnings):
+    """7.0.1: the same file (same resolved path) is listed once. It used to
+    be taken twice with a warning, and its events were sorted twice,
+    silently doubling every count of the matrix (v7.0.1 audit)."""
+    import shutil
+
+    from listmode_input_dialog import duplicate_message
+
     a = _write(tmp_path, "SData_a.root")
+    note = duplicate_message("SData_a.root")
     d = ListModeInputDialog(ListModeSession())
-    assert d.open_paths([a, a])
-    assert "Listed more than once" in d.warning_label.text()
-    assert "SData_a.root" in d.warning_label.text()
+    assert d.open_paths([a, a]) is False
+    assert [Path(p) for p in d.file_paths()] == [Path(a)]
+    assert note in d.error_label.text() and not d.error_label.isHidden()
+    # Add... of a file already listed, under another spelling of its path.
+    other_spelling = str(Path(a).parent / "." / Path(a).name.upper())
+    assert d.add_paths([other_spelling]) is False
+    assert d.more == [] and note.replace("SData_a.root", Path(other_spelling).name) \
+        in d.error_label.text()
+    # Control: a copy under another name is another file, and is added.
+    copy = shutil.copy(a, tmp_path / "SData_a_copy.root")
+    assert d.add_paths([str(copy)]) is True
     d.next_button.click()
     assert d.step_result == NEXT and len(d.session.more_files) == 1
 

@@ -80,8 +80,8 @@ from json_matrix_io import (
 from listmode_session import StepDialog, run_with_progress, step_title
 from listmode_sort import (
     MatrixSort, SortError, SparseMatrix, add_matrices, add_singles,
-    sort_matrix, sort_singles, stochastic_round, subtract,
-    subtraction_variance, to_dense, window_mask,
+    sort_matrix, sort_singles, stochastic_round, subtract_with_variance,
+    to_dense, window_mask,
 )
 from matrix_rebin import binning_suffix, binning_text, dividing_factors, rebin_sparse
 from matrix_symmetrize import DEFAULT_SEED
@@ -211,7 +211,33 @@ def remembered_folder():
         folder = Settings().listmode_output_folder()
     except Exception:
         return None
-    return Path(folder) if folder and Path(folder).is_dir() else None
+    return Path(folder) if folder and _is_dir_quickly(folder) else None
+
+
+#: How long step 5 waits to learn whether the remembered folder exists. A
+#: folder on an unreachable network share can take Windows many seconds to
+#: answer; past this it is treated as gone and the run folder is offered.
+FOLDER_CHECK_SECONDS = 0.5
+
+
+def _is_dir_quickly(folder, timeout=None):
+    """Path(folder).is_dir(), asked on a daemon thread and given up on
+    after `timeout` seconds (FOLDER_CHECK_SECONDS) -- False then, so the
+    dialog never waits on a slow network share."""
+    import threading
+
+    answer = []
+
+    def ask():
+        try:
+            answer.append(Path(folder).is_dir())
+        except OSError:
+            answer.append(False)
+
+    thread = threading.Thread(target=ask, daemon=True)
+    thread.start()
+    thread.join(FOLDER_CHECK_SECONDS if timeout is None else timeout)
+    return bool(answer and answer[0])
 
 
 def remember_folder(session, folder):
@@ -566,9 +592,9 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
     if outcome.summed_singles is not None:
         outcome.summed_gain_matched = gain_matched_singles(
             s, outcome.summed_singles, seed=seed, n_summed=count)
-    outcome.result = subtract(outcome.prompt.matrix, outcome.random.matrix, outcome.w)
-    outcome.variance = subtraction_variance(outcome.prompt.matrix,
-                                            outcome.random.matrix, outcome.w)
+    # One np.unique of the union of P's and R's cells serves both.
+    outcome.result, outcome.variance = subtract_with_variance(
+        outcome.prompt.matrix, outcome.random.matrix, outcome.w)
     outcome.meta = _meta(s, outcome, 1)
     progress(sort_units, total)
 
@@ -600,8 +626,10 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
                 full = outcome.result
                 dense = compress_matrix((shape, full.index, full.values), dfx, dfy)
                 var = outcome.variance
-                dense_var = compress_matrix((shape, var.index, var.values.astype(np.float64)),
-                                            dfx, dfy).astype(np.float64)
+                # Var is float64 already, and so is its compression: no copies.
+                dense_var = compress_matrix(
+                    (shape, var.index, var.values.astype(np.float64, copy=False)),
+                    dfx, dfy).astype(np.float64, copy=False)
                 meta = _meta(s, outcome, dfx, dfy)
                 size = _write_atomically(path, lambda p: save_json_matrix(
                     p, dense, meta, layout="dense", variance=dense_var))

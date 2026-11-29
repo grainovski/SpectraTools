@@ -28,7 +28,7 @@ from typing import Any, Callable, Optional
 
 from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QMessageBox, QProgressDialog, QPushButton,
+    QDialog, QHBoxLayout, QMessageBox, QPushButton,
     QVBoxLayout,
 )
 
@@ -299,25 +299,34 @@ class StepDialog(QDialog):
 
 
 class _Worker(QThread):
+    """Runs ``fn(progress)`` and keeps its outcome on itself
+    (``result`` / ``error``), which run_with_progress reads after the
+    thread has finished. Not via queued signals: those are only
+    delivered when the GUI thread's event loop next runs, and a caller
+    that reads the outcome straight after wait() would find nothing
+    (v7.0.1 audit: the steps then went on with neither a result nor an
+    error)."""
+
     progressed = Signal(int, int)
-    succeeded = Signal(object)
-    failed = Signal(str)
 
     def __init__(self, fn, parent=None):
         super().__init__(parent)
         self._fn = fn
+        self.result = None
+        self.error = None
 
     def run(self):
         # Nothing may escape run(): an exception here would be printed to
-        # stderr and the dialog would wait forever.
+        # stderr and the step would go on without a result or an error.
         try:
-            result = self._fn(lambda done, total: self.progressed.emit(int(done), int(total)))
+            self.result = self._fn(
+                lambda done, total: self.progressed.emit(int(done), int(total)))
         except MemoryError:
-            self.failed.emit("Not enough memory for this step.")
+            self.error = "Not enough memory for this step."
         except Exception as exc:
-            self.failed.emit(f"{type(exc).__name__}: {exc}" if not str(exc) else str(exc))
-        else:
-            self.succeeded.emit(result)
+            self.error = f"{type(exc).__name__}: {exc}" if not str(exc) else str(exc)
+        finally:
+            self._fn = None
 
 
 def run_with_progress(parent, title, label, fn):
@@ -328,28 +337,14 @@ def run_with_progress(parent, title, label, fn):
     worker thread as often as it likes (it only emits a signal). With no
     calls the bar stays at 0, which is honest for work of unknown length.
     There is no Cancel: the sorting and writing steps have no unwind
-    path, and a half-written file would be worse than waiting.
+    path, and a half-written file would be worse than waiting. Nor can
+    Escape or the dialog's close button end the wait early
+    (dialog_utils.run_busy).
     """
-    dialog = QProgressDialog(label, None, 0, 100, parent)
-    dialog.setWindowTitle(title)
-    dialog.setWindowModality(Qt.WindowModality.WindowModal)
-    dialog.setMinimumDuration(0)
-    dialog.setAutoClose(False)
-    dialog.setAutoReset(False)
-    dialog.setValue(0)
-    outcome = {"result": None, "error": None}
+    from dialog_utils import run_busy
+
     worker = _Worker(fn, parent)
-
-    def on_progress(done, total):
-        if total > 0:
-            dialog.setValue(max(0, min(100, int(done * 100 / total))))
-
-    worker.progressed.connect(on_progress)
-    worker.succeeded.connect(lambda r: outcome.__setitem__("result", r))
-    worker.failed.connect(lambda m: outcome.__setitem__("error", m))
-    worker.finished.connect(dialog.close)
-    worker.start()
-    dialog.exec()
-    worker.wait()
-    worker.deleteLater()
-    return outcome["result"], outcome["error"]
+    run_busy(parent, title, label, worker)
+    result, error = worker.result, worker.error
+    worker.result = None   # the worker is deleteLater'd; drop its payload now
+    return result, error
