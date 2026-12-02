@@ -14,7 +14,6 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PySide6.QtWidgets import QMessageBox
 
 import gain_match as G
 import gain_match_dialog as D
