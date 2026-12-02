@@ -75,12 +75,13 @@ class GainShiftDialog(QDialog):
         self.resize(1250, 800)
         layout = QVBoxLayout(self)
         intro = QLabel(step_dialog._ch(
-            "Each later file is put back onto the first file's scales before it "
-            "is sorted: its CH0 and CH1 peaks at the lines of the included pairs "
-            "are found and a straight line per detector maps them onto where the "
-            "first file had them. A positive shift means the line sits lower in "
-            "that file than in file 1. A file that cannot be measured is sorted "
-            "uncorrected unless you remove it."))
+            "Each later file is put onto the scale of the gain match's lines "
+            "before it is sorted (the first file's with This run): its CH0 and "
+            "CH1 peaks at the lines of the included pairs are found and a "
+            "straight line per detector maps them onto where the gain match "
+            "has them. A positive shift means the line sits lower in that file "
+            "than in the reference. A file whose lines cannot be found or "
+            "paired is sorted uncorrected unless you remove it."))
         intro.setWordWrap(True)
         layout.addWidget(intro)
         self.status = QLabel("")

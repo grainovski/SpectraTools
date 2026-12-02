@@ -15,26 +15,31 @@ gain drift from file to file.
 - **Show spectra...** (Pairing box): a large window with the CH1 and CH0
   singles the peaks come from and CH0 with the gain-matched CH1 over it.
   Every fitted peak is marked -- pairs in the fit as filled numbered
-  triangles, pairs left out hollow, peaks found but not paired as grey
-  crosses.
+  triangles, pairs left out hollow, and, after **Find and pair peaks**,
+  peaks found but not paired as grey crosses.
 - **Show fit...** (Fit box): the residuals with error bars and the map,
   large, numbered as the table.
 - In both windows a click on a numbered peak or point includes or excludes
   that pair, like its Use box; the fit, the table, the small plots and both
   windows follow at once. Clicks do nothing while zoom or pan is on.
 - **Gain-shift tracking** for a sort of several files (step 3, **Later
-  files: gain shift**). The gain match is still made on the first file.
+  files (*n*): gain shift**). The gain match is still made on the first file.
   With tracking on, **Measure and review...** finds the ticked pairs' lines
   in each later file's singles, in both detectors, and fits one straight
-  line per detector that puts the file back onto the first file's scale.
+  line per detector that puts the file onto the scale of the lines the
+  gain match was made from (the first file's own with **This run**; a
+  calibration run's or the loaded coefficients' run's otherwise, which the
+  first file is taken to share).
   A table and a plot show each file's shift at every line before anything
   is sorted; a file can be sorted uncorrected (untick Use) or removed from
-  the sort, and a file that cannot be measured is shown as failed and
-  sorted uncorrected. Step 5 applies CH0's line and, for CH1, its line and
-  then the gain match as one map, so each event is dithered once; the
-  summed singles are corrected too. The JSON metadata record per file
-  whether it was corrected and both lines (`input_files[].gain_shift`,
-  `gain_shift_tracking`).
+  the sort, and a file whose lines cannot be found or paired is shown as
+  failed and sorted uncorrected. Step 5 applies CH0's line and, for CH1, its line and
+  then the gain match as one map, so each CH1 value is dithered once rather than
+  twice; the summed singles are corrected too. The JSON metadata record,
+  for each later file, whether it was corrected and, if so, both straight
+  lines (`input_files[].gain_shift`; the CH1 line is the shift before the
+  gain match), and whether tracking was on (`gain_shift_tracking`, in a
+  sort of several files).
 
 ### Changed
 

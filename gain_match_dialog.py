@@ -462,8 +462,9 @@ class GainMatchDialog(StepDialog):
         self.track_check.setToolTip(self._ch(
             "The gain match above is made on the first file. With tracking on, "
             "each later file's singles are searched for the included pairs' "
-            "lines, and a straight line per detector puts that file back onto "
-            "the first file's CH0 and CH1 scales before it is sorted."))
+            "lines, and a straight line per detector puts that file onto the "
+            "CH0 and CH1 scales of the lines the gain match was made from (the "
+            "first file's with This run) before it is sorted."))
         self.track_check.toggled.connect(self._on_track_toggled)
         shl.addWidget(self.track_check, 0, 0)
         self.measure_shift_button = QPushButton("Measure and review...")
