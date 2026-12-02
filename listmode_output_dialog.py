@@ -69,6 +69,8 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt
+
+import gain_shift
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout,
@@ -467,6 +469,9 @@ def _meta(session, outcome, compression, compression_y=None):
         # on which every setting was chosen.
         meta["n_files"] = len(outcome.per_file)
         meta["input_files"] = [dict(f) for f in outcome.per_file]
+        # 7.0.2: whether each later file was put back onto the first
+        # file's scales; the per-file maps are in input_files.
+        meta["gain_shift_tracking"] = bool(s.track_gain_shift and not s.gain_skipped)
     return meta
 
 
@@ -503,19 +508,41 @@ def _sort_further_file(session, listmode, progress, pairs=True):
                                   listmode=listmode)
 
 
-def _sort_file_pairs(session, pairs, shape, seeds, progress, base, total):
+def _shift_maps(session, shift, seed):
+    """(x_map, y_map) of a later file whose gain shift is tracked
+    (7.0.2): X through P(D1) in one dithered step, Y through D0 with a
+    dither of its own (gain_shift.Y_SEED_OFFSET)."""
+    nchan = int(session.nchan)
+    x_map = gain_shift.map_with_dither(
+        gain_shift.composed_x_map(session.gain, shift.x.shift), nchan, seed)
+    y_map = gain_shift.map_with_dither(
+        shift.y.shift, nchan, int(seed) + gain_shift.Y_SEED_OFFSET)
+    return x_map, y_map
+
+
+def _sort_file_pairs(session, pairs, shape, seeds, progress, base, total,
+                     shift=None):
     """P and R (MatrixSort each) of one file's pairs, and its counts for
-    the summary and the metadata. `seeds` = (prompt, random) dither."""
+    the summary and the metadata. `seeds` = (prompt, random) dither.
+    `shift` (a gain_shift.FileShift, later files only) puts both axes
+    back onto the first file's scale first (7.0.2)."""
     s = session
     g = int(s.granularity_ps)
     first = base == 0
     prompt_mask = window_mask(pairs.dt, s.prompt_window, g)
     random_mask = window_mask(pairs.dt, s.random_windows, g)
+
+    def maps(seed):
+        if shift is None:
+            return _x_map(s, seed), None
+        return _shift_maps(s, shift, seed)
+    xp, yp = maps(seeds[0])
     P = sort_matrix(pairs.ex, pairs.ey, mask=prompt_mask, shape=shape,
-                    x_map=_x_map(s, seeds[0]))
+                    x_map=xp, y_map=yp)
     progress(base + (40 if first else 90), total)
+    xr, yr = maps(seeds[1])
     R = sort_matrix(pairs.ex, pairs.ey, mask=random_mask, shape=shape,
-                    x_map=_x_map(s, seeds[1]))
+                    x_map=xr, y_map=yr)
     progress(base + (80 if first else 100), total)
     counts = {
         "pairs_in_windows": {"prompt": int(prompt_mask.sum()),
@@ -526,6 +553,9 @@ def _sort_file_pairs(session, pairs, shape, seeds, progress, base, total):
         "seeds": {"gain_dither_prompt": int(seeds[0]),
                   "gain_dither_random": int(seeds[1])},
     }
+    if shift is not None:
+        counts["seeds"]["shift_dither_y_prompt"] = int(seeds[0]) + gain_shift.Y_SEED_OFFSET
+        counts["seeds"]["shift_dither_y_random"] = int(seeds[1]) + gain_shift.Y_SEED_OFFSET
     return P, R, counts
 
 
@@ -543,6 +573,11 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
     shape = (nchan, nchan)
     files = choice.files()
     count = n_files(s)
+    # Every later file's gain shift is checked before anything is sorted
+    # (7.0.2): a missing measurement found after an hour of sorting
+    # would waste the hour.
+    for extra in s.more_files:
+        s.tracked_shift(extra.path)
     sort_units = 100 * count
     total = sort_units + sum(800 if k == "mtx" else 50 for k, _ in files)
     progress(0, total)
@@ -563,13 +598,22 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
                 s, extra.listmode,
                 lambda d, t, base=base: progress(
                     base + (80 * d // max(t, 1)), total))
-        P, R, counts = _sort_file_pairs(s, pairs, shape, file_seeds(seed, index),
-                                        progress, base, total)
+        shift = None if index == 0 else s.tracked_shift(path)
+        seeds = file_seeds(seed, index)
+        P, R, counts = _sort_file_pairs(s, pairs, shape, seeds,
+                                        progress, base, total, shift=shift)
         del pairs                    # one file's pairs in memory at a time
+        if shift is not None and singles is not None:
+            singles = gain_shift.corrected_singles(
+                singles, shift, s.x_channel, s.y_channel, nchan,
+                seeds[0] + gain_shift.SINGLES_SHIFT_SEED_OFFSET)
         counts = dict({"path": None if path is None else str(path),
                        "run_id": file_run_id(path, info),
                        "entries": None if entries is None else int(entries)},
                       **counts)
+        if index > 0 and s.track_gain_shift and not s.gain_skipped:
+            counts["gain_shift"] = gain_shift.to_meta(
+                s.gain_shifts.get(str(path)))
         outcome.per_file.append(counts)
         outcome.n_prompt_pairs += counts["pairs_in_windows"]["prompt"]
         outcome.n_random_pairs += counts["pairs_in_windows"]["random"]

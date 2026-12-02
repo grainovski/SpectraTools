@@ -1,0 +1,291 @@
+"""The gain-shift review of step 3 (7.0.2): one row per later file.
+
+Opened from step 3's "Later files: gain shift" box. It sorts each later
+file's singles (once; they are cached on the session), measures the
+shift of both detectors against the first file with gain_shift, and
+shows the result before anything is sorted:
+
+* a table -- per file, how far each reference line moved in each
+  detector, the straight line that puts it back, and the status -- with
+  a Use box per file (a file whose measurement failed cannot be ticked;
+  it is sorted uncorrected) and Remove file, which drops the file from
+  the sort altogether;
+* a plot of the shift at each line against the file number, CH0 above
+  CH1, so a steady drift and a jump look different at a glance.
+
+Nothing here is applied until the step is left with Next and step 5
+sorts; Remove file takes effect at once (the session's file list is
+changed and the step-5 results are forgotten).
+"""
+
+import os
+
+import numpy as np
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.figure import Figure
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
+
+import gain_shift
+from listmode_session import run_with_progress
+from theme import style_axes
+
+
+def sort_later_singles(session, paths, progress):
+    """{path: Singles} of the later files at `paths`, sorted with step 1's
+    flags and channels (the function step 5 uses, singles only). Runs on
+    a worker; `progress(done, total)` counts files."""
+    from listmode_output_dialog import _sort_further_file
+
+    by_path = {f.path: f for f in session.more_files}
+    out = {}
+    for k, path in enumerate(paths):
+        progress(k, len(paths))
+        singles, _pairs = _sort_further_file(session, by_path[path].listmode,
+                                             None, pairs=False)
+        out[path] = singles
+    progress(len(paths), len(paths))
+    return out
+
+
+class GainShiftDialog(QDialog):
+    """Review of the later files' gain shifts; a modal child of step 3."""
+
+    COLUMNS = ("Use", "File", "CH0 shift at lines (ch)", "CH0 correction",
+               "CH1 shift at lines (ch)", "CH1 correction", "Status")
+
+    def __init__(self, step_dialog):
+        super().__init__(step_dialog)
+        self.step = step_dialog
+        self.session = step_dialog.session
+        self._theme = step_dialog._theme
+        self._updating = False
+        self.setWindowTitle("Gain-Shift Tracking — Later Files")
+        self.setModal(True)
+        self.resize(1250, 800)
+        layout = QVBoxLayout(self)
+        intro = QLabel(step_dialog._ch(
+            "Each later file is put back onto the first file's scales before it "
+            "is sorted: its CH0 and CH1 peaks at the lines of the included pairs "
+            "are found and a straight line per detector maps them onto where the "
+            "first file had them. A positive shift means the line sits lower in "
+            "that file than in file 1. A file that cannot be measured is sorted "
+            "uncorrected unless you remove it."))
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.table = QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels([step_dialog._ch(c) for c in self.COLUMNS])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.itemChanged.connect(self._on_item_changed)
+        layout.addWidget(self.table, 1)
+        self.figure = Figure(figsize=(11.0, 4.5))
+        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.y_axes = self.figure.add_subplot(1, 2, 1)
+        self.x_axes = self.figure.add_subplot(1, 2, 2)
+        layout.addWidget(self.canvas, 1)
+        buttons = QHBoxLayout()
+        self.remeasure_button = QPushButton("Measure all again")
+        self.remeasure_button.setToolTip(
+            "Measure every later file again with step 3's current sensitivity "
+            "and low-channel cutoff (the singles are not sorted again).")
+        self.remeasure_button.clicked.connect(lambda: self.measure(all_files=True))
+        self.remove_button = QPushButton("Remove file from the sort")
+        self.remove_button.clicked.connect(self._on_remove_clicked)
+        self.close_button = QPushButton("Close")
+        self.close_button.setDefault(True)
+        self.close_button.clicked.connect(self.accept)
+        buttons.addWidget(self.remeasure_button)
+        buttons.addWidget(self.remove_button)
+        buttons.addStretch(1)
+        buttons.addWidget(self.close_button)
+        layout.addLayout(buttons)
+        self.refresh()
+
+    # ---------------------------------------------------------- measuring
+
+    def measure_missing(self):
+        """Measure the later files with no measurement against the
+        current gain match."""
+        missing = self.step.unmeasured_files()
+        if missing:
+            return self.measure(paths=missing)
+        self.refresh()
+        return True
+
+    def measure(self, paths=None, all_files=False):
+        """Sort what is not cached and measure `paths` (all later files
+        with all_files). Returns True when every measurement ran (a file
+        whose peaks cannot be paired still counts: it is shown failed)."""
+        s = self.session
+        if all_files or paths is None:
+            paths = [f.path for f in s.more_files]
+        gain = self.step.gain
+        if gain is None:
+            self.status.setText("There is no gain match to measure against.")
+            return False
+        to_sort = [p for p in paths if p not in s.shift_singles]
+        if to_sort:
+            sorted_, error = run_with_progress(
+                self, "Gain-Shift Tracking",
+                f"Sorting the singles of {len(to_sort)} later file(s)...",
+                lambda progress: sort_later_singles(s, to_sort, progress))
+            if error:
+                self.status.setText(f"The later files could not be read: {error}")
+                self.refresh()
+                return False
+            s.shift_singles.update(sorted_)
+        sensitivity = float(self.step.sensitivity.value())
+        cutoff = float(self.step.cutoff.value())
+        for path in paths:
+            s.gain_shifts[path] = gain_shift.measure_file(
+                path, s.shift_singles[path], gain, x_channel=s.x_channel,
+                y_channel=s.y_channel, nchan=int(s.nchan),
+                sensitivity=sensitivity, cutoff=cutoff)
+        self.status.setText(f"{len(paths)} file(s) measured.")
+        self.refresh()
+        return True
+
+    # ------------------------------------------------------------ editing
+
+    def set_use(self, row, use):
+        """Tick or untick file `row`'s Use box, as a click would."""
+        self.table.item(row, 0).setCheckState(
+            Qt.CheckState.Checked if use else Qt.CheckState.Unchecked)
+
+    def _on_item_changed(self, item):
+        if self._updating or item.column() != 0:
+            return
+        files = self.session.more_files
+        row = item.row()
+        if not 0 <= row < len(files):
+            return
+        shift = self.session.gain_shifts.get(files[row].path)
+        if shift is not None and shift.ok:
+            shift.use = item.checkState() == Qt.CheckState.Checked
+        self.refresh()
+
+    def _on_remove_clicked(self):
+        rows = {i.row() for i in self.table.selectedIndexes()}
+        if rows:
+            self.remove_file(min(rows))
+
+    def remove_file(self, row):
+        """Drop later file `row` from the sort, at once."""
+        s = self.session
+        if not 0 <= row < len(s.more_files):
+            return False
+        removed = s.more_files.pop(row)
+        s.gain_shifts.pop(removed.path, None)
+        s.shift_singles.pop(removed.path, None)
+        s.invalidate_from(5)
+        self.status.setText(f"{os.path.basename(removed.path)} removed from the sort.")
+        self.refresh()
+        return True
+
+    # ------------------------------------------------------------ display
+
+    def refresh(self):
+        self._fill_table()
+        self._redraw()
+        self.remove_button.setEnabled(bool(self.session.more_files))
+        self.remeasure_button.setEnabled(bool(self.session.more_files)
+                                         and self.step.gain is not None)
+
+    def _fill_table(self):
+        s = self.session
+        ch = self.step._ch
+        key = gain_shift.reference_key(self.step.gain)
+        self._updating = True
+        try:
+            self.table.setRowCount(len(s.more_files))
+            for row, f in enumerate(s.more_files):
+                shift = s.gain_shifts.get(f.path)
+                current = shift is not None and shift.key == key
+                use = QTableWidgetItem("")
+                flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+                if current and shift.ok:
+                    flags |= Qt.ItemFlag.ItemIsUserCheckable
+                use.setFlags(flags)
+                use.setCheckState(Qt.CheckState.Checked if current and shift.applied
+                                  else Qt.CheckState.Unchecked)
+                self.table.setItem(row, 0, use)
+                if not current:
+                    cells = ("", "", "", "", "Not measured against this gain match")
+                else:
+                    cells = (_shifts_text(shift.y), _map_text(shift.y, ch("CH0")),
+                             _shifts_text(shift.x), _map_text(shift.x, ch("CH1")),
+                             shift.status(ch("CH1"), ch("CH0")))
+                name = QTableWidgetItem(f"{row + 2}: {os.path.basename(f.path)}")
+                name.setToolTip(f.path)
+                self.table.setItem(row, 1, name)
+                for col, text in enumerate(cells, start=2):
+                    item = QTableWidgetItem(text)
+                    item.setToolTip(text)
+                    self.table.setItem(row, col, item)
+        finally:
+            self._updating = False
+
+    def _redraw(self):
+        s = self.session
+        ch = self.step._ch
+        key = gain_shift.reference_key(self.step.gain)
+        for axes, name, attr in ((self.y_axes, ch("CH0"), "y"),
+                                 (self.x_axes, ch("CH1"), "x")):
+            axes.clear()
+            style_axes(axes, self._theme)
+            axes.set_title(f"{name}: shift at each line", fontsize=9)
+            axes.set_xlabel("file", fontsize=8)
+            axes.set_ylabel("first file − this file (channels)", fontsize=8)
+            axes.axhline(0.0, color="gray", lw=0.8)
+            series = {}
+            for row, f in enumerate(s.more_files):
+                shift = s.gain_shifts.get(f.path)
+                if shift is None or shift.key != key:
+                    continue
+                axis = getattr(shift, attr)
+                for centre, d in axis.shifts_at_lines():
+                    series.setdefault(round(centre), []).append((row + 2, d))
+            for k, (centre, points) in enumerate(sorted(series.items())):
+                pts = [(1, 0.0)] + points
+                xs, ys = zip(*pts)
+                axes.plot(xs, ys, "o-", color=f"C{k % 10}", ms=5,
+                          label=f"line at ch {centre}")
+            n = len(s.more_files) + 1
+            axes.set_xlim(0.5, n + 0.5)
+            axes.set_xticks(np.arange(1, n + 1))
+            if series:
+                axes.legend(fontsize=7)
+        self.figure.tight_layout()
+        self.canvas.draw_idle()
+
+
+def _shifts_text(axis):
+    if not axis.ok and not axis.pairs:
+        return ""
+    return ", ".join(f"{d:+.1f} @ {c:.0f}" for c, d in axis.shifts_at_lines())
+
+
+def _map_text(axis, name):
+    if not axis.ok:
+        return "—"
+    a, b = axis.shift.coefficients[:2]
+    return f"{a:+.2f} + {b:.5f}·{name}"

@@ -1,0 +1,365 @@
+"""Gain-shift tracking of a several-file sort (7.0.2).
+
+The core (gain_shift) is checked against singles whose drift is known:
+a later file made from the first one's lines moved by a known gain and
+offset in each detector must come back with that map, a file identical
+to the first with the identity, and a file without the lines must fail
+rather than be fitted. A sort of two synthetic runs whose coincidence
+lines sit at different channels then shows the correction where it
+matters -- both files' coincidences land on one matrix cell -- with the
+untracked sort as the control that must NOT put them together.
+"""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from PySide6.QtWidgets import QMessageBox
+
+import gain_match as G
+import gain_match_dialog as D
+import gain_shift as S
+import listmode_io
+import listmode_operation
+from listmode_output_dialog import OutputChoice, sort_and_write
+from listmode_session import InputFile, ListModeSession
+from listmode_sort import sort_matrix, window_weight
+from synthetic_sdata import coincidence_events, write_sdata
+from test_gain_match_dialog import _spectrum
+
+NCHAN = 16384
+#: The first file: CH0 = P(CH1) with this map; lines across the range.
+TRUTH = [-20.0, 0.95]
+C0 = [1600.0, 2700.0, 4300.0, 6400.0, 9100.0]
+AREAS = [30000.0, 60000.0, 25000.0, 30000.0, 20000.0]
+
+
+def _file_singles(c0, c1, seed):
+    rng = np.random.default_rng(seed)
+    f0 = 50.0 * np.sqrt(np.asarray(c0) / 2700.0)
+    return {0: _spectrum(c0, f0, AREAS, rng), 1: _spectrum(c1, f0 / 0.95, AREAS, rng)}
+
+
+def _ch1_of(c0):
+    return (np.asarray(c0) - TRUTH[0]) / TRUTH[1]
+
+
+@pytest.fixture(scope="module")
+def first():
+    """(singles, gain) of the first file."""
+    singles = _file_singles(C0, _ch1_of(C0), seed=3)
+    gain = G.gain_match(singles[1], singles[0], order=1)
+    return singles, gain
+
+
+#: A later file's drift: its channel = (reference - a) / b, so the map
+#: back is reference = a + b * channel.
+D0_TRUTH = (12.0, 0.994)
+D1_TRUTH = (-25.0, 1.011)
+
+
+def _drifted(seed=4):
+    c0 = (np.asarray(C0) - D0_TRUTH[0]) / D0_TRUTH[1]
+    c1 = (_ch1_of(C0) - D1_TRUTH[0]) / D1_TRUTH[1]
+    return _file_singles(c0, c1, seed)
+
+
+# ---------------------------------------------------------------- core
+
+
+def test_a_known_drift_is_measured_in_both_detectors(first):
+    _singles, gain = first
+    shift = S.measure_file("later.root", _drifted(), gain, nchan=NCHAN, cutoff=300)
+    assert shift.ok and shift.use and shift.applied
+    for axis, truth in ((shift.y, D0_TRUTH), (shift.x, D1_TRUTH)):
+        a, b = axis.shift.coefficients
+        assert b == pytest.approx(truth[1], abs=1e-3)
+        # the map is right where it matters, at the lines
+        for p in axis.pairs:
+            assert axis.shift.map(p.ch1) == pytest.approx(truth[0] + truth[1] * p.ch1, abs=1.0)
+        assert len(axis.shifts_at_lines()) == len(C0)
+    # the largest moved line of CH0 is the top one: 9100 - (9100-12)/0.994
+    assert shift.y.largest_shift() == pytest.approx(
+        abs(9100 - (9100 - 12) / 0.994), abs=1.0)
+
+
+def test_a_file_like_the_first_gets_the_identity(first):
+    singles, gain = first
+    again = _file_singles(C0, _ch1_of(C0), seed=99)   # same lines, new noise
+    shift = S.measure_file("same.root", again, gain, nchan=NCHAN, cutoff=300)
+    assert shift.ok
+    # centroid errors here are 0.13-0.36 channels per file, so a pair
+    # of files differs by up to ~0.5 at one sigma: 1.5 is ~3 sigma
+    for axis in (shift.x, shift.y):
+        assert all(abs(d) < 1.5 for _c, d in axis.shifts_at_lines())
+        assert axis.shift.coefficients[1] == pytest.approx(1.0, abs=3e-4)
+
+
+def test_a_file_without_the_lines_fails_and_is_not_used(first):
+    _singles, gain = first
+    rng = np.random.default_rng(1)
+    flat = {0: rng.poisson(20.0, NCHAN), 1: rng.poisson(20.0, NCHAN)}
+    shift = S.measure_file("flat.root", flat, gain, nchan=NCHAN, cutoff=300)
+    assert not shift.ok
+    assert not shift.use and not shift.applied
+    assert shift.status().startswith("Failed")
+
+
+def test_the_reference_key_follows_the_included_pairs(first):
+    _singles, gain = first
+    key = S.reference_key(gain)
+    assert len(key) == len(C0)
+    gain.pairs[0].included = False
+    try:
+        assert S.reference_key(gain) != key
+        assert len(S.reference_peaks(gain, "y")) == len(C0) - 1
+    finally:
+        gain.pairs[0].included = True
+
+
+def test_composed_x_map_is_p_of_d():
+    gain = G.GainMatch([1.5, 0.93, 2e-6])
+    d = G.GainMatch([-4.0, 1.002])
+    composed = S.composed_x_map(gain, d)
+    x = np.array([0.0, 1000.0, 9000.0])
+    assert composed.order == 2
+    assert composed.map(x) == pytest.approx(gain.map(d.map(x)))
+
+
+def test_sort_matrix_maps_y_too():
+    ex = np.array([10, 20, 30])
+    ey = np.array([100, 200, 300])
+    out = sort_matrix(ex, ey, shape=(400, 50), y_map=lambda e: np.asarray(e) + 5)
+    rows = out.matrix.index // 50
+    assert sorted(rows.tolist()) == [105, 205, 305]
+    off = sort_matrix(ex, ey, shape=(400, 50), y_map=lambda e: np.asarray(e) + 150)
+    assert off.dropped == 1                       # 450 is off the matrix
+
+
+def test_corrected_singles_move_the_lines_and_keep_the_counts(first):
+    singles, gain = first
+    drifted = _drifted()
+    shift = S.measure_file("later.root", drifted, gain, nchan=NCHAN, cutoff=300)
+    out = S.corrected_singles(drifted, shift, 1, 0, NCHAN, seed=7)
+    for ch in (0, 1):
+        assert out[ch].sum() + out.overflow[ch] == drifted[ch].sum()
+    # CH0's strongest line (FWHM 50) comes back to where the first file
+    # had it: mean over +-1.5 FWHM above a straight line through the
+    # window's ends, the same on both spectra
+    window = slice(2625, 2776)
+    x = np.arange(NCHAN)[window]
+
+    def centre(counts):
+        y = counts[window].astype(float)
+        base = np.linspace(y[:5].mean(), y[-5:].mean(), y.size)
+        return np.average(x, weights=np.clip(y - base, 0, None))
+    assert centre(out[0]) == pytest.approx(centre(singles[0]), abs=1.0)
+    # control: uncorrected the line sits at (2700 - 12)/0.994 = 2704.2
+    assert centre(drifted[0]) - centre(singles[0]) > 3.0
+
+
+# ---------------------------------------------------------------- session
+
+
+def test_tracked_shift_rules(first):
+    _singles, gain = first
+    s = ListModeSession(gain=gain)
+    assert s.tracked_shift("x.root") is None            # tracking off
+    s.track_gain_shift = True
+    with pytest.raises(S.GainShiftError):
+        s.tracked_shift("x.root")                       # not measured
+    shift = S.measure_file("x.root", _drifted(), gain, nchan=NCHAN, cutoff=300)
+    s.gain_shifts["x.root"] = shift
+    assert s.tracked_shift("x.root") is shift
+    shift.use = False
+    assert s.tracked_shift("x.root") is None            # user's choice
+    s.gain_skipped = True
+    assert s.tracked_shift("never.root") is None        # nothing to track against
+    s.gain_skipped = False
+    s.invalidate_from(1)
+    assert s.gain_shifts == {} and s.shift_singles == {}
+
+
+# ---------------------------------------------------------------- dialogs
+
+
+def _fake_file(path):
+    return InputFile(SimpleNamespace(path=path, n_entries=0), None)
+
+
+@pytest.fixture
+def tracked_dialog(qapp, first):
+    singles, _gain = first
+    s = ListModeSession(singles=singles)
+    s.more_files = [_fake_file("b.root"), _fake_file("c.root")]
+    # cached singles: the shift dialog then needs no list-mode file
+    s.shift_singles = {"b.root": _drifted(), "c.root": _file_singles(C0, _ch1_of(C0), 5)}
+    dlg = D.GainMatchDialog(s)
+    assert dlg.find_and_pair(), dlg.status.text()
+    dlg._set_order(1)
+    dlg.refit()
+    return dlg
+
+
+def test_step3_shows_the_tracking_box_only_with_later_files(qapp, first, tracked_dialog):
+    assert not tracked_dialog.shift_box.isHidden()
+    one = D.GainMatchDialog(ListModeSession(singles=first[0]))
+    assert one.shift_box.isHidden()
+
+
+def test_tracking_on_without_measurements_blocks_next(tracked_dialog):
+    dlg = tracked_dialog
+    dlg.track_check.setChecked(True)
+    problem = dlg.apply_to_session()
+    assert problem and "not been measured" in problem
+    dlg.track_check.setChecked(False)
+    assert dlg.apply_to_session() is None
+    assert dlg.session.track_gain_shift is False
+
+
+def test_measure_review_use_and_remove(tracked_dialog):
+    dlg = tracked_dialog
+    dlg.track_check.setChecked(True)
+    review = dlg.open_shift_dialog(exec_=False)
+    s = dlg.session
+    assert set(s.gain_shifts) == {"b.root", "c.root"}
+    assert all(sh.ok for sh in s.gain_shifts.values())
+    assert review.table.rowCount() == 2
+    assert "Corrected" in review.table.item(0, 6).text()
+    assert dlg.apply_to_session() is None and s.track_gain_shift
+    # untick file b: it is sorted uncorrected
+    review.set_use(0, False)
+    assert s.gain_shifts["b.root"].use is False
+    assert s.tracked_shift("b.root") is None
+    # remove file c from the sort altogether
+    assert review.remove_file(1)
+    assert [f.path for f in s.more_files] == ["b.root"]
+    dlg._after_shift_dialog()
+    assert "Later files (1)" in dlg.shift_box.title()
+    # a changed gain match makes the measurements stale
+    dlg.set_included(0, False)
+    assert dlg.unmeasured_files() == ["b.root"]
+    assert "not been measured" in dlg.apply_to_session()
+
+
+# ---------------------------------------------------------- large windows
+
+
+def _click(window, axes, x, y, button=1):
+    """A real button-press event at data point (x, y) of `axes`."""
+    from matplotlib.backend_bases import MouseEvent
+    window.canvas.draw()
+    px, py = axes.transData.transform((x, y))
+    event = MouseEvent("button_press_event", window.canvas, px, py, button=button)
+    window.canvas.callbacks.process("button_press_event", event)
+
+
+def test_spectra_window_marks_every_pair_and_a_click_toggles_it(tracked_dialog):
+    dlg = tracked_dialog
+    win = dlg.show_spectra_window()
+    xs, ys, rows = win._markers[win.y_axes]
+    assert rows == list(range(len(dlg.pairs)))
+    assert xs == pytest.approx([p.ch0 for p in dlg.pairs])
+    before = list(dlg.gain.coefficients)
+    _click(win, win.y_axes, xs[2], ys[2])
+    assert dlg.pairs[2].included is False and not dlg.is_included(2)
+    assert dlg.gain.coefficients != before            # refitted
+    # the click on the CH1 spectrum of the same pair puts it back
+    x1, y1, _r = win._markers[win.x_axes]
+    _click(win, win.x_axes, x1[2], y1[2])
+    assert dlg.pairs[2].included is True
+    assert dlg.gain.coefficients == pytest.approx(before)
+    # a click far from every peak changes nothing
+    _click(win, win.y_axes, 15000, 1.0)
+    assert all(p.included for p in dlg.pairs)
+
+
+def test_fit_window_click_excludes_and_table_tick_redraws_it(tracked_dialog):
+    dlg = tracked_dialog
+    win = dlg.show_fit_window()
+    xs, ys, rows = win._markers[win.residual_axes]
+    assert len(rows) == len(dlg.pairs)
+    _click(win, win.residual_axes, xs[0], ys[0])
+    assert dlg.pairs[0].included is False
+    assert dlg.summary.text() in win.summary.text()
+    # a tick in the table reaches the open window
+    dlg.set_included(0, True)
+    _xs, new_ys, _rows = win._markers[win.residual_axes]
+    assert new_ys == pytest.approx(dlg.gain.residuals)
+
+
+def test_a_click_in_zoom_mode_does_not_toggle(tracked_dialog):
+    dlg = tracked_dialog
+    win = dlg.show_fit_window()
+    win.toolbar.zoom()                                # zoom mode on
+    xs, ys, _rows = win._markers[win.map_axes]
+    _click(win, win.map_axes, xs[1], ys[1])
+    assert dlg.pairs[1].included is True
+    win.toolbar.zoom()                                # off again
+    _click(win, win.map_axes, xs[1], ys[1])
+    assert dlg.pairs[1].included is False
+
+
+# ---------------------------------------------------------------- the sort
+
+
+def _run(tmp_path, name, seed, **kw):
+    folder = tmp_path / name / "UNFILTERED"
+    folder.mkdir(parents=True, exist_ok=True)
+    ch, ts, e, fl = coincidence_events(seed=seed, **kw)
+    return write_sdata(str(folder / f"SData_{name}.root"), ch, ts, e, fl, chunks=2)
+
+
+@pytest.mark.parametrize("track", [True, False])
+def test_tracked_files_land_on_one_cell(tmp_path, track):
+    """File A's coincidence is at (CH1 3000, CH0 2000), file B's at
+    (3300, 2100): B drifted. With B's measured correction both land on
+    one cell; untracked (the control) they do not."""
+    G_, MAX = 10_000, 2_000_000
+    prompt, randoms = (-G_, G_), [(-MAX, -500_000), (500_000, MAX)]
+    a = _run(tmp_path, "Run_A", 5)
+    b = _run(tmp_path, "Run_B", 6, start_tick=4_000_000, e0=2100, e1=3300)
+    lms = [listmode_io.open_listmode(p) for p in (a, b)]
+    s = ListModeSession(path=str(a), listmode=lms[0], max_dt_ps=MAX, nchan=NCHAN)
+    s.exclude_flags = listmode_io.default_excluded_flags(lms[0].flag_counts)
+    s.more_files = [InputFile(lms[1], None)]
+    s.singles, s.pairs = listmode_operation.sort_singles_and_pairs(s)
+    s.gain = G.GainMatch([1.5, 0.93], nchan=NCHAN,
+                         pairs=[G.GainPair(3000.0, 0.1, 2000.0, 0.1)])
+    s.prompt_window, s.random_windows = prompt, list(randoms)
+    s.weight, s.n_prompt_bins, s.n_random_bins = window_weight(prompt, randoms, G_, MAX)
+    s.track_gain_shift = track
+    if track:
+        s.gain_shifts[str(b)] = S.FileShift(
+            path=str(b),
+            x=S.AxisShift(shift=G.GainMatch([0.0, 3000.0 / 3300.0])),
+            y=S.AxisShift(shift=G.GainMatch([0.0, 2000.0 / 2100.0])),
+            key=S.reference_key(s.gain))
+    out = sort_and_write(s, OutputChoice(tmp_path / "out", "t", write_mtx=False,
+                                         write_sparse=False))
+    P = out.prompt.matrix
+    cols, rows = P.index % NCHAN, P.index // NCHAN
+    x_a = 1.5 + 0.93 * 3000.0                    # 2791.5: cells 2791 / 2792
+    near_a = (np.abs(cols - x_a) <= 1.0) & (rows == 2000)
+    in_a = int(P.values[near_a].sum())
+    if track:
+        assert in_a >= 2 * 1500 * 0.95           # both files' coincidences
+        assert out.per_file[1]["gain_shift"]["applied"] is True
+        assert out.meta["gain_shift_tracking"] is True
+    else:
+        assert in_a <= 1500 * 1.05               # only file A's
+        assert "gain_shift" not in out.per_file[1]
+
+
+def test_sort_refuses_a_tracked_file_that_was_not_measured(tmp_path):
+    a = _run(tmp_path, "Run_A", 5)
+    b = _run(tmp_path, "Run_B", 6, start_tick=4_000_000)
+    lms = [listmode_io.open_listmode(p) for p in (a, b)]
+    s = ListModeSession(path=str(a), listmode=lms[0], max_dt_ps=2_000_000, nchan=NCHAN)
+    s.more_files = [InputFile(lms[1], None)]
+    s.pairs = SimpleNamespace()
+    s.prompt_window, s.random_windows, s.weight = (-1, 1), [(5, 6)], 1.0
+    s.gain = G.GainMatch([0.0, 1.0])
+    s.track_gain_shift = True
+    with pytest.raises(S.GainShiftError):
+        sort_and_write(s, OutputChoice(tmp_path, "t", write_mtx=False, write_sparse=False))

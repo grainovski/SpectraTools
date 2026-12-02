@@ -988,6 +988,39 @@ that takes its curvature from a low-channel feature can be hundreds of
 channels off at the top of the range while passing through every pair --
 so use order 1, or pairs that reach further, such as a calibration
 run's.</p>
+<p><b>Show spectra...</b> (under Pairing) opens a large window with the
+CH1 and CH0 spectra the peaks come from, one above the other, and below
+them CH0 with the gain-matched CH1 laid over it. Every peak the search
+fitted is marked: a filled triangle numbered as its row in the table is a
+pair in the fit, a hollow one a pair left out, a grey cross a peak that
+was found but not paired. <b>Show fit...</b> (under Fit) opens the
+residuals, with their error bars, and the map, large, with the same
+numbering. In either window a click on a numbered peak or point ticks or
+unticks that pair, exactly as its <b>Use</b> box does: the fit is redone
+and the table, the small plots and both windows follow. A click counts
+only when the window's zoom and pan buttons are off, so zooming never
+changes a tick. Both windows can stay open beside the step while you
+work, and close with it.</p>
+<p><b>Later files: gain shift</b> appears when step 1 has more than one
+file. The gain match is always made on the first file; a later run of
+the same source can see the same lines a few channels away, because a
+detector's gain drifts. With <b>Track the gain shift of files 2-<i>n</i>
+against file 1</b> ticked, <b>Measure and review...</b> sorts each later
+file's singles (once; they are kept for a second measurement), looks in
+each detector for the lines of the ticked pairs, pairs them with the
+first file's by the same rules as <b>Find and pair peaks</b>, and fits a
+straight line per detector that puts the file back onto the first file's
+scale. Peaks below the low-channel cutoff are not used. A table then
+shows, per file, how far each line moved in CH0 and CH1 (positive: the
+line sits lower in that file than in the first), the two straight lines
+and the status, and a plot shows the shift at each line against the file
+number. Untick <b>Use</b> to sort a file uncorrected. A file whose lines
+cannot be found or paired is shown as failed and is sorted uncorrected;
+<b>Remove file from the sort</b> leaves it out instead. Step 5 then sorts
+each corrected file with its CH0 put through its own line, and its CH1
+through its line and then the gain match, as one map, so each event is
+dithered once. Changing the ticks of the gain match after measuring makes
+the measurements stale, and Next asks for them again.</p>
 <p><b>Save coefficients...</b> writes the gain match to a small JSON
 file and <b>Load coefficients...</b> reads one back, so a later run on
 the same set-up can reuse it without finding peaks. <b>Skip gain matching
@@ -1130,7 +1163,11 @@ same <i>w</i>, since the windows are the same for every file. Each file's
 gain dither has its own seed (file <i>i</i>, counting the first as 0:
 seed + 3<i>i</i> for the prompt, seed + 3<i>i</i> + 1 for the random), so
 the result is reproducible and the first file is placed exactly as in a
-one-file sort. The summary first lists each file's prompt and random
+one-file sort. With gain-shift tracking (step 3) a corrected file's Y
+axis has a dither of its own, at the file's two seeds + 500000, and its
+singles are corrected count by count too, so the summed singles are on
+the first file's scales; the JSON files record, per file, whether it was
+corrected and the two straight lines. The summary first lists each file's prompt and random
 pairs, the counts sorted and those dropped, then the totals; both JSON
 files record every input file with its counts and seeds. <b>Send summed
 singles</b>, offered only with several files, adds both detectors'

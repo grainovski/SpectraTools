@@ -119,6 +119,15 @@ class ListModeSession:
     # objects: leaving step 3 again with the same choice (Back from step
     # 4, then Next) does not send them again.
     gain_matched_sent_for: Optional[tuple] = None
+    # Step 3, several files (7.0.2): track the gain shift of each later
+    # file against the first. `gain_shifts` maps a later file's path to
+    # its gain_shift.FileShift (measured against the gain match whose
+    # gain_shift.reference_key it records); `shift_singles` caches each
+    # later file's singles (listmode_sort.Singles) so a re-measurement
+    # with another sensitivity need not read the file again.
+    track_gain_shift: bool = False
+    gain_shifts: dict = field(default_factory=dict)
+    shift_singles: dict = field(default_factory=dict)
 
     # Step 4: time windows, in ps, inclusive; widths and weight from
     # listmode_sort.window_weight.
@@ -168,6 +177,25 @@ class ListModeSession:
         first = [] if self.path is None else [str(self.path)]
         return first + [f.path for f in self.more_files]
 
+    def tracked_shift(self, path):
+        """The gain_shift.FileShift to apply to later file `path` in the
+        sort, or None to sort it as it is.
+
+        None when tracking is off or gain matching was skipped. With
+        tracking on, a file with no measurement, or one measured against
+        another gain match, raises: sorting it silently uncorrected would
+        be the very thing the user asked to avoid (7.0.2)."""
+        if not self.track_gain_shift or self.gain_skipped:
+            return None
+        import gain_shift
+        shift = self.gain_shifts.get(str(path))
+        if shift is None or shift.key != gain_shift.reference_key(self.gain):
+            raise gain_shift.GainShiftError(
+                f"The gain shift of {path} has not been measured against the "
+                f"current gain match; go back to step 3 and measure it, or "
+                f"turn tracking off there.")
+        return shift if shift.applied else None
+
     @property
     def granularity_ps(self):
         return None if self.listmode is None else self.listmode.granularity_ps
@@ -201,9 +229,13 @@ class ListModeSession:
             self.pairs = None
             self.prompt_window = None
             self.random_windows = []
+            # Sorted with step 1's flags and channels (7.0.2).
+            self.shift_singles = {}
         if step <= 2:
             self.gain = None
             self.gain_skipped = False
+            # Measured against the gain match's pairs (7.0.2).
+            self.gain_shifts = {}
         if step <= 4:
             self.weight = None
             self.n_prompt_bins = None

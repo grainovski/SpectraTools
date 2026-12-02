@@ -283,6 +283,12 @@ class GainMatchDialog(StepDialog):
             if session.path else "this run")
         self.source_lines = None
         self.source_path = None
+        # (CH1 peaks, CH0 peaks) of the last Find and pair, for the
+        # spectra window's unpaired markers; None when the pairs came
+        # from elsewhere (a saved file, the session).
+        self.found_peaks = None
+        self.spectra_window = None  # gain_match_views windows, made on demand
+        self.fit_window = None
         self._updating = False
         self._build()
         self.load_from_session()
@@ -357,6 +363,13 @@ class GainMatchDialog(StepDialog):
         self.find_button = QPushButton("Find and pair peaks")
         self.find_button.clicked.connect(self.find_and_pair)
         pl.addWidget(self.find_button, 2, 0, 1, 2)
+        self.show_spectra_button = QPushButton("Show spectra...")
+        self.show_spectra_button.setToolTip(self._ch(
+            "Open a large window with the CH1 and CH0 spectra the peaks come "
+            "from, every fitted peak marked, and CH0 with the gain-matched CH1 "
+            "over it. Click a numbered peak there to include or exclude its pair."))
+        self.show_spectra_button.clicked.connect(self.show_spectra_window)
+        pl.addWidget(self.show_spectra_button, 3, 0, 1, 2)
         top.addWidget(pair_box, 1)
 
         # Fit -----------------------------------------------------------
@@ -389,6 +402,12 @@ class GainMatchDialog(StepDialog):
         row.addWidget(self.save_button)
         row.addWidget(self.load_button)
         fl.addLayout(row, 3, 0, 1, 2)
+        self.show_fit_button = QPushButton("Show fit...")
+        self.show_fit_button.setToolTip(
+            "Open a large window with the residuals and the map. Click a "
+            "point there to include or exclude its pair.")
+        self.show_fit_button.clicked.connect(self.show_fit_window)
+        fl.addWidget(self.show_fit_button, 4, 0, 1, 2)
         top.addWidget(fit_box, 1)
 
         self.status = QLabel("")
@@ -435,6 +454,27 @@ class GainMatchDialog(StepDialog):
         self.skip_label.setVisible(False)
         self.body.addWidget(self.skip_label)
 
+        # Gain-shift tracking of the later files (7.0.2) ---------------
+        n_more = len(self.session.more_files)
+        self.shift_box = QGroupBox(f"Later files ({n_more}): gain shift")
+        shl = QGridLayout(self.shift_box)
+        self.track_check = QCheckBox(self._track_text(n_more))
+        self.track_check.setToolTip(self._ch(
+            "The gain match above is made on the first file. With tracking on, "
+            "each later file's singles are searched for the included pairs' "
+            "lines, and a straight line per detector puts that file back onto "
+            "the first file's CH0 and CH1 scales before it is sorted."))
+        self.track_check.toggled.connect(self._on_track_toggled)
+        shl.addWidget(self.track_check, 0, 0)
+        self.measure_shift_button = QPushButton("Measure and review...")
+        self.measure_shift_button.clicked.connect(self.open_shift_dialog)
+        shl.addWidget(self.measure_shift_button, 0, 1)
+        self.shift_status = QLabel("")
+        self.shift_status.setWordWrap(True)
+        shl.addWidget(self.shift_status, 1, 0, 1, 2)
+        self.body.addWidget(self.shift_box)
+        self.shift_box.setVisible(n_more > 0)
+
         self._update_peak_source_label()
 
     def _fill_source_combo(self):
@@ -463,11 +503,14 @@ class GainMatchDialog(StepDialog):
             self.skip_check.setChecked(False)
             if s.gain is not self.gain:
                 self._show_gain(s.gain, note="The gain match chosen before.")
+        self.track_check.setChecked(bool(s.track_gain_shift))
         self._update_peak_source_label()
         self._update_buttons()
+        self._update_shift_status()
 
     def apply_to_session(self):
         s = self.session
+        s.track_gain_shift = bool(self.track_check.isChecked()) and bool(s.more_files)
         if self.skip_check.isChecked():
             s.gain = None
             s.gain_skipped = True
@@ -479,9 +522,88 @@ class GainMatchDialog(StepDialog):
             message = ("There is no gain match yet. Find and pair the peaks, "
                        "load saved coefficients, or tick Skip gain matching.")
             return f"{why}\n\n{message}" if why else message
+        if s.track_gain_shift:
+            missing = self.unmeasured_files()
+            if missing:
+                return (f"Gain-shift tracking is on, but {len(missing)} later "
+                        f"file(s) have not been measured against this gain "
+                        f"match. Press Measure and review..., or turn "
+                        f"tracking off.")
         s.gain = self.gain
         s.gain_skipped = False
         return None
+
+    # ----------------------------------------------- gain-shift tracking
+
+    def unmeasured_files(self):
+        """Later files with no gain-shift measurement against the current
+        gain match (paths)."""
+        import gain_shift
+        key = gain_shift.reference_key(self.gain)
+        out = []
+        for f in self.session.more_files:
+            shift = self.session.gain_shifts.get(f.path)
+            if shift is None or shift.key != key:
+                out.append(f.path)
+        return out
+
+    def _track_text(self, n_more):
+        files = "file 2" if n_more == 1 else f"files 2–{n_more + 1}"
+        return self._ch(f"Track the gain shift of {files} against file 1 "
+                        f"(CH0 and CH1 each corrected per file)")
+
+    def _on_track_toggled(self, _checked):
+        self._update_buttons()
+        self._update_shift_status()
+
+    def open_shift_dialog(self, exec_=True):
+        """Measure the later files that need it and show the table (a
+        modal child window). Returns the GainShiftDialog."""
+        import gain_shift_dialog
+        dlg = gain_shift_dialog.GainShiftDialog(self)
+        dlg.measure_missing()
+        if exec_:
+            dlg.exec()
+            self._after_shift_dialog()
+        return dlg
+
+    def _after_shift_dialog(self):
+        """The shift dialog may have removed files: retitle the box."""
+        n_more = len(self.session.more_files)
+        self.shift_box.setTitle(f"Later files ({n_more}): gain shift")
+        self.track_check.setText(self._track_text(n_more))
+        self.shift_box.setVisible(n_more > 0)
+        if n_more == 0:
+            self.track_check.setChecked(False)
+        self._update_shift_status()
+
+    def _update_shift_status(self):
+        if not self.session.more_files:
+            self.shift_status.setText("")
+            return
+        if not self.track_check.isChecked():
+            self.shift_status.setText(
+                "Not tracked: the later files are sorted on their own scales, "
+                "with the first file's gain match.")
+            return
+        if self.gain is None:
+            self.shift_status.setText("Make the gain match first; the shifts are "
+                                      "measured against its included pairs.")
+            return
+        missing = self.unmeasured_files()
+        if missing:
+            self.shift_status.setText(
+                f"{len(missing)} of {len(self.session.more_files)} later file(s) "
+                f"not measured against this gain match yet.")
+            return
+        shifts = [self.session.gain_shifts[f.path] for f in self.session.more_files]
+        used = sum(sh.applied for sh in shifts)
+        largest = [v for sh in shifts if sh.applied
+                   for v in (sh.x.largest_shift(), sh.y.largest_shift()) if v is not None]
+        tail = (f"; largest shift at a line {max(largest):.1f} channels"
+                if largest else "")
+        self.shift_status.setText(
+            f"{used} of {len(shifts)} later file(s) will be corrected{tail}.")
 
     # ---------------------------------------------------------- spectra
 
@@ -504,6 +626,7 @@ class GainMatchDialog(StepDialog):
         self._update_peak_source_label()
         self._update_buttons()
         self._redraw()
+        self._refresh_windows()
 
     def _update_peak_source_label(self):
         if self.calibration_radio.isChecked() and self._calibration is not None:
@@ -657,9 +780,11 @@ class GainMatchDialog(StepDialog):
         outcome, error = run_with_progress(
             self, "Gain Matching", "Finding and pairing peaks...", work)
         if error:
+            self.found_peaks = None
             self.set_pairs([], reason=error)
             return False
         p1, p0, paired = outcome
+        self.found_peaks = (p1, p0)
         if not paired.ok:
             self.set_pairs([], reason=paired.reason or "the peaks could not be paired",
                             counts=(len(p1), len(p0)))
@@ -790,6 +915,7 @@ class GainMatchDialog(StepDialog):
         self.pairs = [dataclasses.replace(p) for p in gain.pairs]
         self.pair_reason = None
         self.fit_error = None
+        self.found_peaks = None
         self.gain = gain
         self.linear = None
         self.extrapolation = None
@@ -867,6 +993,43 @@ class GainMatchDialog(StepDialog):
         # ticks, so the controls that would refit are off.
         self.order_combo.setEnabled(not skipped and bool(self.pairs))
         self.cutoff.setEnabled(not skipped and bool(self.pairs))
+        self.show_spectra_button.setEnabled(self.peak_spectra() is not None
+                                            or bool(self.pairs))
+        self.show_fit_button.setEnabled(bool(self.pairs) or self.gain is not None)
+        # Tracking needs a gain match to measure against.
+        self.track_check.setEnabled(not skipped)
+        self.measure_shift_button.setEnabled(
+            not skipped and self.gain is not None and self.track_check.isChecked()
+            and any(p.included for p in self.pairs))
+
+    # ----------------------------------------------------- large windows
+
+    def show_spectra_window(self):
+        """Open (or raise) the large spectra window. Returns it."""
+        import gain_match_views
+        if self.spectra_window is None:
+            self.spectra_window = gain_match_views.SpectraWindow(self)
+        else:
+            self.spectra_window.refresh()
+        self.spectra_window.show()
+        self.spectra_window.raise_()
+        return self.spectra_window
+
+    def show_fit_window(self):
+        """Open (or raise) the large fit window. Returns it."""
+        import gain_match_views
+        if self.fit_window is None:
+            self.fit_window = gain_match_views.FitWindow(self)
+        else:
+            self.fit_window.refresh()
+        self.fit_window.show()
+        self.fit_window.raise_()
+        return self.fit_window
+
+    def _refresh_windows(self):
+        for window in (self.spectra_window, self.fit_window):
+            if window is not None and not window.isHidden():
+                window.refresh()
 
     # ---------------------------------------------------------- display
 
@@ -875,6 +1038,8 @@ class GainMatchDialog(StepDialog):
         self._update_summary()
         self._update_buttons()
         self._redraw()
+        self._refresh_windows()
+        self._update_shift_status()
 
     def _fill_table(self):
         self._updating = True

@@ -458,15 +458,18 @@ class MatrixSort(NamedTuple):
     dropped: int
 
 
-def sort_matrix(ex, ey, mask=None, shape=(NCHAN, NCHAN), x_map=None):
+def sort_matrix(ex, ey, mask=None, shape=(NCHAN, NCHAN), x_map=None, y_map=None):
     """Sparse int64 counts of the pairs selected by `mask`, at row ey,
     column ex (the app's [y][x]; X = CH1, Y = CH0 by default).
 
     `x_map`, if given, maps the selected X energies to integer channels
     -- gain matching CH1 onto CH0 plugs in here, with its dithering. It is
-    applied to the selected pairs only. Entries outside the shape are
-    dropped and counted rather than clipped onto the edge, where they
-    would pile up as a false ridge. Never builds a dense array.
+    applied to the selected pairs only. `y_map` does the same for Y: a
+    later file of a several-file sort whose gain shift is tracked (7.0.2)
+    has its Y channels put back onto the first file's scale here. Entries
+    outside the shape are dropped and counted rather than clipped onto
+    the edge, where they would pile up as a false ridge. Never builds a
+    dense array.
     """
     ex = np.asarray(ex)
     ey = np.asarray(ey)
@@ -475,9 +478,14 @@ def sort_matrix(ex, ey, mask=None, shape=(NCHAN, NCHAN), x_map=None):
         ex, ey = ex[mask], ey[mask]
     if x_map is not None:
         ex = np.asarray(x_map(ex))
+    if y_map is not None:
+        ey = np.asarray(y_map(ey))
     if ex.dtype.kind == "f":
         if np.any(ex != np.floor(ex)):
             raise SortError("The X energy map must return whole channel numbers.")
+    if ey.dtype.kind == "f":
+        if np.any(ey != np.floor(ey)):
+            raise SortError("The Y energy map must return whole channel numbers.")
     ex = ex.astype(np.int64)
     ey = ey.astype(np.int64)
     nrows, ncols = int(shape[0]), int(shape[1])
