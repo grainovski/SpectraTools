@@ -4,6 +4,83 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [7.0.4] - 2026-12-02
+
+Sort List-Mode γγ Data no longer blocks the main window, every plot of
+it zooms, and each sort leaves a plain-text log of its settings.
+(7.0.3 was a test build only; its changes are listed here.)
+
+### Added
+
+- **Sort settings log.** Every sort that runs to the end (step 5 of Sort
+  List-Mode γγ Data), even one where writing a file fails, appends a plain-text record of the sort to `<base>_sort_log.txt`
+  in the output folder: date, SpectraTools version, input files,
+  detectors, excluded flags, pairing range, gain-match coefficients and
+  peak pairs, each later file's gain shift and whether it was used, the
+  time windows and w, rebin and compression factors, files written with
+  their sizes (or the error), pair counts, totals, seeds and the
+  gain-matched singles sent to the main window (by this sort, or by step
+  3). Every number the JSON metadata also holds is taken from it, so the
+  two cannot disagree; the log adds the settings the JSON does not record.
+  Earlier sorts of the same base stay above, so it is a history. A log
+  that cannot be written never fails the sort; the summary says why.
+
+- **Zoom on every plot of Sort List-Mode γγ Data**: the singles (step 2),
+  the gain-match plot and its Show spectra... and Show fit... windows
+  (step 3), the gain-shift review and the time-difference plot (step 4).
+  Each has the toolbar (Home, Back, Forward, Pan, Zoom to rectangle), and
+  the mouse wheel zooms the horizontal axis about the cursor (up in, down
+  out, never past the full range). The horizontal zoom is kept when a plot
+  is redrawn after a refit or a ticked pair (the vertical range is drawn in
+  full again); Home returns to the full view. A click on
+  a peak picks it only while neither Pan nor Zoom is on. Step 3's plot
+  area (its three plots together) keeps at least 380 pixels of height
+  under the toolbar, and each step opens at its natural size (step 2 at
+  its own), no larger than 90% of the screen unless its minimum size needs
+  more.
+
+### Changed
+
+- **The main window can be used while Sort List-Mode γγ Data is open.**
+  Its steps used to block every other window until the sort was
+  finished or cancelled; now the spectra, matrix panels and menus can be
+  used alongside it -- also while a progress bar is running (pairing,
+  gain matching the singles, sorting and writing) and while the
+  gain-shift review is open (both now block at most the sort's own
+  window). The
+  step windows no longer stay on top of the main window: click a window
+  to bring it forward. Starting a second sort while one is open says so
+  and brings the open step forward instead; quitting asks before
+  cancelling an open sort, and while a sort job is still running it
+  refuses to quit and says so (the job cannot be stopped half-way) -- quit
+  again when it has finished.
+
+- **Send summed singles** (step 5 of Sort List-Mode γγ Data, several
+  files) now sends the summed singles **gain-matched**: the Y detector
+  (CH0 by default) as the gain reference and X mapped onto its scale (raw
+  when step 3 skipped the gain match) -- the same two spectra the
+  sort sends by itself, which it replaces rather than duplicates. Until
+  now it sent both detectors' summed singles unmatched, so CH1 sat on its
+  own gain beside CH0 and the summed spectra looked as if the gain
+  matching had failed.
+
+### Fixed
+
+- **A maximized matrix panel gives its height to the projection.** On a
+  matrix with the "Variance: P + w²R" label (background-subtracted
+  sorts), maximizing the panel shared the extra height between the plot
+  and the button row and toolbar, which drifted down the window with
+  empty space around them. The plot now takes all of it. The calibration
+  and efficiency windows had the same layout and get the same fix.
+
+
+- **Measure and review...** (step 3, gain-shift tracking) did nothing when
+  pressed: the button's click handed its "checked" flag to the window as
+  "do not show", so the review window never opened and the status line
+  under the button never changed. It now opens the review window every time. The
+  7.0.2 tests had called the function directly, never through the
+  button; a new test presses the button itself.
+
 ## [7.0.2] - 2026-12-02
 
 Step 3 of Sort List-Mode γγ Data (gain matching) gets two large windows

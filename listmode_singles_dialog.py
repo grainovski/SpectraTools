@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
 )
 
+import plot_zoom
 import theme
 from listmode_input_dialog import format_ps
 from listmode_session import StepDialog, step_title
@@ -59,6 +60,8 @@ class ListModeSinglesDialog(StepDialog):
         self.figure = Figure(figsize=(7.0, 4.0))
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.axes = self.figure.add_subplot(1, 1, 1)
+        self.toolbar = plot_zoom.add_toolbar(self, self.canvas, self._theme)
+        self.body.addWidget(self.toolbar)
         self.body.addWidget(self.canvas, 1)
 
         self.summary_label = QLabel()
@@ -95,6 +98,10 @@ class ListModeSinglesDialog(StepDialog):
 
     # ------------------------------------------------------------ display
     def _plot(self, *_):
+        with plot_zoom.keep_x_zoom(self.toolbar):
+            self._draw()
+
+    def _draw(self):
         ax = self.axes
         ax.clear()
         singles = self.session.singles

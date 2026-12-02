@@ -26,9 +26,9 @@ spectra to the main window) and ``open_matrix`` (open a matrix panel).
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
-from PySide6.QtCore import QThread, Qt, Signal
+from PySide6.QtCore import QEventLoop, QThread, Qt, Signal
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QMessageBox, QPushButton,
+    QApplication, QDialog, QHBoxLayout, QMessageBox, QPushButton,
     QVBoxLayout,
 )
 
@@ -253,6 +253,56 @@ class ListModeSession:
             self.summed_singles = None
 
 
+#: The step dialog on screen now, if any (StepDialog.exec sets it): lets
+#: the main window bring an open sort to the front instead of starting a
+#: second one.
+_active_step = None
+
+
+def active_step():
+    """The step dialog being shown now, or None."""
+    return _active_step
+
+
+#: The largest share of the screen a step opens at.
+SCREEN_SHARE = 0.9
+
+
+def fit_to_screen(window):
+    """Open `window` at its natural size, but no larger than SCREEN_SHARE
+    of the available screen. Qt's own first-show sizing (adjustSize)
+    caps a top-level at TWO THIRDS of the screen, which squeezed step 3
+    -- natural height ~1000 px -- until its plots, the one stretchable
+    part, were a strip 116 px high (7.0.3, "this is also unusable")."""
+    screen = window.screen() or QApplication.primaryScreen()
+    # A window that chose its own size (resize() before showing) keeps it,
+    # capped to the screen; otherwise its natural size.
+    hint = (window.size() if window.testAttribute(Qt.WidgetAttribute.WA_Resized)
+            else window.sizeHint())
+    if screen is None or not hint.isValid():
+        window.adjustSize()
+        return
+    avail = screen.availableGeometry()
+    least = window.minimumSizeHint()
+    width = max(min(hint.width(), int(avail.width() * SCREEN_SHARE)), least.width())
+    height = max(min(hint.height(), int(avail.height() * SCREEN_SHARE)), least.height())
+    window.resize(width, height)
+
+
+def place_over(window, owner):
+    """Size the top-level `window` for the screen (fit_to_screen) and
+    centre it over `owner` (a parentless window otherwise opens wherever
+    the window manager puts it, far from the main window it belongs to).
+    No centring when there is no visible owner."""
+    fit_to_screen(window)
+    if owner is None or not owner.isVisible():
+        return
+    frame = owner.frameGeometry()
+    geometry = window.frameGeometry()
+    geometry.moveCenter(frame.center())
+    window.move(geometry.topLeft())
+
+
 class StepDialog(QDialog):
     """Base for the five steps: Back / Next / Cancel and step_result.
 
@@ -264,14 +314,26 @@ class StepDialog(QDialog):
     then calls ``apply_to_session``; if that returns an error message the
     dialog stays open and shows it, otherwise the dialog closes with NEXT.
     An exception from either hook is shown, never swallowed.
+
+    The main window stays usable while a step is open (7.0.3, the user's
+    "allow the main window to be used while the sorting window is
+    active"). So a step is a PARENTLESS, non-modal top-level, like the
+    matrix panels: an owned window would sit permanently above the main
+    window on Windows, and anything window-modal to it (the progress
+    dialogs, the gain-shift review) would block its owner chain -- the
+    main window -- as well. `parent` (the main window) is kept as
+    ``main_window``: the step is placed over it, and the subclasses read
+    their theme from it. exec() still waits for the step to close, in a
+    local event loop, so the controller is unchanged.
     """
 
     def __init__(self, session, title, parent=None, first=False):
-        super().__init__(parent)
+        super().__init__(None)
+        self.main_window = parent
         self.session = session
         self.step_result = CANCEL
         self.setWindowTitle(title)
-        self.setModal(True)
+        self.setWindowModality(Qt.WindowModality.NonModal)
         outer = QVBoxLayout(self)
         self.body = QVBoxLayout()
         outer.addLayout(self.body, 1)
@@ -304,6 +366,31 @@ class StepDialog(QDialog):
         (apply_to_session, then close with NEXT) or False to stay on this
         step, having done whatever the press means here."""
         return True
+
+    # Showing -------------------------------------------------------------
+    def exec(self):
+        """Show the step over the main window and wait until it closes,
+        WITHOUT blocking any other window: QDialog.exec() always makes a
+        dialog application-modal, so the wait is a local event loop that
+        only this dialog's ``finished`` ends. Returns the QDialog result."""
+        global _active_step
+        place_over(self, self.main_window)
+        loop = QEventLoop()
+        self.finished.connect(loop.quit)
+        previous, _active_step = _active_step, self
+        try:
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            if self.isVisible():
+                loop.exec()
+        finally:
+            _active_step = previous
+            try:
+                self.finished.disconnect(loop.quit)
+            except (RuntimeError, TypeError):
+                pass
+        return self.result()
 
     # Buttons -------------------------------------------------------------
     def _on_back(self):

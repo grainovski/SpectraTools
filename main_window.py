@@ -457,6 +457,9 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         # singles, 7.0.1), by tag, kept across sort sessions: a later send
         # with the same tag (same run and channels) replaces them.
         self._listmode_sent = {}
+        # A list-mode sort's steps are on screen (7.0.3: they no longer
+        # block this window, so a second one could otherwise be started).
+        self._listmode_running = False
         self._theme = self.settings.theme()
         self._apply_theme(self._theme)
 
@@ -526,6 +529,30 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         # reintroduce exactly that hang, silently. list(...) copies first
         # because closing a window mutates the collections behind it --
         # MatrixPanel.closeEvent removes itself from _matrix_panels.
+        #
+        # A list-mode sort no longer blocks this window (7.0.3). Its steps
+        # are closed below like any other window (which cancels the sort),
+        # but a sort job behind a progress bar -- pairing, sorting, writing
+        # -- runs on a worker thread that cannot be stopped and goes on
+        # writing files, so quitting waits for it. (Other jobs, e.g. a
+        # matrix panel's Rebin..., have always been abandoned on close:
+        # their panel closes and the result is dropped.)
+        from dialog_utils import busy_depth
+
+        if self._listmode_running and busy_depth() > 0:
+            QMessageBox.information(
+                self, "SpectraTools",
+                "A list-mode sort is still running. Quit when it has "
+                "finished.")
+            event.ignore()
+            return
+        if self._listmode_running and QMessageBox.question(
+                self, "SpectraTools",
+                "A list-mode sort is open. Cancel it and quit?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            event.ignore()
+            return
         for widget in list(QApplication.topLevelWidgets()):
             if widget is not self and widget.isWindow() and widget.isVisible():
                 widget.close()
@@ -2078,8 +2105,21 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         spectrum here, so auto-logged fits land beside the run.
         """
         from listmode_operation import TITLE, run_listmode_operation
-        from listmode_session import ListModeSession
+        from listmode_session import ListModeSession, active_step
 
+        # The main window stays usable during a sort (7.0.3), so its menu
+        # and File > Open can ask for a second one while the first is on
+        # screen: bring that one forward instead of nesting another.
+        if self._listmode_running:
+            step = active_step()
+            if step is not None and step.isVisible():
+                step.showNormal()
+                step.raise_()
+                step.activateWindow()
+            QMessageBox.information(
+                self, TITLE, "A list-mode sort is already open. Finish or "
+                "cancel it before starting another.")
+            return None
         session = ListModeSession()
         # What tagged sends added (the gain-matched singles, 7.0.1), shared
         # by every session of this window: the tag names the run and the
@@ -2092,6 +2132,7 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         session.open_matrix = (
             lambda name, matrix, axes, variance=None: self._open_listmode_matrix(
                 name, matrix, axes, session, variance=variance))
+        self._listmode_running = True
         try:
             first = open_path or (open_paths[0] if open_paths else None)
             return run_listmode_operation(
@@ -2100,6 +2141,8 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         except Exception as exc:  # a slot must never swallow it
             QMessageBox.critical(self, TITLE, f"{type(exc).__name__}: {exc}")
             return None
+        finally:
+            self._listmode_running = False
 
     @staticmethod
     def _listmode_output_path(name, session, ext):

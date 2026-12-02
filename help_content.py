@@ -861,6 +861,24 @@ unchanged (a different list starts them from the defaults again). Step 3 keeps o
 ticks and order; the peak source, the source file, the sensitivity and
 the cutoff start afresh. <b>Cancel</b> (or Escape) ends the operation at
 any step.
+The main window stays usable while the steps are open (since 7.0.4): you
+can look at, zoom and fit the spectra the sort has sent, open matrices
+and use the menus, also while a progress bar is running and while the
+gain-shift review is open, which block at most the sort's own window. The
+steps do not stay on top of the main window; click one to bring it
+forward. Only one sort can be open at a time: starting another says so and
+brings the open step forward. Quitting SpectraTools asks before cancelling
+an open sort; while a sort job is still running it refuses to quit and says
+so (the job cannot be stopped half-way) -- quit again when it has finished.
+Every plot of the sort can be zoomed (since 7.0.4): the singles (step 2),
+the gain-match plot, <b>Show spectra...</b> and <b>Show fit...</b> (step 3),
+the gain-shift review and the time-difference plot (step 4) each have the
+plot toolbar (Home, Back, Forward, Pan, Zoom to rectangle), and the mouse
+wheel zooms the horizontal axis about the cursor -- up zooms in, down out,
+never past the full range. A redraw (a refit, a ticked pair) keeps the
+horizontal zoom, while the vertical range is drawn in full again; Home
+returns to the full view. While Pan or Zoom is switched on, a click on
+a peak does not pick it.
 Nothing is written to disk before you press <b>Sort and Save</b> in step
 5 -- apart from gain coefficients you choose to save in step 3 -- so
 cancelling earlier leaves nothing behind; files Sort and Save has already
@@ -1157,6 +1175,21 @@ the cells, with its square root, stored in each JSON but not in the .mtx --
 and each file written with its size. The button now
 reads <b>Finish</b>; changing an option turns it back into Sort and Save,
 to write again.</p>
+<p><b>Settings log</b> (since 7.0.4): every sort that runs to the end (even
+if writing a file fails) also appends a
+plain-text record of the sort to <b><i>base</i>_sort_log.txt</b> in the
+output folder -- the date, the SpectraTools version, the input files,
+detectors, excluded flags and pairing range, the gain-match coefficients
+and peak pairs, each later file's gain shift and whether it was used, the
+time windows and <i>w</i>, the rebin and compression factors, the files
+written with their sizes (or the error that stopped the writing), the pair
+counts, the totals, the seeds and the gain-matched singles sent to the main
+window (by this sort, or by step 3). Every number the JSON metadata also
+holds is taken from it, so the two cannot disagree; the log adds the
+settings the JSON does not record. A later sort of the same base
+name is added below the earlier ones, so the file is a history of that
+base. The summary shows where the log went; if it could not be written, the
+sort and its files still stand and the summary says why.</p>
 <p><b>With several files</b>, Sort and Save reads, pairs and sorts each
 further file in turn with the settings of steps 1-4 (apart from the
 first file's pairs, which step 1 already holds, only one further file's
@@ -1173,18 +1206,20 @@ one scale; the JSON files record, for each later file, whether it was
 corrected and, if it was, its two straight lines (the CH1 line before the
 gain match), and whether tracking was on. The summary first lists each file's prompt and random
 pairs, the counts sorted and those dropped, then the totals; both JSON
-files record every input file with its counts and seeds. <b>Send summed
-singles</b>, offered only with several files, adds both detectors'
-singles summed over all files (ADC channels, the same flag exclusions)
-to the spectrum list, named after the first run with "(<i>n</i> files
-summed)"; step 2's Send to main window gives the first file's alone.
-Besides these, as soon as a sort of several files finishes, the singles
-summed over all of them go to the main window by themselves, as in step 3:
-CH0's as they are and CH1's gain-matched (as they are, when gain matching
-was skipped), named as in step 3 with _<i>n</i>_files_summed added. The
-line under the buttons begins <b>Added to the main window:</b>, names
-them and says what the gain map dropped; sorting the same files again,
-in this Sort List-Mode γγ Data or a later one, replaces them.</p>
+files record every input file with its counts and seeds. As soon as a
+sort of several files finishes, the singles summed over all of them go to
+the main window by themselves, as in step 3: CH0's as they are and CH1's
+gain-matched (as they are, when gain matching was skipped), named as in
+step 3 with _<i>n</i>_files_summed added, so the summed spectra are
+matched like the matrix. The line under the buttons begins <b>Added to
+the main window:</b>, names them (each ending "(<i>n</i> files summed)") and
+says what the gain map dropped;
+sorting the same files again, in this Sort List-Mode γγ Data or a later
+one, replaces them. <b>Send summed singles</b>, offered only with several
+files, sends the same two gain-matched spectra again, replacing them --
+use it to bring one back after closing it. (Before 7.0.4 it sent both
+detectors' summed singles unmatched.) The first file's own singles, raw,
+come from step 2's Send to main window.</p>
 <p><b>Open result</b> opens S in a Matrix panel at the binning chosen
 under Files, with its variance (the panel shows <b>Variance: P +
 w²R</b>). The panel is named after the JSON file that holds that matrix

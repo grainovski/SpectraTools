@@ -245,11 +245,15 @@ def test_summed_singles_cover_every_file_with_the_same_exclusions(qapp, tmp_path
     assert not np.array_equal(s.singles[0], singles[0])
 
 
-def test_step5_sends_the_summed_singles(qapp, tmp_path, runs, monkeypatch):
+def test_step5_sends_the_summed_singles_gain_matched(qapp, tmp_path, runs, monkeypatch):
+    """7.0.3 (user: "the summed spectra in the end should be matched"):
+    Send summed singles re-sends the GAIN-MATCHED summed pair the sort
+    sent by itself -- same names, same counts, same replace tag -- not
+    both detectors raw, which left CH1 on its own gain beside CH0."""
     monkeypatch.setattr(lod.QMessageBox, "warning", lambda *a, **k: None)
     s = _session([runs[0][0], runs[1][0]])
-    sent = []
-    s.send_spectra = sent.extend
+    calls = []
+    s.send_spectra = lambda spectra, **kw: calls.append((list(spectra), kw))
     d = ListModeOutputDialog(s)
     assert not d.send_singles_button.isHidden()
     assert not d.send_singles_button.isEnabled()      # nothing sorted yet
@@ -257,23 +261,31 @@ def test_step5_sends_the_summed_singles(qapp, tmp_path, runs, monkeypatch):
     d.mtx_check.setChecked(False)
     assert d.base_edit.text() == "Run_A_2files_gg_sub"
     assert d.sort_and_save()
+    assert len(calls) == 1                            # the sort's own send
+    auto, auto_kw = calls[0]
     assert d.send_singles_button.isEnabled()
     d.send_singles_button.click()
-    assert [name for name, _ in sent] == [
-        "Run_A CH0 singles (2 files summed)", "Run_A CH1 singles (2 files summed)"]
+    assert len(calls) == 2
+    sent, kw = calls[1]
+    assert [n for n, _ in sent] == [n for n, _ in auto] == [
+        "Run_A CH0 singles (gain reference) (2 files summed)",
+        "Run_A CH1 singles gain-matched to CH0 (2 files summed)"], sent
+    for (_n, a), (_m, b) in zip(sent, auto):
+        np.testing.assert_array_equal(a, b)
+    assert kw["replace"] == auto_kw["replace"]       # replaces, no duplicate
+    # Y is the summed reference as it is; X is the summed X put through
+    # the gain map with the singles' dither -- not the raw summed X.
     np.testing.assert_array_equal(sent[0][1], s.summed_singles[0])
+    want, _below, _above = s.gain.map_histogram(
+        np.asarray(s.summed_singles[1]), seed=DEFAULT_SEED + lod.SINGLES_SEED_OFFSET,
+        nchan=NCHAN)
+    np.testing.assert_array_equal(sent[1][1], want)
+    assert not np.array_equal(sent[1][1], s.summed_singles[1])   # control
     assert "Sent:" in d.sent_label.text()
     text = d.summary_label.text()
     assert "2 files, each sorted on its own" in text
     assert "SData_Run_A.root (reference)" in text and "SData_Run_B.root" in text
     assert "Summed over all files:" in text
-    # The channel names follow step 1's choice (no fixed CH1 / CH0).
-    s2 = _session([runs[0][0], runs[1][0]])
-    s2.summed_singles = s.summed_singles
-    s2.x_channel, s2.y_channel = 0, 1
-    names = [n for n, _ in ListModeOutputDialog(s2).summed_singles_names()]
-    assert names == ["Run_A CH0 singles (2 files summed)",
-                     "Run_A CH1 singles (2 files summed)"]
 
 
 def test_one_file_has_no_send_summed_singles(qapp, tmp_path, runs):

@@ -133,7 +133,7 @@ def test_sort_and_save_writes_every_ticked_format_exactly(qapp, tmp_path, no_dia
     sparse = tmp_path / "Run_A_gg_sub.json"
     dense = tmp_path / "Run_A_gg_sub_x4.json"
     assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == sorted(
-        [mtx.name, sparse.name, dense.name])
+        [mtx.name, sparse.name, dense.name, "Run_A_gg_sub_sort_log.txt"])
 
     # .mtx: the stochastically rounded S, seed + 2.
     expected_int = to_dense(stochastic_round(S, seed=DEFAULT_SEED + 2))
@@ -186,8 +186,8 @@ def test_only_ticked_files_are_written(qapp, tmp_path, no_dialogs):
     d.folder_edit.setText(str(tmp_path))
     d.mtx_check.setChecked(False)
     assert d.sort_and_save()
-    files = [p.name for p in tmp_path.iterdir() if p.is_file()]
-    assert files == ["Run_A_gg_sub.json"]
+    files = sorted(p.name for p in tmp_path.iterdir() if p.is_file())
+    assert files == ["Run_A_gg_sub.json", "Run_A_gg_sub_sort_log.txt"]
     _P, _R, S, _np, _nr = expected_matrices(s)
     m, meta, _axes = load_json_matrix_with_meta(str(tmp_path / files[0]))
     np.testing.assert_array_equal(m, to_dense(S))
@@ -260,7 +260,8 @@ def test_failed_writer_leaves_nothing_claimed(qapp, tmp_path, no_dialogs, monkey
     assert not d.sort_and_save()
     assert "disk full" in no_dialogs["warning"][-1]
     names = sorted(p.name for p in tmp_path.iterdir() if p.is_file())
-    assert names == ["Run_A_gg_sub.mtx"]       # neither .json nor .partial
+    # Neither .json nor .partial; the settings log records the failure.
+    assert names == ["Run_A_gg_sub.mtx", "Run_A_gg_sub_sort_log.txt"]
     assert s.written == [str(tmp_path / "Run_A_gg_sub.mtx")]
     assert d.next_button.text() == "Sort and Save"
 

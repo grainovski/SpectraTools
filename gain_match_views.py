@@ -27,12 +27,12 @@ stay usable and on top of it, and close with it.
 """
 
 import numpy as np
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QVBoxLayout
 
-import theme
+import plot_zoom
 from theme import style_axes
 
 #: How close (in screen pixels) a click must land to a marker to pick it.
@@ -81,8 +81,7 @@ class _View(QDialog):
         layout = QVBoxLayout(self)
         self.figure = Figure(figsize=(12.0, 8.5))
         self.canvas = FigureCanvasQTAgg(self.figure)
-        self.toolbar = NavigationToolbar2QT(self.canvas, self)
-        theme.style_nav_toolbar_palette(self.toolbar, dialog._theme)
+        self.toolbar = plot_zoom.add_toolbar(self, self.canvas, dialog._theme)
         self.controls = QHBoxLayout()
         layout.addWidget(self.toolbar)
         layout.addLayout(self.controls)
@@ -93,8 +92,7 @@ class _View(QDialog):
         self.canvas.mpl_connect("button_press_event", self._on_press)
 
     def _toolbar_idle(self):
-        mode = getattr(self.toolbar, "mode", "")
-        return getattr(mode, "value", mode) in ("", None)
+        return plot_zoom.toolbar_idle(self.toolbar)
 
     def _on_press(self, event):
         if event.button != 1 or not self._toolbar_idle():
@@ -114,7 +112,12 @@ class _View(QDialog):
     def pick(self, event):  # pragma: no cover - overridden
         return None
 
-    def refresh(self):  # pragma: no cover - overridden
+    def refresh(self):
+        """Redraw from the dialog's state, keeping each plot's x zoom."""
+        with plot_zoom.keep_x_zoom(self.toolbar):
+            self._draw()
+
+    def _draw(self):  # pragma: no cover - overridden
         pass
 
 
@@ -177,7 +180,7 @@ class SpectraWindow(_View):
         axes.set_xlim(0, counts.size - 1)
         self._markers[axes] = (xs, ys, rows)
 
-    def refresh(self):
+    def _draw(self):
         d = self.dialog
         log = self.log_check.isChecked()
         self._markers = {}
@@ -240,7 +243,7 @@ class FitWindow(_View):
                 return rows[k]
         return None
 
-    def refresh(self):
+    def _draw(self):
         import gain_match_dialog
         d = self.dialog
         g = d.gain

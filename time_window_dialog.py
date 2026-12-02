@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
     QPushButton, QRadioButton, QVBoxLayout, QWidget,
 )
 
+import plot_zoom
 import theme
 from fit_mode import is_bare_key_event
 from listmode_session import StepDialog, step_title
@@ -300,6 +301,7 @@ class TimeWindowDialog(StepDialog):
         self._figure.tight_layout()
         self.toolbar = NavigationToolbar2QT(self.canvas, self)
         theme.style_nav_toolbar_palette(self.toolbar, self._theme)
+        plot_zoom.connect_wheel_zoom(self.canvas, self.toolbar)
         self.body.addWidget(self.toolbar)
         self.body.addWidget(self.canvas, 1)
         self._keys = _HeldKeyFilter(self.canvas)

@@ -69,6 +69,7 @@ from PySide6.QtWidgets import (
 
 import gain_match
 import peak_search
+import plot_zoom
 from bundled_sources import bundled_source_files, bundled_sources_dir
 from histogram_io import ParseError
 from listmode_session import StepDialog, run_with_progress, step_title
@@ -90,6 +91,10 @@ from theme import style_axes
 #: channel ~400). It only sets the starting ticks; the user can tick any
 #: pair back or move the cutoff, which re-applies the default ticks.
 DEFAULT_LOW_CUTOFF = 300
+
+#: The plots' floor, in pixels: room for three readable plots under the
+#: zoom toolbar.
+MIN_PLOT_HEIGHT = 380
 
 #: Order labels in the combo, index = order - 1.
 ORDER_LABELS = ("1 (linear)", "2 (quadratic)")
@@ -427,12 +432,25 @@ class GainMatchDialog(StepDialog):
         middle.addWidget(self.table, 1)
 
         self.figure = Figure(figsize=(9.0, 6.0))
+        # "tight" re-fits the three plots' labels on every draw, a resize
+        # of the window included; one tight_layout() after a redraw left
+        # them overlapping once the window was resized (7.0.3).
+        self.figure.set_layout_engine("tight")
         self.canvas = FigureCanvasQTAgg(self.figure)
+        # The plots are the one part of this crowded step that can give up
+        # height, and with no floor they gave up nearly all of it: 116 px
+        # under the zoom toolbar, three plots on top of each other's labels
+        # ("this is also unusable", 7.0.3).
+        self.canvas.setMinimumHeight(MIN_PLOT_HEIGHT)
         grid = self.figure.add_gridspec(2, 2)
         self.residual_axes = self.figure.add_subplot(grid[0, 0])
         self.map_axes = self.figure.add_subplot(grid[0, 1])
         self.overlay_axes = self.figure.add_subplot(grid[1, :])
-        middle.addWidget(self.canvas, 2)
+        plot_column = QVBoxLayout()
+        self.toolbar = plot_zoom.add_toolbar(self, self.canvas, self._theme)
+        plot_column.addWidget(self.toolbar)
+        plot_column.addWidget(self.canvas, 1)
+        middle.addLayout(plot_column, 2)
 
         self.summary = QLabel("")
         self.summary.setWordWrap(True)
@@ -468,7 +486,11 @@ class GainMatchDialog(StepDialog):
         self.track_check.toggled.connect(self._on_track_toggled)
         shl.addWidget(self.track_check, 0, 0)
         self.measure_shift_button = QPushButton("Measure and review...")
-        self.measure_shift_button.clicked.connect(self.open_shift_dialog)
+        # Not connect(self.open_shift_dialog): clicked(bool) passes its
+        # checked=False into the first parameter, exec_, and the review
+        # window was built and measured but never shown -- "nothing
+        # happens after pressing Measure and review" (user, 7.0.2).
+        self.measure_shift_button.clicked.connect(self._on_measure_clicked)
         shl.addWidget(self.measure_shift_button, 0, 1)
         self.shift_status = QLabel("")
         self.shift_status.setWordWrap(True)
@@ -556,6 +578,10 @@ class GainMatchDialog(StepDialog):
     def _on_track_toggled(self, _checked):
         self._update_buttons()
         self._update_shift_status()
+
+    def _on_measure_clicked(self, _checked=False):
+        """Measure and review... button: always opens the review window."""
+        self.open_shift_dialog(exec_=True)
 
     def open_shift_dialog(self, exec_=True):
         """Measure the later files that need it and show the table (a
@@ -1107,6 +1133,10 @@ class GainMatchDialog(StepDialog):
         return not self.extrapolation_label.isHidden()
 
     def _redraw(self):
+        with plot_zoom.keep_x_zoom(getattr(self, "toolbar", None)):
+            self._draw_plots()
+
+    def _draw_plots(self):
         theme = self._theme
         nchan = int(self.session.nchan)
         for axes in (self.residual_axes, self.map_axes, self.overlay_axes):

@@ -70,6 +70,17 @@ class BusyProgressDialog(QProgressDialog):
         super().closeEvent(event)
 
 
+#: How many run_busy waits are in progress now. The main window can be
+#: used while a list-mode sort runs (7.0.3), so it must know not to quit
+#: in the middle of one: the worker thread cannot be stopped.
+_busy_depth = 0
+
+
+def busy_depth():
+    """How many run_busy jobs are running now (0 when none)."""
+    return _busy_depth
+
+
 def run_busy(parent, title, label, worker):
     """Run the QThread `worker` behind a BusyProgressDialog and return
     once it has finished. The caller reads the outcome from the worker
@@ -94,12 +105,17 @@ def run_busy(parent, title, label, worker):
     # Collect now, on this thread: a cycle holding a parentless Qt object
     # that the collector happens to break on the worker thread would
     # destroy that object there, which aborts Qt.
+    global _busy_depth
     gc.collect()
     dialog.show()
-    worker.start()
-    if not worker.isFinished():
-        loop.exec()
-    worker.wait()
+    _busy_depth += 1
+    try:
+        worker.start()
+        if not worker.isFinished():
+            loop.exec()
+        worker.wait()
+    finally:
+        _busy_depth -= 1
     dialog.finish()
     dialog.deleteLater()
     worker.deleteLater()

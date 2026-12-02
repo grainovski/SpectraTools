@@ -18,7 +18,7 @@ are imported only when their step is reached, so this module (and its
 tests, which use stub steps) does not depend on them.
 """
 
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QMessageBox, QWidget
 
 from listmode_session import (
     BACK, CANCEL, NEXT, ListModeSession, run_with_progress,
@@ -231,6 +231,19 @@ def send_gain_matched_singles(session, parent):
 # The controller
 # ----------------------------------------------------------------------
 
+def _job_anchor(parent):
+    """The parent of what runs BETWEEN two steps (sorting the pairs after
+    step 1, gain-matching the singles after step 3): a hidden, parentless
+    widget over the main window. The progress dialog is window-modal to
+    its parent, so with the main window as the parent it would block the
+    main window for the whole job; with this it blocks nothing, and still
+    opens over the main window (7.0.3, main window usable during a sort)."""
+    anchor = QWidget(None)
+    if parent is not None and hasattr(parent, "geometry"):
+        anchor.setGeometry(parent.geometry())
+    return anchor
+
+
 def _show_step(factory, session, parent):
     """Create one step dialog, run it and dispose of it; return its
     step_result. A fresh dialog per visit is what makes
@@ -270,6 +283,7 @@ def run_listmode_operation(parent, send_spectra=None, open_matrix=None,
         steps = default_steps(initial_path, open_path, open_paths)
     steps = list(steps)
     index = 0
+    anchor = _job_anchor(parent)
     try:
         while 0 <= index < len(steps):
             before = input_key(session) if index == INPUT_STEP else None
@@ -289,13 +303,15 @@ def run_listmode_operation(parent, send_spectra=None, open_matrix=None,
                 elif more_files_key(session) != before_more:
                     session.invalidate_from(5)
                 if session.singles is None or session.pairs is None:
-                    if _run_sort_job(session, parent) is not None:
+                    if _run_sort_job(session, anchor) is not None:
                         continue  # stay on step 1
             if index == GAIN_STEP:
-                send_gain_matched_singles(session, parent)
+                send_gain_matched_singles(session, anchor)
             index += 1
     except Exception as exc:  # a slot must never swallow it
         QMessageBox.critical(parent, TITLE,
                              f"{type(exc).__name__}: {exc}")
         return None
+    finally:
+        anchor.deleteLater()
     return session

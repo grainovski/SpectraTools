@@ -171,7 +171,8 @@ class CalibrationPlotDialog(QDialog):
         self.axes, self.residual_axes = self._figure.subplots(
             2, 1, sharex=True, gridspec_kw={"height_ratios": [3, 1]}
         )
-        layout.addWidget(self.canvas)
+        # Stretch 1: spare height goes to the plot, not to the labels.
+        layout.addWidget(self.canvas, 1)
 
         self.summary_label = QLabel()
         self.summary_label.setWordWrap(True)

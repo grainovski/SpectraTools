@@ -241,6 +241,25 @@ def test_measure_review_use_and_remove(tracked_dialog):
     assert "not been measured" in dlg.apply_to_session()
 
 
+def test_the_measure_button_opens_the_review_window(tracked_dialog, monkeypatch):
+    """7.0.3: the BUTTON, not the method. clicked(bool) used to pass
+    checked=False into open_shift_dialog's exec_, so a real click
+    measured nothing visible and never showed the window (user: "nothing
+    happens after pressing Measure and review")."""
+    import gain_shift_dialog
+    shown = []
+    monkeypatch.setattr(gain_shift_dialog.GainShiftDialog, "exec",
+                        lambda self: shown.append(self) or 0)
+    dlg = tracked_dialog
+    dlg.track_check.setChecked(True)
+    assert dlg.measure_shift_button.isEnabled()
+    dlg.measure_shift_button.click()
+    assert len(shown) == 1, "the review window was not opened"
+    assert set(dlg.session.gain_shifts) == {"b.root", "c.root"}
+    assert dlg.unmeasured_files() == []
+    assert "not measured" not in dlg.shift_status.text()
+
+
 # ---------------------------------------------------------- large windows
 
 

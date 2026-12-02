@@ -453,11 +453,18 @@ def test_file_open_of_two_sdata_files_offers_once_and_sorts_both(
     one = sum(meta_f["totals"]["prompt"] for meta_f in meta["input_files"])
     assert meta["totals"]["prompt"] == one
 
-    # Step 2 sent the first file's singles; step 5 the sums over both.
+    # Step 2 sent the first file's singles; step 5 the sums over both --
+    # the sort's gain-matched pair (the gain is skipped here, so both raw),
+    # which Send summed singles re-sent in place of, not beside (7.0.3).
     by_name = {os.path.basename(s.path): s for s in window.spectra}
+    summed_names = {0: "Run_A_CH0_singles_gain_reference_2_files_summed.txt",
+                    1: "Run_A_CH1_singles_gain_match_skipped_2_files_summed.txt"}
+    for name in summed_names.values():
+        assert sum(os.path.basename(s.path) == name for s in window.spectra) == 1, \
+            [os.path.basename(s.path) for s in window.spectra]
     for c in (0, 1):
         first = by_name[f"Run_A_CH{c}_singles.txt"]
-        summed = by_name[f"Run_A_CH{c}_singles_2_files_summed.txt"]
+        summed = by_name[summed_names[c]]
         ch_a, e_a = ev_a[0], ev_a[2]
         ch_b, e_b = ev_b[0], ev_b[2]
         np.testing.assert_array_equal(first.data, np.bincount(e_a[ch_a == c], minlength=16384))

@@ -35,8 +35,8 @@ random counts are added into one P and one R; S = P - w R with the one
 w (the windows are the same for every file). File i's gain dithers use seed + 3 i (prompt) and
 seed + 3 i + 1 (random): file 0 keeps the one-file streams, and no
 file's stream is another's or the .mtx rounding's (seed + 2). The
-singles of the chosen channels are summed over all files on the way,
-for Send summed singles.
+singles of the chosen channels are summed over all files on the way and
+sent gain-matched (also what Send summed singles re-sends, 7.0.3).
 
 Rebinning (7.0.1, the user's "rebin the lengths of x and y by user
 choice"): X and Y factors, each a power of two from x1 to x64 that
@@ -60,6 +60,13 @@ when complete, so a failure (disk full, a value the format refuses)
 leaves no truncated file under the real name and is never listed as
 written. Orientation: the app's [y][x], rows = CH0 (Y), columns = CH1
 (X); the writers turn that into each file's own layout.
+
+Settings log (the user's "Keep a log (txt) for the sorting settings"):
+every Sort and Save -- also one where a writer failed part-way --
+appends a plain-text block to <folder>/<base>_sort_log.txt with the
+date, the version and every setting and count of the sort
+(sort_log_text, from the same _meta the JSON metadata is made of). A log
+that cannot be written never fails the sort; the summary says so.
 """
 
 import os
@@ -311,6 +318,10 @@ class SortOutcome:
     summed_singles: object = None   # Singles over all files (several only)
     # GainMatchedSingles of summed_singles (several files only, 7.0.1).
     summed_gain_matched: object = None
+    # The settings log (<base>_sort_log.txt) this sort appended to, or
+    # why it could not be written (the sort itself still stands).
+    log_path: object = None
+    log_error: str = None
 
     @property
     def dropped(self):
@@ -389,6 +400,21 @@ def gain_matched_tag(session, kind, n_summed=None):
             int(s.x_channel), int(s.y_channel), int(n_summed or 0))
 
 
+def gain_matched_names(session, n_summed=None):
+    """(Y name, X name) of the gain-matched singles gain_matched_singles
+    sends -- the one place the names are made, so the sort log names
+    exactly what the main window was given."""
+    s = session
+    x_name, y_name = channel_name(s.x_channel), channel_name(s.y_channel)
+    tail = "" if not n_summed else f" ({int(n_summed)} files summed)"
+    rid = run_id(s)
+    if s.gain_skipped:
+        return (f"{rid} {y_name} singles (gain reference){tail}",
+                f"{rid} {x_name} singles (gain match skipped){tail}")
+    return (f"{rid} {y_name} singles (gain reference){tail}",
+            f"{rid} {x_name} singles gain-matched to {y_name}{tail}")
+
+
 def gain_matched_singles(session, singles, seed=DEFAULT_SEED, n_summed=None):
     """The Y channel's singles as they are and the X channel's mapped onto
     Y's scale count by count, with the dither the sort uses
@@ -403,14 +429,12 @@ def gain_matched_singles(session, singles, seed=DEFAULT_SEED, n_summed=None):
     x, y = int(s.x_channel), int(s.y_channel)
     x_name, y_name = channel_name(x), channel_name(y)
     nchan = int(s.nchan)
-    tail = "" if not n_summed else f" ({int(n_summed)} files summed)"
-    rid = run_id(s)
+    y_label, x_label = gain_matched_names(s, n_summed)
     raw_x = np.asarray(singles[x])
     y_counts = np.asarray(singles[y])
     if s.gain_skipped:
         return GainMatchedSingles(
-            [(f"{rid} {y_name} singles (gain reference){tail}", y_counts),
-             (f"{rid} {x_name} singles (gain match skipped){tail}", raw_x)],
+            [(y_label, y_counts), (x_label, raw_x)],
             skipped=True, nchan=nchan, x_name=x_name, y_name=y_name)
     if s.gain is None:
         raise SortError("Gain matching has not been done; go back to step 3, "
@@ -418,8 +442,7 @@ def gain_matched_singles(session, singles, seed=DEFAULT_SEED, n_summed=None):
     mapped, below, above = s.gain.map_histogram(
         raw_x, seed=int(seed) + SINGLES_SEED_OFFSET, nchan=nchan)
     return GainMatchedSingles(
-        [(f"{rid} {y_name} singles (gain reference){tail}", y_counts),
-         (f"{rid} {x_name} singles gain-matched to {y_name}{tail}", mapped)],
+        [(y_label, y_counts), (x_label, mapped)],
         below=below, above=above, nchan=nchan, x_name=x_name, y_name=y_name)
 
 
@@ -683,6 +706,7 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
             break
         outcome.written.append((Path(path), int(size)))
         progress(done, total)
+    append_sort_log(s, outcome, choice)
     return outcome
 
 
@@ -691,6 +715,220 @@ def _size(n):
         if n < 1024 or unit == "GiB":
             return f"{n:,} {unit}" if unit == "bytes" else f"{n:,.1f} {unit}"
         n /= 1024.0
+
+
+# ----------------------------------------------------------------------
+# The settings log (<base>_sort_log.txt)
+# ----------------------------------------------------------------------
+
+#: The line every block of the settings log starts with.
+SORT_LOG_SEPARATOR = "=" * 78
+
+
+def sort_log_path(choice):
+    """<folder>/<base>_sort_log.txt: one log per base name, next to the
+    files it describes."""
+    return Path(choice.folder) / f"{choice.base}_sort_log.txt"
+
+
+def app_version():
+    """The program's version as the About page shows it (build_info.py,
+    written by the packaging build); from source, installer.iss's
+    AppVersion marked "(running from source)", else "dev"."""
+    try:
+        import build_info
+        return str(build_info.VERSION)
+    except (ImportError, AttributeError, SyntaxError):
+        pass
+    try:
+        iss = Path(__file__).resolve().parent / "packaging" / "windows" / "installer.iss"
+        found = re.search(r'#define\s+AppVersion\s+"([^"]+)"',
+                          iss.read_text(encoding="utf-8", errors="replace"))
+        if found:
+            return f"{found.group(1)} (running from source)"
+    except OSError:
+        pass
+    return "dev (running from source)"
+
+
+def _num(v):
+    """A float as the JSON metadata holds it (repr: shortest exact)."""
+    return repr(float(v))
+
+
+def sort_log_text(session, outcome, choice, when=None):
+    """One block of the settings log: every setting and count of this
+    sort, one per line. The numbers come from outcome.meta (_meta, the
+    JSON metadata) and outcome.per_file, so the log cannot disagree with
+    the written files."""
+    import datetime
+    s, o = session, outcome
+    m = o.meta or _meta(s, o, 1)
+    when = when or datetime.datetime.now().astimezone()
+    x_name, y_name = m["axes"]["x"], m["axes"]["y"]
+    several = len(o.per_file) > 1
+    out = [SORT_LOG_SEPARATOR,
+           f"Sort and Save, {when:%Y-%m-%d %H:%M:%S} local time "
+           f"(UTC{when:%z}), SpectraTools {app_version()}",
+           ""]
+    add = out.append
+
+    add(f"Input files ({len(o.per_file)}, sorted one at a time; the first "
+        f"is the reference every setting was chosen on):")
+    for i, f in enumerate(o.per_file, 1):
+        entries = "unknown" if f.get("entries") is None else f"{f['entries']}"
+        ref = "  [reference: gain match and time windows]" if i == 1 else ""
+        add(f"  {i}. {f.get('path')}{ref}")
+        add(f"     run id: {f['run_id']}; entries: {entries}")
+
+    add("Detectors and pairing:")
+    add(f"  X axis: {x_name} (mapped onto {y_name}'s scale); "
+        f"Y axis: {y_name} (gain reference)")
+    add(f"  channels per axis (nchan): {m['nchan']}")
+    flags = ", ".join(f"0x{v:X}" for v in sorted(s.exclude_values)) or "none"
+    add(f"  excluded flag values: {flags}")
+    add(f"  pairing: coincidence max |dt| = {int(s.max_dt_ps)} ps")
+
+    add("Gain matching:")
+    if m["gain_coefficients"] is None:
+        add(f"  skipped: {x_name} sorted on its own scale (identity)")
+    else:
+        g = s.gain
+        add(f"  {m['gain']}: {y_name} channel = P({x_name} channel), "
+            f"polynomial order {len(m['gain_coefficients']) - 1}")
+        errors = list(getattr(g, "errors", []) or [])
+        for k, c in enumerate(m["gain_coefficients"]):
+            err = f"  (+/- {errors[k]:.6g})" if k < len(errors) else ""
+            add(f"  c{k} = {_num(c)}{err}")
+        rms = getattr(g, "rms", float("nan"))
+        if rms == rms:
+            add(f"  rms residual: {rms:.6g} channels")
+        if getattr(g, "reduced_chi2", None) is not None:
+            add(f"  reduced chi2: {g.reduced_chi2:.6g}")
+        if getattr(g, "source", None):
+            add(f"  source: {g.source}")
+        pairs = list(getattr(g, "pairs", []) or [])
+        n_in = sum(1 for p in pairs if p.included)
+        add(f"  peak pairs: {len(pairs)} ({n_in} included in the fit); "
+            f"centroids in channels")
+        for p in pairs:
+            energy = "" if p.energy is None else f", E = {float(p.energy):g} keV"
+            add(f"    {'included' if p.included else 'excluded'}: "
+                f"{x_name} {p.ch1:.4f} +/- {p.ch1_err:.4f} -> "
+                f"{y_name} {p.ch0:.4f} +/- {p.ch0_err:.4f}{energy}")
+
+    add("Gain-shift tracking (later files onto the first file's scales):")
+    if not several:
+        add("  not applicable: one file")
+    elif not m.get("gain_shift_tracking"):
+        add("  off" + (" (gain matching skipped)" if s.gain_skipped
+                       and s.track_gain_shift else ""))
+    else:
+        add("  on")
+        for i, f in enumerate(o.per_file[1:], 2):
+            shift = s.gain_shifts.get(str(f.get("path")))
+            name = Path(f["path"]).name if f.get("path") else f"file {i}"
+            if shift is None:
+                add(f"  {i}. {name}: not measured; used: no")
+                continue
+            add(f"  {i}. {name}: {shift.status(x_name, y_name)}; "
+                f"used: {'yes' if shift.applied else 'no'}")
+            add(f"     measured: {gain_shift.describe(shift, x_name, y_name)}")
+            meta = f.get("gain_shift")
+            if isinstance(meta, dict) and meta.get("applied"):
+                add(f"     {y_name} coefficients: "
+                    + ", ".join(_num(c) for c in meta["y_coefficients"]))
+                add(f"     {x_name} coefficients: "
+                    + ", ".join(_num(c) for c in meta["x_coefficients"]))
+
+    win = m["windows"]
+    add("Time windows (dt in ps, inclusive):")
+    add(f"  granularity: {win['granularity_ps']} ps")
+    add(f"  prompt: {win['prompt'][0]} .. {win['prompt'][1]} ps "
+        f"({win['n_prompt_bins']} bins)")
+    for k, r in enumerate(win["randoms"], 1):
+        add(f"  random {k}: {r[0]} .. {r[1]} ps")
+    add(f"  random bins in total: {win['n_random_bins']}")
+    add(f"  weight w = {_num(m['w'])} (S = P - w R)")
+
+    fx, fy = (int(v) for v in choice.rebin)
+    add("Output:")
+    add(f"  folder: {Path(choice.folder)}")
+    add(f"  base name: {choice.base}")
+    add(f"  rebin of the .mtx and the sparse JSON: X x{fx}, Y x{fy}")
+    if choice.dense_factor is None:
+        add("  dense JSON: not written")
+    else:
+        dfx, dfy = factor_pair(choice.dense_factor)
+        add(f"  dense JSON compression: X x{dfx}, Y x{dfy}")
+    add("  written:")
+    if not o.written:
+        add("    nothing")
+    for path, size in o.written:
+        human = "" if int(size) < 1024 else f", {_size(int(size))}"
+        add(f"    {path}  ({int(size)} bytes{human})")
+    written = {Path(p) for p, _n in o.written}
+    missing = [p for _k, p in choice.files() if Path(p) not in written]
+    if missing:
+        add("  NOT written:")
+        for p in missing:
+            add(f"    {p}")
+    if o.error:
+        add(f"  error: {o.error}")
+
+    add("Pairs:")
+    for i, f in enumerate(o.per_file, 1):
+        name = Path(f["path"]).name if f.get("path") else f"file {i}"
+        add(f"  {i}. {name}: prompt {f['pairs_in_windows']['prompt']} in the "
+            f"window, {f['totals']['prompt']} sorted, {f['dropped']['prompt']} "
+            f"dropped; random {f['pairs_in_windows']['random']} in the windows, "
+            f"{f['totals']['random']} sorted, {f['dropped']['random']} dropped")
+    piw, tot, drop = m["pairs_in_windows"], m["totals"], m["dropped"]
+    add(f"  total: prompt {piw['prompt']} in the window, {tot['prompt']} sorted, "
+        f"{drop['prompt']} dropped; random {piw['random']} in the windows, "
+        f"{tot['random']} sorted, {drop['random']} dropped")
+
+    add("Subtraction:")
+    add(f"  {m['subtraction']}: P = {tot['prompt']}, R = {tot['random']}, "
+        f"net = {_num(tot['net'])}")
+    add(f"  variance (P + w^2 R summed over the cells): {_num(tot['variance'])}")
+
+    add("Seeds:")
+    add(f"  base seed: {m['seed']}; .mtx stochastic rounding: "
+        f"{m['seeds']['mtx_stochastic_round']}; gain-matched singles: "
+        f"{int(m['seed']) + SINGLES_SEED_OFFSET}")
+    for i, f in enumerate(o.per_file, 1):
+        add(f"  file {i}: " + ", ".join(f"{k} {v}" for k, v in f["seeds"].items()))
+
+    add("Singles sent to the main window:")
+    if o.summed_gain_matched is not None:
+        for name, _c in o.summed_gain_matched.spectra:
+            add(f"  {name}  (by this sort)")
+    elif getattr(s, "gain_matched_sent_for", None) is not None:
+        for name in gain_matched_names(s):
+            add(f"  {name}  (by step 3)")
+    else:
+        add("  none")
+    add("")
+    return "\n".join(out) + "\n"
+
+
+def append_sort_log(session, outcome, choice, when=None):
+    """Append this sort's block to <base>_sort_log.txt (created if
+    absent, UTF-8), keeping every earlier sort of the base. Never raises:
+    a log that cannot be written is recorded in outcome.log_error, and
+    the sort and its files stand. Returns True when written."""
+    path = sort_log_path(choice)
+    try:
+        text = sort_log_text(session, outcome, choice, when)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(text)
+    except Exception as exc:
+        outcome.log_error = (f"The settings log {path} could not be written: "
+                             f"{type(exc).__name__}: {exc}")
+        return False
+    outcome.log_path = path
+    return True
 
 
 # ----------------------------------------------------------------------
@@ -819,8 +1057,10 @@ class ListModeOutputDialog(StepDialog):
         # sum over all files exists only once they are all sorted.
         self.send_singles_button = QPushButton("Send summed singles")
         self.send_singles_button.setToolTip(
-            "Add the singles of both detectors, summed over all files, to "
-            "the main window as ordinary spectra.")
+            "Add the singles of both detectors, summed over all files and "
+            "gain-matched (the mapped detector on the reference's scale), to "
+            "the main window again, "
+            "replacing the ones the sort added.")
         self.send_singles_button.setEnabled(False)
         self.send_singles_button.setVisible(n_files(self.session) > 1)
         self.send_singles_button.clicked.connect(self.send_summed_singles)
@@ -1041,24 +1281,33 @@ class ListModeOutputDialog(StepDialog):
         self.send_singles_button.setEnabled(
             s.summed_singles is not None and s.send_spectra is not None)
 
-    def summed_singles_names(self):
-        """[(name, counts)] of the singles summed over all files."""
+    def summed_gain_matched(self):
+        """The GainMatchedSingles of the singles summed over all files:
+        Y as the gain reference, X mapped onto Y's scale (raw only when
+        step 3 skipped the gain match) -- the same spectra, names and
+        dither the sort sent by itself. Until 7.0.3 this button sent both
+        channels raw, so CH1 sat on its own gain beside CH0."""
         s = self.session
-        singles = s.summed_singles
-        n = n_files(s)
-        return [(f"{run_id(s)} {channel_name(c)} singles ({n} files summed)",
-                 np.asarray(singles[c])) for c in sorted(singles)]
+        seed = self.outcome.seed if self.outcome is not None else DEFAULT_SEED
+        return gain_matched_singles(s, s.summed_singles, seed=seed,
+                                    n_summed=n_files(s))
 
     def send_summed_singles(self):
-        """Send summed singles: the chosen channels' singles summed over
-        every file (raw ADC channels, the same flag exclusions) to the
-        main window as ordinary spectra. Returns True when sent."""
+        """Send summed singles: the singles summed over every file, gain
+        matched (summed_gain_matched), to the main window. They replace
+        the pair the sort sent (same replace tag), so pressing it after a
+        spectrum was closed brings it back without duplicating the other.
+        Returns True when sent."""
         s = self.session
         if s.summed_singles is None or s.send_spectra is None:
             return False
         try:
-            spectra = self.summed_singles_names()
-            s.send_spectra(spectra)
+            matched = self.summed_gain_matched()
+            spectra = matched.spectra
+            s.send_spectra(spectra,
+                           replace=gain_matched_tag(s, GAIN_MATCHED_SUMMED_TAG,
+                                                    n_files(s)),
+                           note=matched.note())
         except Exception as exc:  # a slot must never swallow it
             QMessageBox.warning(self, self.windowTitle(),
                                 f"Could not add the spectra:\n\n"
@@ -1106,6 +1355,10 @@ class ListModeOutputDialog(StepDialog):
             lines += [f"    {p}  ({_size(n)})" for p, n in o.written]
         if o.error:
             lines.append(o.error)
+        if getattr(o, "log_path", None) is not None:
+            lines.append(f"Settings log (appended): {o.log_path}")
+        if getattr(o, "log_error", None):
+            lines.append(o.log_error)
         return "\n".join(lines)
 
     # ------------------------------------------------------------ opening

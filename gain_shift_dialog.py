@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 import gain_shift
+import plot_zoom
 from listmode_session import run_with_progress
 from theme import style_axes
 
@@ -71,7 +72,9 @@ class GainShiftDialog(QDialog):
         self._theme = step_dialog._theme
         self._updating = False
         self.setWindowTitle("Gain-Shift Tracking — Later Files")
-        self.setModal(True)
+        # Modal to step 3 only (7.0.3): setModal(True) made it application-
+        # modal, freezing the main window while the table was open.
+        self.setWindowModality(Qt.WindowModality.WindowModal)
         self.resize(1250, 800)
         layout = QVBoxLayout(self)
         intro = QLabel(step_dialog._ch(
@@ -102,6 +105,8 @@ class GainShiftDialog(QDialog):
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.y_axes = self.figure.add_subplot(1, 2, 1)
         self.x_axes = self.figure.add_subplot(1, 2, 2)
+        self.toolbar = plot_zoom.add_toolbar(self, self.canvas, self._theme)
+        layout.addWidget(self.toolbar)
         layout.addWidget(self.canvas, 1)
         buttons = QHBoxLayout()
         self.remeasure_button = QPushButton("Measure all again")
@@ -246,6 +251,10 @@ class GainShiftDialog(QDialog):
             self._updating = False
 
     def _redraw(self):
+        with plot_zoom.keep_x_zoom(self.toolbar):
+            self._draw_plots()
+
+    def _draw_plots(self):
         s = self.session
         ch = self.step._ch
         key = gain_shift.reference_key(self.step.gain)

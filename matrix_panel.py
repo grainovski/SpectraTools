@@ -501,7 +501,11 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         layout = QVBoxLayout(container)
         layout.addLayout(top_bar)
         layout.addWidget(self.nav_toolbar)
-        layout.addWidget(self.canvas)
+        # Stretch 1: all spare height goes to the plot. Without it a
+        # maximized panel shared the height among the button row, the
+        # toolbar and the plot, leaving the buttons floating in a gap
+        # (7.0.3).
+        layout.addWidget(self.canvas, 1)
         self.setCentralWidget(container)
 
         self.cut_controller = MatrixCutController(self)
