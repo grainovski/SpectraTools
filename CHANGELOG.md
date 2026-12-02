@@ -4,7 +4,7 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
-## [7.0.2] - unreleased
+## [7.0.2] - 2026-12-02
 
 Step 3 of Sort List-Mode γγ Data (gain matching) gets two large windows
 for judging the peaks and the fit, and a several-file sort can follow the
@@ -35,6 +35,16 @@ gain drift from file to file.
   summed singles are corrected too. The JSON metadata record per file
   whether it was corrected and both lines (`input_files[].gain_shift`,
   `gain_shift_tracking`).
+
+### Changed
+
+- **Dependencies are pinned.** `requirements.txt` and
+  `requirements-dev.txt` now name the exact version of every library in
+  the build, so rebuilding a tagged release bundles the same libraries.
+  Where the Windows and Linux builds differ (each build host resolved its
+  own), each has its own line, and the pins record what each released
+  build contains. The PySide6 (<6.9) and matplotlib (<3.12) ceilings and
+  their reasons are kept.
 
 ## [7.0.1] - 2026-11-29
 

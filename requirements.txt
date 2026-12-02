@@ -1,10 +1,25 @@
+# PINNED since 7.0.2 (user's instruction, 2026-11-26): every version below is
+# exactly what is inside the released build, so a rebuild of a tagged release
+# bundles the same libraries. Where the Windows and Linux builds differ, each
+# has its own line (sys_platform marker): the two build hosts resolve
+# separately (Windows: Python 3.13; Linux: python3.12 on AlmaLinux-8), and the
+# pins record what each tested, shipped build actually contains.
+# To move a pin: change it, rebuild the dev .venv, run the full suite, and
+# respect the ceilings explained below -- a pin must never cross them.
+
+# PySide6: kept below 6.9.
 # 6.11.x fails with "DLL load failed while importing QtWidgets" on Windows
 # Also: every PySide6 wheel from 6.3.0 onward requires glibc >=2.28 (the
 # last version with an older/manylinux1 wheel was 6.2.4, from 2021) --
 # this is why SpectraTools doesn't run on RHEL/CentOS 7 (glibc 2.17), and
 # no Linux build-baseline choice can work around it. See
 # packaging/linux/INSTALL.md and docs/superpowers/specs/2026-08-03-linux-native-packages-design.md.
-PySide6>=6.6,<6.9
+PySide6==6.8.3
+PySide6_Addons==6.8.3
+PySide6_Essentials==6.8.3
+shiboken6==6.8.3
+
+# matplotlib: kept below 3.12.
 # Upper bound is deliberate, matching PySide6's above: theme.py's
 # refresh_builtin_toolbar_icons() drives NavigationToolbar2QT._icon(), a
 # PRIVATE matplotlib API, to recolor the built-in Save/Home/Pan icons on a
@@ -12,9 +27,14 @@ PySide6>=6.6,<6.9
 # would silently reintroduce the icon-theming bug it was written to fix,
 # and no test asserts icon color. Verified working on 3.10.x and 3.11.x --
 # raise the ceiling only after re-checking that path by hand.
-matplotlib>=3.8,<3.12
-numpy>=1.26
-scipy>=1.11
+matplotlib==3.11.1; sys_platform == "win32"
+matplotlib==3.11.2; sys_platform == "linux"
+
+numpy==2.5.2; sys_platform == "win32"
+numpy==2.5.5; sys_platform == "linux"
+scipy==1.18.0; sys_platform == "win32"
+scipy==1.18.1; sys_platform == "linux"
+
 # ROOT file reading (v4.0.0). Pure Python over numpy, unlike PyROOT which
 # needs a full ROOT installation and cannot be frozen into the onefile
 # .exe or the native Linux packages this app ships as.
@@ -23,4 +43,34 @@ scipy>=1.11
 # DLL via ctypes that PyInstaller's analysis cannot see. Both build
 # scripts pass --collect-all awkward_cpp; without it the app builds and
 # then fails at import.
-uproot>=5.3
+uproot==5.7.5; sys_platform == "win32"
+uproot==5.7.8; sys_platform == "linux"
+
+# Pulled in by the packages above and bundled into the build.
+awkward==2.13.0; sys_platform == "win32"
+awkward==2.15.1; sys_platform == "linux"
+awkward_cpp==56; sys_platform == "win32"
+awkward_cpp==59; sys_platform == "linux"
+contourpy==1.3.3; sys_platform == "win32"
+contourpy==1.4.0; sys_platform == "linux"
+cramjam==2.11.0; sys_platform == "win32"
+cramjam==2.14.0; sys_platform == "linux"
+cycler==0.12.1
+fonttools==4.63.0; sys_platform == "win32"
+fonttools==4.69.1; sys_platform == "linux"
+fsspec==2026.7.0; sys_platform == "win32"
+fsspec==2026.9.0; sys_platform == "linux"
+kiwisolver==1.5.0; sys_platform == "win32"
+kiwisolver==1.5.1; sys_platform == "linux"
+packaging==26.3; sys_platform == "win32"
+packaging==26.4; sys_platform == "linux"
+pillow==12.3.0; sys_platform == "win32"
+pillow==13.0.0; sys_platform == "linux"
+pyparsing==3.3.2; sys_platform == "win32"
+pyparsing==3.3.3; sys_platform == "linux"
+python-dateutil==2.9.0.post0; sys_platform == "win32"
+python-dateutil==4.0.0; sys_platform == "linux"
+six==1.17.0; sys_platform == "win32"
+tzdata==2026.6; sys_platform == "linux"
+xxhash==4.0.1; sys_platform == "win32"
+xxhash==4.1.0; sys_platform == "linux"

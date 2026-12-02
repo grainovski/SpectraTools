@@ -1,3 +1,20 @@
 -r requirements.txt
-pytest>=8.0
-pyinstaller>=6.3
+# Pinned since 7.0.2, per build host -- see the header of requirements.txt.
+pytest==9.1.1; sys_platform == "win32"
+pytest==9.2.0; sys_platform == "linux"
+pyinstaller==6.22.1; sys_platform == "win32"
+pyinstaller==6.22.3; sys_platform == "linux"
+pyinstaller-hooks-contrib==2026.6; sys_platform == "win32"
+pyinstaller-hooks-contrib==2026.10; sys_platform == "linux"
+altgraph==0.17.5
+iniconfig==2.3.0; sys_platform == "win32"
+iniconfig==2.3.1; sys_platform == "linux"
+pluggy==1.6.0; sys_platform == "win32"
+pluggy==1.7.0; sys_platform == "linux"
+Pygments==2.20.0; sys_platform == "win32"
+Pygments==2.21.0; sys_platform == "linux"
+setuptools==84.0.0; sys_platform == "win32"
+setuptools==84.2.1; sys_platform == "linux"
+colorama==0.4.6; sys_platform == "win32"
+pefile==2024.8.26; sys_platform == "win32"
+pywin32-ctypes==0.2.3; sys_platform == "win32"
