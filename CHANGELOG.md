@@ -4,7 +4,7 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
-## [7.1.0] - unreleased
+## [7.1.0] - 2026-12-03
 
 The fixes from a full audit of 7.0.4 for scientific and statistical
 correctness, stability and speed. Three change numbers you may have

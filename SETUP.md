@@ -22,7 +22,7 @@ cd SpectraTools
 ```
 
 That brings the application, the tests, the packaging scripts, the docs, and
-all 49 tags (`v1.0.0` … `v7.0.4`). The repository is the source of truth for
+all 50 tags (`v1.0.0` … `v7.1.0`). The repository is the source of truth for
 everything under version control.
 
 **`master` is not always the released state.** Work is sometimes committed
