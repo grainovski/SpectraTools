@@ -4,6 +4,20 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [7.1.2] - 2026-12-03
+
+### Fixed
+
+- **Singles sent by a sort wait while a dialog is open.** Since 7.1.1 a
+  sort's results arrive even while another dialog is open. So the
+  gain-matched singles sent on leaving step 3 (or step 5) could replace
+  the previous ones while Add/Subtract or Multiply was open. That dialog
+  keeps the list it was opened with: if you chose the singles there, the
+  result was built from the ones just replaced, while the main window
+  already listed the new ones under the same name. Now singles sent
+  while any dialog is open (Windows' file picker too) are added once it
+  closes, in the order they came.
+
 ## [7.1.1] - 2026-12-03
 
 ### Fixed
