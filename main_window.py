@@ -10,7 +10,7 @@ matplotlib.use("QtAgg")
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
-from PySide6.QtCore import QEvent, Qt, QRectF, QThread, Signal
+from PySide6.QtCore import QEvent, Qt, QRectF, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -464,6 +464,15 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # This window has been closed (7.1.1): a job's continuation that
         # comes in afterwards (Open Matrix) opens nothing.
         self._closed = False
+        # List-mode sends (singles, gain-matched singles) that arrived
+        # while a modal dialog was open, applied in order once none is
+        # (7.1.2, _add_listmode_spectra), and the timer that looks again.
+        self._pending_listmode_sends = []
+        self._pending_sends_timer = QTimer(self)
+        self._pending_sends_timer.setSingleShot(True)
+        self._pending_sends_timer.setInterval(200)
+        self._pending_sends_timer.timeout.connect(
+            lambda: self._apply_pending_listmode_sends(from_timer=True))
         self._theme = self.settings.theme()
         self._apply_theme(self._theme)
 
@@ -2227,7 +2236,52 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         is touched -- not a file the user loaded under the same name, nor
         the untagged sends (step 2's Send to main window, step 5's Send
         summed singles). `note` goes to the status bar (what the gain map
-        dropped)."""
+        dropped).
+
+        A send that arrives while a modal dialog is open waits until none
+        is, then is applied -- sends in the order they came (7.1.2). Since
+        7.1.1 a sort's jobs hand on from their finished signal in
+        whatever event loop runs, a dialog's included, so the gain-matched
+        singles sent on leaving step 3 could replace the previous ones
+        under an open Add/Subtract or Multiply dialog: that dialog keeps
+        the list it was opened with, and a user who chose the singles got
+        a result from the ones just replaced while the list already showed
+        the new ones under the same name. Waiting keeps every dialog
+        working on the list as it stands. Windows' native file picker
+        counts too (measured: activeModalWidget() is its QFileDialog)."""
+        self._pending_listmode_sends.append((spectra, session, replace, sent, note))
+        self._apply_pending_listmode_sends()
+
+    def _apply_pending_listmode_sends(self, from_timer=False):
+        """Apply the waiting list-mode sends, oldest first, unless a modal
+        dialog is open -- then look again shortly (_add_listmode_spectra).
+        A window that has been closed applies nothing. Applied at once, a
+        send's error reaches its caller as before (the sort reports it);
+        applied later `from_timer`, there is no caller, so it is shown
+        here -- an exception leaving a timer slot reaches only stderr,
+        which a --windowed build does not have."""
+        if self._closed:
+            self._pending_listmode_sends.clear()
+            return
+        if QApplication.activeModalWidget() is not None:
+            if self._pending_listmode_sends:
+                self._pending_sends_timer.start()
+            return
+        while self._pending_listmode_sends:
+            args = self._pending_listmode_sends.pop(0)
+            if not from_timer:
+                self._apply_listmode_send(*args)
+                continue
+            try:
+                self._apply_listmode_send(*args)
+            except Exception as exc:  # noqa: BLE001 -- shown, never swallowed
+                QMessageBox.warning(
+                    self, "Sort List-Mode γγ Data",
+                    f"Could not add the sorted singles to the main window:"
+                    f"\n\n{type(exc).__name__}: {exc}")
+
+    def _apply_listmode_send(self, spectra, session, replace, sent, note):
+        """One send of _add_listmode_spectra, applied now."""
         if replace is not None and sent is not None:
             for old in sent.get(replace, []):
                 if any(s is old for s in self.spectra):
