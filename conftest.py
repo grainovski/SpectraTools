@@ -117,6 +117,7 @@ def close_all_windows():
             # be gone by the time this loop reaches it.
             pass
     app.processEvents()
+    _settle_flows()
     # deleteLater only POSTS a DeferredDelete event, and processEvents()
     # does not deliver those outside a running event loop -- which this
     # suite never starts. So without this line nothing closed here was ever
@@ -130,12 +131,51 @@ def close_all_windows():
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+def _settle_flows(timeout=60.0):
+    """Let every dialog_utils flow that can end on its own end: a job's
+    worker finishing, a step's resume after close_all_windows closed it
+    (7.1.1). A flow left mid-way would otherwise resume in a later test,
+    and a QThread still running when its owner is destroyed aborts the
+    process."""
+    import time
+
+    import dialog_utils
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    deadline = time.monotonic() + timeout
+    while (dialog_utils.unsettled_flows() or dialog_utils.running_jobs()) \
+            and time.monotonic() < deadline:
+        loop = QEventLoop()
+        QTimer.singleShot(10, loop.quit)
+        loop.exec()
+    dialog_utils.wait_for_running_jobs()
+
+
 @pytest.fixture(autouse=True)
 def _close_windows_after_each_test():
     """Teardown, so a test still sees whatever it opened while it runs --
     several assert on windows they deliberately leave open."""
     yield
     close_all_windows()
+
+
+@pytest.fixture(autouse=True)
+def _no_job_left_running():
+    """7.1.1: a job no longer blocks the call that starts it, so a test
+    that asserts right after that call, without waiting for the flow
+    (tests/flows.py), may pass on the state from BEFORE the job. Such a
+    test ends with the job still running or its continuation not yet
+    run: fail it, after letting the job end. Set up after
+    _close_windows_after_each_test, so this runs first at teardown,
+    while the test's windows are still open."""
+    yield
+    import dialog_utils
+    unsettled = repr(dialog_utils.unsettled_flows())
+    if unsettled != "[]":
+        _settle_flows()
+        pytest.fail(f"the test ended with a job or its continuation still "
+                    f"pending: {unsettled} -- wait for the flow "
+                    f"(tests/flows.py) before asserting")
 
 
 @pytest.fixture(autouse=True)

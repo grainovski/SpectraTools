@@ -16,6 +16,7 @@ from listmode_session import ListModeSession, place_over
 from main_window import MainWindow
 from matrix_panel import MatrixPanel
 from test_gain_match_dialog import AREAS, C0, QUAD_TRUTH, _singles
+from flows import wait_flow
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 
@@ -23,7 +24,7 @@ FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 def test_step3_plots_keep_their_floor(qapp):
     dlg = D.GainMatchDialog(ListModeSession(
         singles=_singles(QUAD_TRUTH, C0, AREAS, seed=11)))
-    dlg.find_and_pair()
+    wait_flow(dlg.find_and_pair())
     place_over(dlg, None)
     dlg.show()
     QApplication.processEvents()

@@ -15,6 +15,7 @@ from json_matrix_io import (
     memory_needed_to_open, save_json_matrix, sparse_shape,
 )
 from main_window import MainWindow
+from flows import wait_flow
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 COMPASS_JSON = os.path.join(FIXTURES, "compass", "co60_EvsE.json")
@@ -42,7 +43,7 @@ def _open_via_menu(monkeypatch, window, path):
     monkeypatch.setattr("main_window.QFileDialog.getOpenFileName",
                         lambda *a, **k: (str(path), ""))
     before = len(window._matrix_panels)
-    window._open_matrix_dialog()
+    wait_flow(window._open_matrix_dialog())
     return window._matrix_panels[before:]
 
 

@@ -25,6 +25,7 @@ from listmode_session import InputFile, ListModeSession
 from listmode_sort import sort_matrix, window_weight
 from synthetic_sdata import coincidence_events, write_sdata
 from test_gain_match_dialog import _spectrum
+from flows import settle, wait_flow
 
 NCHAN = 16384
 #: The first file: CH0 = P(CH1) with this map; lines across the range.
@@ -194,7 +195,7 @@ def tracked_dialog(qapp, first):
     # cached singles: the shift dialog then needs no list-mode file
     s.shift_singles = {"b.root": _drifted(), "c.root": _file_singles(C0, _ch1_of(C0), 5)}
     dlg = D.GainMatchDialog(s)
-    assert dlg.find_and_pair(), dlg.status.text()
+    assert wait_flow(dlg.find_and_pair()), dlg.status.text()
     dlg._set_order(1)
     dlg.refit()
     return dlg
@@ -219,7 +220,7 @@ def test_tracking_on_without_measurements_blocks_next(tracked_dialog):
 def test_measure_review_use_and_remove(tracked_dialog):
     dlg = tracked_dialog
     dlg.track_check.setChecked(True)
-    review = dlg.open_shift_dialog(exec_=False)
+    review = wait_flow(dlg.open_shift_dialog(exec_=False))
     s = dlg.session
     assert set(s.gain_shifts) == {"b.root", "c.root"}
     assert all(sh.ok for sh in s.gain_shifts.values())
@@ -254,6 +255,7 @@ def test_the_measure_button_opens_the_review_window(tracked_dialog, monkeypatch)
     dlg.track_check.setChecked(True)
     assert dlg.measure_shift_button.isEnabled()
     dlg.measure_shift_button.click()
+    settle()
     assert len(shown) == 1, "the review window was not opened"
     assert set(dlg.session.gain_shifts) == {"b.root", "c.root"}
     assert dlg.unmeasured_files() == []

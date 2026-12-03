@@ -5,6 +5,7 @@ import pytest
 
 import matrix_panel
 from main_window import MainWindow
+from flows import wait_flow
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 
@@ -62,7 +63,7 @@ def test_open_matrix_dialog_remembers_last_folder(qapp, monkeypatch):
     path = os.path.join(FIXTURES, "gg.mtx")
     monkeypatch.setattr("main_window.QFileDialog.getOpenFileName", lambda *a, **k: (path, ""))
 
-    main_window._open_matrix_dialog()
+    wait_flow(main_window._open_matrix_dialog())
 
     assert main_window.settings.last_folder() == os.path.dirname(path)
 
@@ -169,7 +170,7 @@ def test_open_matrix_dialog_loads_off_the_gui_thread_with_progress(qapp, monkeyp
         lambda p, matrix=None, axes=None: panels.append((p, matrix)),
     )
 
-    main_window._open_matrix_dialog()
+    wait_flow(main_window._open_matrix_dialog())
 
     assert seen["thread"] is not None, "the matrix was never loaded"
     assert seen["thread"] is not gui_thread, "the decode still ran on the GUI thread"
@@ -205,7 +206,7 @@ def test_open_matrix_dialog_reports_a_bad_file_instead_of_raising(qapp, monkeypa
         main_window, "_open_matrix_panel", lambda p, matrix=None, axes=None: opened.append(p)
     )
 
-    main_window._open_matrix_dialog()
+    wait_flow(main_window._open_matrix_dialog())
 
     assert warnings, "a corrupt matrix must still be reported to the user"
     assert "bad magic" in warnings[0][1]
@@ -266,7 +267,7 @@ def test_open_matrix_dialog_offers_json_matrices(qapp, monkeypatch):
         return ("", "")
 
     monkeypatch.setattr("main_window.QFileDialog.getOpenFileName", fake_dialog)
-    main_window._open_matrix_dialog()
+    assert main_window._open_matrix_dialog() is None     # cancelled: no flow
 
     first = seen["filters"].split(";;")[0]
     assert "*.mtx" in first and "*.json" in first, seen["filters"]
@@ -299,7 +300,7 @@ def test_a_json_matrix_is_read_by_the_json_reader_not_load_mtx(
     monkeypatch.setattr(main_window, "_open_matrix_panel",
                         lambda p, matrix=None, axes=None: panels.append((p, matrix)))
 
-    main_window._open_matrix_dialog()
+    wait_flow(main_window._open_matrix_dialog())
 
     assert panels, "no panel was opened"
     assert panels[0][0] == path
@@ -330,7 +331,7 @@ def test_a_json_matrix_bypasses_the_mtx_decode_cache(qapp, monkeypatch):
         "main_window.QMessageBox.warning",
         lambda parent, title, text, *a, **k: warnings.append(text))
 
-    main_window._open_matrix_dialog()
+    wait_flow(main_window._open_matrix_dialog())
 
     assert calls == [], calls
     assert warnings == [], warnings
@@ -351,7 +352,7 @@ def test_a_bad_json_matrix_is_reported_not_raised(qapp, monkeypatch, tmp_path):
     monkeypatch.setattr(main_window, "_open_matrix_panel",
                         lambda p, matrix=None, axes=None: opened.append(p))
 
-    main_window._open_matrix_dialog()
+    wait_flow(main_window._open_matrix_dialog())
 
     assert warnings and "1-D" in warnings[0][1], warnings
     assert not opened

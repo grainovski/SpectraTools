@@ -37,6 +37,7 @@ from listmode_singles_dialog import ListModeSinglesDialog
 from main_window import MainWindow
 from matrix_symmetrize import DEFAULT_SEED
 from time_window_dialog import TimeWindowDialog, default_windows
+from flows import settle, wait_flow
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "compass"
 FIXTURE = FIXTURES / "SData_listmode_na22_30s.root"
@@ -93,6 +94,7 @@ def no_popups(monkeypatch):
 
 def nxt(d):
     d.next_button.click()
+    settle()                    # a job the press started (7.1.1)
 
 
 def back(d):
@@ -104,7 +106,7 @@ def cancel(d):
 
 
 class Script:
-    """Replaces StepDialog.exec: per dialog class, a queue of actions run
+    """Drives each step (StepDialog.start_wait, see _drive): per dialog class, a queue of actions run
     in visit order; each does what the user would and presses a button.
     Records every visit's class and window title, and the session."""
 
@@ -126,12 +128,20 @@ class Script:
 
 
 def _drive(monkeypatch, script):
-    monkeypatch.setattr(StepDialog, "exec", lambda self: script(self))
+    """7.1.1: the flow's wait for a step is driven at once; what the step
+    started on showing (step 1 reads its files) and what the script's
+    presses started (jobs) are waited for first."""
+    def start_wait(self, resume):
+        settle()
+        script(self)
+        settle()
+        resume(self.result())
+    monkeypatch.setattr(StepDialog, "start_wait", start_wait)
 
 
 def find_pairs(d):
     """Step 3: Find and pair peaks on this run's singles, then Next."""
-    assert d.find_and_pair(), d.status.text()
+    assert wait_flow(d.find_and_pair()), d.status.text()
     nxt(d)
 
 
@@ -186,7 +196,7 @@ def test_the_five_titles_have_one_form(qapp, monkeypatch, na22, no_popups):
     window = MainWindow()
     script = Script(GainMatchDialog=[skip_gain], ListModeOutputDialog=[cancel])
     _drive(monkeypatch, script)
-    window._open_listmode_operation(open_path=na22)
+    wait_flow(window._open_listmode_operation(open_path=na22))
     assert script.visits == ["ListModeInputDialog", "ListModeSinglesDialog",
                              "GainMatchDialog", "TimeWindowDialog",
                              "ListModeOutputDialog"]
@@ -326,7 +336,7 @@ def test_windows_replaced_when_the_first_file_changes(
     seen = []
 
     def to_other_first_file(d):
-        assert d.open_path(na22_copy)
+        assert wait_flow(d.open_path(na22_copy))
         nxt(d)
 
     script = Script(
@@ -337,7 +347,7 @@ def test_windows_replaced_when_the_first_file_changes(
         ListModeSinglesDialog=[nxt, back, nxt])
     _drive(monkeypatch, script)
     window = MainWindow()
-    window._open_listmode_operation(open_path=na22)
+    wait_flow(window._open_listmode_operation(open_path=na22))
     window.close()
     # input, singles, gain, windows (custom), output -> back to windows,
     # gain, singles, input; a new FIRST file -> singles, gain, windows:
@@ -355,7 +365,7 @@ def test_windows_kept_when_only_a_later_file_is_added(
     seen = []
 
     def add_second_file(d):
-        assert d.add_paths([na22_copy])
+        assert wait_flow(d.add_paths([na22_copy]))
         nxt(d)
 
     script = Script(
@@ -366,7 +376,7 @@ def test_windows_kept_when_only_a_later_file_is_added(
         ListModeSinglesDialog=[nxt, back, nxt])
     _drive(monkeypatch, script)
     window = MainWindow()
-    window._open_listmode_operation(open_path=na22)
+    wait_flow(window._open_listmode_operation(open_path=na22))
     window.close()
     (shown, defaults), = seen
     assert shown[0] == CUSTOM_PROMPT
@@ -414,7 +424,7 @@ def test_step3_pairs_the_na22_fixture_by_energy_with_na22_sou(
         d.source_combo.setCurrentIndex(index)
         d._on_source_activated(index)
         assert d.source_lines is not None
-        assert d.find_and_pair(), d.status.text()
+        assert wait_flow(d.find_and_pair()), d.status.text()
         got["pairs"] = [(p.energy, p.included) for p in d.pairs]
         got["order"] = d.gain.order
         got["status"] = d.status.text()
@@ -422,7 +432,7 @@ def test_step3_pairs_the_na22_fixture_by_energy_with_na22_sou(
 
     _drive(monkeypatch, Script(GainMatchDialog=[by_source]))
     window = MainWindow()
-    window._open_listmode_operation(open_path=na22)
+    wait_flow(window._open_listmode_operation(open_path=na22))
     window.close()
     assert got["pairs"] == [(511.0, True), (1274.537, True)], got
     assert got["order"] == 1
@@ -483,7 +493,7 @@ def test_leaving_step3_sends_gain_matched_singles_and_back_replaces_them(
     script = Script(GainMatchDialog=[find_pairs, load_steep],
                     TimeWindowDialog=[at_windows_first, at_windows_second])
     _drive(monkeypatch, script)
-    window._open_listmode_operation(open_path=na22)
+    wait_flow(window._open_listmode_operation(open_path=na22))
 
     assert script.visits == ["ListModeInputDialog", "ListModeSinglesDialog",
                              "GainMatchDialog", "TimeWindowDialog",
@@ -519,7 +529,7 @@ def test_back_and_next_without_a_change_does_not_resend(qapp, monkeypatch, na22,
     script = Script(GainMatchDialog=[find_pairs, nxt],
                     TimeWindowDialog=[back, cancel])
     _drive(monkeypatch, script)
-    window._open_listmode_operation(open_path=na22)
+    wait_flow(window._open_listmode_operation(open_path=na22))
     assert len(sends) == 1, sends
     assert sorted(_spectra(window)) == sorted([Y_REF, X_MATCHED])
     window.close()
@@ -536,7 +546,7 @@ def test_skipped_gain_sends_the_raw_x_singles(qapp, monkeypatch, na22, no_popups
         cancel(d)
 
     _drive(monkeypatch, Script(GainMatchDialog=[skip_gain], TimeWindowDialog=[look]))
-    window._open_listmode_operation(open_path=na22)
+    wait_flow(window._open_listmode_operation(open_path=na22))
     assert seen["names"] == sorted([Y_REF, X_SKIPPED])
     s = seen["session"]
     spectra = _spectra(window)
@@ -568,7 +578,7 @@ def test_two_file_sort_sends_the_summed_gain_matched_singles(
 
     _drive(monkeypatch, Script(GainMatchDialog=[find_pairs],
                                ListModeOutputDialog=[sort_and_finish]))
-    window._open_listmode_operation(open_paths=[na22, na22_copy])
+    wait_flow(window._open_listmode_operation(open_paths=[na22, na22_copy]))
     s = seen["session"]
     spectra = _spectra(window)
     y_sum = f"{RUN}_CH0_singles_gain_reference_2_files_summed.txt"
@@ -637,7 +647,7 @@ def test_second_session_replaces_the_step3_singles_of_the_same_run(
     _drive(monkeypatch, Script(ListModeSinglesDialog=[send_raw_singles],
                                GainMatchDialog=[find_pairs],
                                TimeWindowDialog=[cancel]))
-    window._open_listmode_operation(open_path=na22)
+    wait_flow(window._open_listmode_operation(open_path=na22))
     first = sorted(_spectra(window))
     raw = {f"{RUN}_CH0_singles.txt", f"{RUN}_CH1_singles.txt"}
     # The user's file holds the plain name, so session 1's Y got "(2)".
@@ -648,7 +658,7 @@ def test_second_session_replaces_the_step3_singles_of_the_same_run(
     # Session 2 of the same run, the same channels: Next past step 2.
     _drive(monkeypatch, Script(GainMatchDialog=[find_pairs],
                                TimeWindowDialog=[cancel]))
-    window._open_listmode_operation(open_path=na22)
+    wait_flow(window._open_listmode_operation(open_path=na22))
     second = sorted(_spectra(window))
     # Replaced, not added: no "(3)" for Y, no "(2)" for X.
     assert second == first, second
@@ -679,13 +689,13 @@ def test_second_two_file_sort_replaces_the_summed_singles(
     for _ in range(2):
         _drive(monkeypatch, Script(GainMatchDialog=[find_pairs],
                                    ListModeOutputDialog=[sort_and_finish]))
-        window._open_listmode_operation(open_paths=[na22, na22_copy])
+        wait_flow(window._open_listmode_operation(open_paths=[na22, na22_copy]))
         assert sorted(_spectra(window)) == sorted([Y_REF, X_MATCHED, y_sum, x_sum]), \
             sorted(_spectra(window))
     # Control: a one-file session of the first run replaces its step-3
     # singles but not the two-file sums (another tail, another tag).
     _drive(monkeypatch, Script(GainMatchDialog=[find_pairs], TimeWindowDialog=[cancel]))
-    window._open_listmode_operation(open_path=na22)
+    wait_flow(window._open_listmode_operation(open_path=na22))
     assert sorted(_spectra(window)) == sorted([Y_REF, X_MATCHED, y_sum, x_sum])
     assert not [m for m in no_popups if m[0] in ("warning", "critical")], no_popups
     window.close()

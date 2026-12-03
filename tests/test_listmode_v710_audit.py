@@ -38,6 +38,7 @@ from listmode_output_dialog import OutputChoice, sort_and_write
 from listmode_session import InputFile, ListModeSession
 from listmode_sort import window_weight
 from test_gain_shift import _run, first, tracked_dialog  # noqa: F401 -- fixtures
+from flows import settle, wait_flow
 
 NCHAN = 16384
 FIXTURE = (Path(__file__).resolve().parent / "fixtures" / "compass"
@@ -201,7 +202,7 @@ def test_measuring_runs_off_the_gui_thread(tracked_dialog, monkeypatch):  # noqa
     assert seen == [main]
     seen.clear()
     tracked_dialog.track_check.setChecked(True)
-    review = tracked_dialog.open_shift_dialog(exec_=False)
+    review = wait_flow(tracked_dialog.open_shift_dialog(exec_=False))
     s = tracked_dialog.session
     assert len(seen) == 2 and all(t != main for t in seen), seen
     # ...and the results were stored (on the GUI thread) all the same.
@@ -215,7 +216,7 @@ def test_a_measuring_error_is_shown_in_the_status(tracked_dialog, monkeypatch): 
         raise RuntimeError("no peaks today")
     monkeypatch.setattr(S, "measure_file", boom)
     review = gain_shift_dialog.GainShiftDialog(tracked_dialog)
-    assert review.measure(all_files=True) is False
+    assert wait_flow(review.measure(all_files=True)) is False
     assert "no peaks today" in review.status.text()
     assert tracked_dialog.session.gain_shifts == {}
 
@@ -239,7 +240,7 @@ def test_measure_button_shows_a_slot_exception(tracked_dialog, monkeypatch,  # n
                                                warnings_shown):
     monkeypatch.setattr(type(tracked_dialog), "open_shift_dialog", _boom)
     with pytest.raises(RuntimeError):            # control: it does raise
-        tracked_dialog.open_shift_dialog()
+        wait_flow(tracked_dialog.open_shift_dialog())
     tracked_dialog._on_measure_clicked()
     assert len(warnings_shown) == 1 and "forced failure" in warnings_shown[0][2]
 
@@ -250,9 +251,10 @@ def test_remeasure_and_remove_show_a_slot_exception(tracked_dialog, monkeypatch,
     monkeypatch.setattr(gain_shift_dialog.GainShiftDialog, "measure", _boom)
     monkeypatch.setattr(gain_shift_dialog.GainShiftDialog, "remove_file", _boom)
     with pytest.raises(RuntimeError):            # control
-        review.measure(all_files=True)
+        wait_flow(review.measure(all_files=True))
     review.remeasure_button.setEnabled(True)
     review.remeasure_button.click()
+    settle()
     assert len(warnings_shown) == 1 and "forced failure" in warnings_shown[0][2]
     review.table.selectRow(0)
     review.remove_button.setEnabled(True)

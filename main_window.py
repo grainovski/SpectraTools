@@ -461,6 +461,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # A list-mode sort's steps are on screen (7.0.3: they no longer
         # block this window, so a second one could otherwise be started).
         self._listmode_running = False
+        # This window has been closed (7.1.1): a job's continuation that
+        # comes in afterwards (Open Matrix) opens nothing.
+        self._closed = False
         self._theme = self.settings.theme()
         self._apply_theme(self._theme)
 
@@ -556,6 +559,11 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             event.ignore()
             return
+        self._closed = True
+        # Closing the sort's step below ends its flow (Cancel), which then
+        # clears _listmode_running -- from the step's finished, in the
+        # next turn of the event loop (7.1.1), so it never shows another
+        # step: Cancel goes nowhere.
         for widget in list(QApplication.topLevelWidgets()):
             if widget is not self and widget.isWindow() and widget.isVisible():
                 widget.close()
@@ -1462,34 +1470,51 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             self._load_files(paths)
 
     def _open_matrix_dialog(self):
-        from dialog_utils import ANOTHER_JOB_RUNNING
+        """File > Open Matrix...: pick a file, then read it on a worker.
+        Returns the reading's dialog_utils.Flow (its value: the new
+        MatrixPanel, or None), or None when no file was picked. The panel
+        opens from the job's finished (7.1.1), not before this returns."""
+        from dialog_utils import start_flow
 
         path, _ = QFileDialog.getOpenFileName(
             self, "Open Matrix", self.settings.last_folder(),
             "Matrix files (*.mtx *.json);;TV matrix (*.mtx);;"
             "JSON matrix, CoMPASS or SpectraTools (*.json);;All files (*)"
         )
-        if path:
-            matrix, error, axes, variance, meta = self._load_matrix_with_progress(
-                path, with_variance=True)
-            if error is None and matrix is None:
-                # Never hand MatrixPanel matrix=None from here: it would
-                # decode the file again, on the GUI thread, as a .mtx.
-                error = f"{os.path.basename(path)} could not be read as a matrix."
-            if error == ANOTHER_JOB_RUNNING:
-                return              # refused, and already said so (run_busy)
-            if error is not None:
-                QMessageBox.warning(self, "Could not open matrix", error)
-                return
-            # A SpectraTools JSON's variance (7.0.1) goes with the matrix;
-            # without one (.mtx, CoMPASS, 7.0.0) the call is as before. So
-            # does whether its sort skipped the gain match (Symmetrize...
-            # refuses such a matrix).
-            extra = {} if variance is None else {"variance": variance}
-            if gain_skipped_in(meta):
-                extra["gain_skipped"] = True
-            self._open_matrix_panel(path, matrix=matrix, axes=axes, **extra)
-            self.settings.set_last_folder(os.path.dirname(path))
+        if not path:
+            return None
+        return start_flow(self._open_matrix_flow(path), error_parent=self,
+                          error_title="Open Matrix")
+
+    def _open_matrix_flow(self, path):
+        from dialog_utils import ANOTHER_JOB_RUNNING
+
+        matrix, error, axes, variance, meta = yield from self._load_matrix_with_progress(
+            path, with_variance=True)
+        if error is None and matrix is None:
+            # Never hand MatrixPanel matrix=None from here: it would
+            # decode the file again, on the GUI thread, as a .mtx.
+            error = f"{os.path.basename(path)} could not be read as a matrix."
+        if error == ANOTHER_JOB_RUNNING:
+            return None         # refused, and already said so (dialog_utils.Job)
+        if self._closed:
+            # This window was closed while the file was read (quitting
+            # abandons Open Matrix): open nothing, or the new panel
+            # would keep the application running with no main window.
+            return None
+        if error is not None:
+            QMessageBox.warning(self, "Could not open matrix", error)
+            return None
+        # A SpectraTools JSON's variance (7.0.1) goes with the matrix;
+        # without one (.mtx, CoMPASS, 7.0.0) the call is as before. So
+        # does whether its sort skipped the gain match (Symmetrize...
+        # refuses such a matrix).
+        extra = {} if variance is None else {"variance": variance}
+        if gain_skipped_in(meta):
+            extra["gain_skipped"] = True
+        panel = self._open_matrix_panel(path, matrix=matrix, axes=axes, **extra)
+        self.settings.set_last_folder(os.path.dirname(path))
+        return panel
 
     def fitted_peak_choices(self):
         """(label, channel, channel_err, fwhm, area, area_err) for every
@@ -2103,7 +2128,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         """Operations > Sort List-Mode γγ Data...: run the five steps, with
         `open_path` (or several files, `open_paths`) already opened in
         step 1 when given (File > Open of SData files). Returns the
-        finished session, or None.
+        operation's dialog_utils.Flow (7.1.1: it runs on after this
+        returns; its value is the finished session, or None), or None
+        when it was not started.
 
         The hand-offs: singles join the spectrum list as ordinary
         spectra, and the result opens in a Matrix panel. Both read the
@@ -2128,9 +2155,10 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 "cancel it before starting another.")
             return None
         # Nor while another window's job runs (a matrix panel's Rebin...,
-        # 7.1.0): the sort's steps would wait inside that job's local loop,
-        # which could not return -- its progress dialog stayed and its
-        # result was held back -- until the sort had ended.
+        # 7.1.0). Until 7.1.1 the sort's steps would have waited inside
+        # that job's local loop and held its result back; nothing waits in
+        # a local loop now, but step 1 reads the files it is opened with
+        # at once (a job of its own), which would only be refused.
         from dialog_utils import refuse_if_busy
         if refuse_if_busy(self, TITLE):
             return None
@@ -2147,16 +2175,23 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             lambda name, matrix, axes, variance=None: self._open_listmode_matrix(
                 name, matrix, axes, session, variance=variance))
         self._listmode_running = True
+
+        def ended(_flow):
+            # However the flow ends: Finish, Cancel, an error, or its step
+            # closed by closeEvent (7.1.1: it ends after this returns).
+            self._listmode_running = False
+
         try:
             first = open_path or (open_paths[0] if open_paths else None)
-            return run_listmode_operation(
+            flow = run_listmode_operation(
                 self, initial_path=first or self.settings.last_folder(),
-                open_path=open_path, open_paths=open_paths, session=session)
+                open_path=open_path, open_paths=open_paths, session=session,
+                on_done=ended)
         except Exception as exc:  # a slot must never swallow it
+            self._listmode_running = False
             QMessageBox.critical(self, TITLE, f"{type(exc).__name__}: {exc}")
             return None
-        finally:
-            self._listmode_running = False
+        return flow
 
     @staticmethod
     def _listmode_output_path(name, session, ext):
@@ -2238,7 +2273,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                                 axes=(x_axis, y_axis))
 
     def _load_matrix_with_progress(self, path, with_variance=False):
-        """Decodes `path` in a worker thread behind a progress dialog.
+        """Decodes `path` in a worker thread behind a progress dialog; a
+        step of a flow (dialog_utils.start_flow), used as
+        ``... = yield from self._load_matrix_with_progress(path)``.
 
         Returns (matrix, None, axes) or (None, error_message, None), axes
         being the (x_axis, y_axis) the file gives the matrix (see
@@ -2259,21 +2296,24 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         honoured between rows and would leave a half-decoded array to
         throw away. A few seconds does not warrant that machinery. Escape
         and the dialog's close button do not end the wait either
-        (dialog_utils.run_busy, 7.0.1).
+        (dialog_utils.BusyProgressDialog, 7.0.1). Nor does anything else
+        hold it: the wait is the flow's, not a local event loop, so a
+        modal dialog opened meanwhile in another window no longer keeps
+        the loaded matrix back until it is closed (7.1.1).
 
         Deliberately NOT folded into _open_matrix_panel: that method is
         the synchronous seam every other caller (and every test) uses to
         get a panel back immediately, and threading it would turn a
         simple call into an event-loop dependency.
         """
-        from dialog_utils import ANOTHER_JOB_RUNNING, run_busy
+        from dialog_utils import ANOTHER_JOB_RUNNING, Job
 
         worker = _MatrixLoadWorker(path, self)
-        # Waits for the worker to finish, then deleteLater's it and the
-        # dialog: parented to this window, they would otherwise pile up for
-        # every matrix opened. The outcome is read from the worker, set on
-        # its own thread, not from its queued signals.
-        if not run_busy(self, "Open Matrix", "Reading matrix...", worker):
+        # The job deleteLater's the worker and the dialog once the worker
+        # has finished: they would otherwise pile up for every matrix
+        # opened. The outcome is read from the worker, set on its own
+        # thread, not from its queued signals.
+        if not (yield Job(self, "Open Matrix", "Reading matrix...", worker)):
             # Another job is running (7.1.0); the user has been told.
             return (None, ANOTHER_JOB_RUNNING, None) + ((None, None) if with_variance else ())
         matrix, error = worker.matrix, worker.error

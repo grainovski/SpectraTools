@@ -22,7 +22,8 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog, QWidge
 import matrix_panel
 import rebin_dialog
 import symmetrize_dialog
-from listmode_session import run_with_progress
+from flows import run_flow, settle, wait_flow
+from listmode_session import progress_job
 from main_window import MainWindow
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -94,8 +95,8 @@ def test_escape_and_close_do_not_end_a_progress_wait(qapp):
     parent = QWidget()
     parent.show()
     robot = _WhenBusy(_escape_and_close)
-    result = run_with_progress(parent, "t", "working",
-                               lambda progress: (time.sleep(0.5), "done")[1])
+    result = run_flow(progress_job(parent, "t", "working",
+                                   lambda progress: (time.sleep(0.5), "done")[1]))
     assert robot.done and robot.seen["still_shown"] is True
     assert result == ("done", None)
 
@@ -104,7 +105,7 @@ def test_escape_and_close_do_not_end_a_progress_wait(qapp):
     def boom(progress):
         time.sleep(0.5)
         raise ValueError("bad window")
-    assert run_with_progress(parent, "t", "working", boom) == (None, "bad window")
+    assert run_flow(progress_job(parent, "t", "working", boom)) == (None, "bad window")
     assert robot.done
     _flush_deletes(qapp)
     assert not parent.findChildren(QProgressDialog)    # deleted once done
@@ -126,7 +127,7 @@ def test_garbage_is_collected_on_the_gui_thread_before_the_worker_starts(
     def work(progress):
         calls.append(("work", None))
         return 1
-    assert run_with_progress(None, "t", "working", work) == (1, None)
+    assert run_flow(progress_job(None, "t", "working", work)) == (1, None)
     assert calls[0] == ("collect", True) and ("work", None) in calls
 
 
@@ -142,7 +143,7 @@ def test_escape_during_open_matrix_still_opens_it(qapp, monkeypatch, popups):
     window = MainWindow()
     window.show()
     robot = _WhenBusy(_escape_and_close)
-    window._open_matrix_dialog()
+    wait_flow(window._open_matrix_dialog())
     assert robot.done and robot.seen["still_shown"] is True
     assert popups == []
     (panel,) = window._matrix_panels
@@ -165,6 +166,7 @@ def test_escape_during_symmetrize_still_opens_the_result(qapp, monkeypatch, popu
     panel = window._open_matrix_panel("C:/runs/m.mtx", matrix=m)
     robot = _WhenBusy(_escape_and_close)
     panel.symmetrize_button.click()
+    settle()
     assert robot.done and robot.seen["still_shown"] is True
     assert popups == []
     assert len(window._matrix_panels) == 2
@@ -191,7 +193,7 @@ def test_closing_the_main_window_during_a_rebin_opens_nothing(qapp, monkeypatch,
     window.show()
     panel = window._open_matrix_panel("C:/runs/m.mtx", matrix=m)
     robot = _WhenBusy(lambda dialog, seen: window.close())
-    assert panel._open_rebin_dialog() is None
+    assert wait_flow(panel._open_rebin_dialog()) is None
     assert robot.done
     assert popups == []
     assert window._matrix_panels == []
@@ -215,8 +217,9 @@ def test_a_closed_panel_and_its_dialogs_are_destroyed(qapp, monkeypatch, popups)
     monkeypatch.setattr(symmetrize_dialog.SymmetrizeDialog, "exec", lambda self: 0)
     window = MainWindow()
     panel = window._open_matrix_panel("C:/runs/m.mtx", matrix=m)
-    rebinned = panel._open_rebin_dialog()
+    rebinned = wait_flow(panel._open_rebin_dialog())
     panel.symmetrize_button.click()                   # the dialog, cancelled
+    settle()
     _flush_deletes(qapp)
     assert not panel.findChildren(rebin_dialog.RebinDialog)
     assert not panel.findChildren(symmetrize_dialog.SymmetrizeDialog)
@@ -246,7 +249,7 @@ def test_a_json_with_null_data_is_reported_not_reread(qapp, monkeypatch, tmp_pat
     reread = []
     monkeypatch.setattr(matrix_panel, "load_mtx", lambda *a: reread.append(a))
     window = MainWindow()
-    window._open_matrix_dialog()
+    wait_flow(window._open_matrix_dialog())
     assert window._matrix_panels == [] and reread == []
     ((kind, text),) = popups
     assert kind == "warning" and "null_data.json" in text
@@ -270,7 +273,7 @@ def test_a_damaged_sdata_file_is_named_in_one_readable_line(qapp, tmp_path, dama
     bad = tmp_path / "SData_bad.root"
     bad.write_bytes(data)
     d = ListModeInputDialog(ListModeSession())
-    assert d.open_path(str(bad)) is False
+    assert wait_flow(d.open_path(str(bad))) is False
     text = d.error_label.text()
     assert text.startswith("SData_bad.root could not be read: the file is damaged "
                            "or incomplete ("), text
@@ -336,19 +339,20 @@ def test_symmetrize_after_a_gain_skipped_sort_is_refused(
         name, matrix, axes, s, variance=variance)
     d = ListModeOutputDialog(s)
     d.folder_edit.setText(str(tmp_path))
-    assert d.sort_and_save()
+    assert wait_flow(d.sort_and_save())
     assert d.open_result() == "full"
     panels = [window._matrix_panels[-1]]
     panels.append(panels[0]._rebin_with(2, 2))
     written = [p for p, _size in d.outcome.written if p.suffix == ".json"][0]
     monkeypatch.setattr(QFileDialog, "getOpenFileName",
                         staticmethod(lambda *a, **k: (str(written), "")))
-    window._open_matrix_dialog()
+    wait_flow(window._open_matrix_dialog())
     panels.append(window._matrix_panels[-1])
     for panel in panels:
         popups.clear()
         before = len(window._matrix_panels)
         panel.symmetrize_button.click()
+        settle()
         if gain:                                       # control: folded
             assert len(window._matrix_panels) == before + 1, popups
             assert not window._matrix_panels[-1].gain_skipped

@@ -30,6 +30,7 @@ from listmode_sort import (
 )
 from matrix_symmetrize import DEFAULT_SEED
 from mtx_io import load_mtx
+from flows import settle, wait_flow
 
 G = 10_000
 MAX = 2_000_000
@@ -125,6 +126,7 @@ def test_sort_and_save_writes_every_ticked_format_exactly(qapp, tmp_path, no_dia
     pick_factor(d, 4)
     assert "Run_A_gg_sub_x4.json" in d.planned_label.text()
     d.next_button.click()                      # Sort and Save
+    settle()
     assert not no_dialogs["warning"], no_dialogs["warning"]
     assert d.next_button.text() == "Finish"
 
@@ -177,6 +179,7 @@ def test_sort_and_save_writes_every_ticked_format_exactly(qapp, tmp_path, no_dia
     assert f"{n_p:,} pairs" in text and "Written:" in text and mtx.name in text
 
     d.next_button.click()                      # Finish
+    settle()
     assert d.step_result == NEXT
 
 
@@ -185,7 +188,7 @@ def test_only_ticked_files_are_written(qapp, tmp_path, no_dialogs):
     d = ListModeOutputDialog(s)
     d.folder_edit.setText(str(tmp_path))
     d.mtx_check.setChecked(False)
-    assert d.sort_and_save()
+    assert wait_flow(d.sort_and_save())
     files = sorted(p.name for p in tmp_path.iterdir() if p.is_file())
     assert files == ["Run_A_gg_sub.json", "Run_A_gg_sub_sort_log.txt"]
     _P, _R, S, _np, _nr = expected_matrices(s)
@@ -212,15 +215,15 @@ def test_nothing_ticked_or_bad_folder_refused(qapp, tmp_path, no_dialogs):
     d = ListModeOutputDialog(s)
     d.mtx_check.setChecked(False)
     d.sparse_check.setChecked(False)
-    assert not d.sort_and_save()
+    assert not wait_flow(d.sort_and_save())
     assert "Tick at least one" in no_dialogs["warning"][-1]
     d.sparse_check.setChecked(True)
     d.folder_edit.setText(str(tmp_path / "missing"))
-    assert not d.sort_and_save()
+    assert not wait_flow(d.sort_and_save())
     assert "does not exist" in no_dialogs["warning"][-1]
     d.folder_edit.setText(str(tmp_path))
     d.base_edit.setText("a/b")
-    assert not d.sort_and_save()
+    assert not wait_flow(d.sort_and_save())
     assert s.result_matrix is None and s.written == []
 
 
@@ -238,12 +241,12 @@ def test_overwrite_warning(qapp, tmp_path, no_dialogs, monkeypatch):
     d = ListModeOutputDialog(s)
     d.folder_edit.setText(str(tmp_path))
     d.mtx_check.setChecked(False)
-    assert not d.sort_and_save()
+    assert not wait_flow(d.sort_and_save())
     assert asked and str(target) in asked[0]
     assert target.read_text() == "old" and s.written == []
 
     answer["value"] = lod.QMessageBox.StandardButton.Yes
-    assert d.sort_and_save()
+    assert wait_flow(d.sort_and_save())
     assert target.read_text() != "old"
     assert s.written == [str(target)]
 
@@ -257,7 +260,7 @@ def test_failed_writer_leaves_nothing_claimed(qapp, tmp_path, no_dialogs, monkey
     monkeypatch.setattr(lod, "save_json_matrix", broken)
     d = ListModeOutputDialog(s)
     d.folder_edit.setText(str(tmp_path))
-    assert not d.sort_and_save()
+    assert not wait_flow(d.sort_and_save())
     assert "disk full" in no_dialogs["warning"][-1]
     names = sorted(p.name for p in tmp_path.iterdir() if p.is_file())
     # Neither .json nor .partial; the settings log records the failure.
@@ -271,7 +274,7 @@ def test_sorting_error_reported_and_nothing_recorded(qapp, tmp_path, no_dialogs)
     s.gain = None                               # neither matched nor skipped
     d = ListModeOutputDialog(s)
     d.folder_edit.setText(str(tmp_path))
-    assert not d.sort_and_save()
+    assert not wait_flow(d.sort_and_save())
     assert "Gain matching has not been done" in no_dialogs["warning"][-1]
     assert s.result_matrix is None and s.written == []
     assert [p for p in tmp_path.iterdir() if p.is_file()] == []
@@ -287,7 +290,7 @@ def test_open_result_full_and_compressed(qapp, tmp_path, no_dialogs, monkeypatch
     d.folder_edit.setText(str(tmp_path))
     d.mtx_check.setChecked(False)
     assert not d.open_button.isEnabled()
-    assert d.sort_and_save()
+    assert wait_flow(d.sort_and_save())
     assert d.open_button.isEnabled()
     _P, _R, S, _a, _b = expected_matrices(s)
 
@@ -322,7 +325,7 @@ def test_option_change_after_save_rearms_sort_and_save(qapp, tmp_path, no_dialog
     d = ListModeOutputDialog(s)
     d.folder_edit.setText(str(tmp_path))
     d.mtx_check.setChecked(False)
-    assert d.sort_and_save() and d.next_button.text() == "Finish"
+    assert wait_flow(d.sort_and_save()) and d.next_button.text() == "Finish"
     d.mtx_check.setChecked(True)
     assert d.next_button.text() == "Sort and Save"
 
@@ -371,7 +374,7 @@ def test_real_na22_full_resolution_write(qapp, tmp_path, no_dialogs):
     d = ListModeOutputDialog(s)
     assert d.folder_edit.text() == str(RUN.resolve())
     d.folder_edit.setText(str(tmp_path))
-    assert d.sort_and_save(), no_dialogs["warning"]
+    assert wait_flow(d.sort_and_save()), no_dialogs["warning"]
     o = d.outcome
     S = o.result
     print(f"\nNa-22 real sort: w={o.w:.6g} prompt pairs={o.n_prompt_pairs} "
@@ -415,7 +418,7 @@ def test_step5_remembers_the_last_chosen_output_folder(qapp, tmp_path, no_dialog
     assert d.folder_edit.text() == str(default_folder(s))
     d.folder_edit.setText(str(out))
     d.mtx_check.setChecked(False)
-    assert d.sort_and_save(), no_dialogs["warning"]
+    assert wait_flow(d.sort_and_save()), no_dialogs["warning"]
 
     # The next run's step 5 opens in the folder chosen for the last save.
     b = _run_b_session(tmp_path)
@@ -428,7 +431,7 @@ def test_step5_remembers_the_last_chosen_output_folder(qapp, tmp_path, no_dialog
     # Saving into the run's own folder forgets it: the next run gets its own.
     again.folder_edit.setText(str(default_folder(b)))
     again.mtx_check.setChecked(False)
-    assert again.sort_and_save(), no_dialogs["warning"]
+    assert wait_flow(again.sort_and_save()), no_dialogs["warning"]
     c = make_session(tmp_path / "c_base")
     assert ListModeOutputDialog(c).folder_edit.text() == str(default_folder(c))
 
@@ -437,7 +440,7 @@ def test_step5_remembers_the_last_chosen_output_folder(qapp, tmp_path, no_dialog
     d2.folder_edit.setText(str(out))
     d2.base_edit.setText("second")          # no file to replace: no question
     d2.mtx_check.setChecked(False)
-    assert d2.sort_and_save(), no_dialogs["warning"]
+    assert wait_flow(d2.sort_and_save()), no_dialogs["warning"]
     for p in out.iterdir():
         p.unlink()
     out.rmdir()
@@ -463,7 +466,7 @@ def test_open_result_after_a_rebin_change_names_the_unsaved_binning(
     d.mtx_check.setChecked(False)
     d.x_rebin_combo.setCurrentIndex(d.x_rebin_combo.findData(2))
     d.y_rebin_combo.setCurrentIndex(d.y_rebin_combo.findData(2))
-    assert d.sort_and_save(), no_dialogs["warning"]
+    assert wait_flow(d.sort_and_save()), no_dialogs["warning"]
     _P, _R, S, _a, _b = expected_matrices(s)
     full = to_dense(S)
 
@@ -489,7 +492,7 @@ def test_open_result_after_a_rebin_change_names_the_unsaved_binning(
     assert panel.matrix.shape != saved.shape
 
     # Saved at the new binning: the name is the file's again.
-    assert d.sort_and_save(), no_dialogs["warning"]
+    assert wait_flow(d.sort_and_save()), no_dialogs["warning"]
     assert d.open_result() == "full"
     panel = window._matrix_panels[-1]
     assert Path(panel.path).name == "Run_A_gg_sub_x4y2.json"

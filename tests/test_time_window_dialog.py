@@ -15,6 +15,7 @@ import pytest
 from listmode_session import NEXT, ListModeSession
 from listmode_sort import Pairs, window_mask, window_weight
 from time_window_dialog import TimeWindowDialog, default_windows, snapped_max_dt
+from flows import settle
 
 G = 10_000          # 10 ns ticks, as on the DT5780 run
 MAX = 2_000_000
@@ -152,6 +153,7 @@ def test_apply_writes_session_and_back_visit_restores(qapp):
     d = TimeWindowDialog(s)
     d.set_windows((-G, G), [(-MAX, -500_000), (500_000, MAX)])
     d.next_button.click()
+    settle()
     assert d.step_result == NEXT
     assert s.prompt_window == (-G, G)
     assert s.random_windows == [(-MAX, -500_000), (500_000, MAX)]
@@ -163,11 +165,13 @@ def test_apply_writes_session_and_back_visit_restores(qapp):
     d2 = TimeWindowDialog(s)                   # Back from step 5
     assert d2.windows() == ((-G, G), [(-MAX, -500_000), (500_000, MAX)])
     d2.next_button.click()
+    settle()
     assert s.prompt_matrix == "kept"           # unchanged windows keep results
 
     d3 = TimeWindowDialog(s)
     d3.prompt_row.lo.setValue(-20.0)
     d3.next_button.click()
+    settle()
     assert s.prompt_window == (-20_000, G) and s.prompt_matrix is None
 
 

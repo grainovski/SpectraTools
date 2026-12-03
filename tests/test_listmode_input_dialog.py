@@ -7,6 +7,7 @@ import listmode_input_dialog as lid
 from listmode_input_dialog import ListModeInputDialog, snap_max_dt_ps
 from listmode_session import NEXT, ListModeSession
 from synthetic_sdata import simple_events, write_sdata
+from flows import settle, wait_flow
 
 
 @pytest.fixture
@@ -33,7 +34,8 @@ def _dialog(tmp_path, **kw):
     path, events = _file(tmp_path, **kw)
     d = ListModeInputDialog(ListModeSession())
     d.load_from_session()
-    assert d.open_path(path)
+    settle()                  # a reading job it started (7.1.1)
+    assert wait_flow(d.open_path(path))
     return d, path, events
 
 
@@ -70,7 +72,7 @@ def test_run_info_shown_when_present(qapp, tmp_path):
     path = write_sdata(str(run / "UNFILTERED" / "SData_run7.root"),
                        ch, ts, e, fl)
     d = ListModeInputDialog(ListModeSession())
-    assert d.open_path(path)
+    assert wait_flow(d.open_path(path))
     assert d.info_labels["run"].text() == "run7"
     assert d.info_labels["start"].text() == "Mon 1"
     assert d.info_labels["stop"].text() == "Mon 2"
@@ -104,6 +106,7 @@ def test_detectors_default_and_must_differ(qapp, tmp_path, warnings):
     d.y_combo.setCurrentIndex(d.y_combo.findData(1))
     assert not d.channel_label.isHidden()
     d.next_button.click()
+    settle()
     assert d.step_result != NEXT
     assert warnings == ["The X and Y detectors must be different channels."]
     assert d.session.path is None  # nothing written on refusal
@@ -126,6 +129,7 @@ def test_filtered_stream_warns_but_is_accepted(qapp, tmp_path, warnings):
     assert "UNFILTERED" in d.warning_label.text()
     assert "random window has nothing to measure" in d.warning_label.text()
     d.next_button.click()
+    settle()
     assert warnings == [] and d.step_result == NEXT
 
 
@@ -134,6 +138,7 @@ def test_unsorted_file_refused(qapp, tmp_path, warnings):
     assert d.info_labels["sorted"].text() == "NOT time-sorted"
     assert "not in time order" in d.warning_label.text()
     d.next_button.click()
+    settle()
     assert d.step_result != NEXT
     assert warnings == [lid.UNSORTED_ERROR]
 
@@ -142,11 +147,12 @@ def test_unreadable_file_shows_an_error(qapp, tmp_path, warnings):
     bad = tmp_path / "SData_bad.root"
     bad.write_bytes(b"this is not ROOT")
     d = ListModeInputDialog(ListModeSession())
-    assert d.open_path(str(bad)) is False
+    assert wait_flow(d.open_path(str(bad))) is False
     assert not d.error_label.isHidden()
     assert "Not a readable ROOT file" in d.error_label.text()
     assert d.listmode is None
     d.next_button.click()
+    settle()
     assert d.step_result != NEXT
     assert warnings and "Choose a list-mode file" in warnings[0]
 
@@ -154,7 +160,9 @@ def test_unreadable_file_shows_an_error(qapp, tmp_path, warnings):
 def test_no_file_refused(qapp, warnings):
     d = ListModeInputDialog(ListModeSession())
     d.load_from_session()
+    settle()                  # a reading job it started (7.1.1)
     d.next_button.click()
+    settle()
     assert d.step_result != NEXT and len(warnings) == 1
 
 
@@ -183,6 +191,7 @@ def test_load_from_session_restores_choices(qapp, tmp_path):
 
     again = ListModeInputDialog(d.session)
     again.load_from_session()
+    settle()                  # a reading job it started (7.1.1)
     assert again.path_edit.text() == path
     assert again.excluded_flag_values() == set()
     assert (again.x_combo.currentData(), again.y_combo.currentData()) == (0, 1)
@@ -204,6 +213,7 @@ def test_browse_uses_file_dialog_and_initial_folder(qapp, tmp_path,
     monkeypatch.setattr(lid.QFileDialog, "getOpenFileNames", fake)
     d = ListModeInputDialog(ListModeSession(), initial_path=str(tmp_path))
     d.browse_button.click()
+    settle()
     assert asked["folder"] == str(tmp_path)
     assert "*.root" in asked["filter"]
     assert d.listmode is not None and d.path_edit.text() == path
@@ -214,4 +224,5 @@ def test_browse_cancelled_changes_nothing(qapp, monkeypatch):
                         lambda *a: ([], ""))
     d = ListModeInputDialog(ListModeSession())
     d.browse_button.click()
+    settle()
     assert d.listmode is None and d.path is None

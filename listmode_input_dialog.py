@@ -37,7 +37,8 @@ from PySide6.QtWidgets import (
 )
 
 import listmode_io
-from listmode_session import InputFile, StepDialog, run_with_progress, step_title
+from dialog_utils import start_flow
+from listmode_session import InputFile, StepDialog, progress_job, step_title
 
 FILE_FILTER = "CoMPASS list-mode data (*.root);;All files (*)"
 
@@ -453,7 +454,7 @@ class ListModeInputDialog(StepDialog):
     def _read(self, paths):
         """[(ListModeFile or None, RunInfo or None, error or None)] for
         `paths`, read on the worker thread; one bad file does not stop
-        the others."""
+        the others. A step of a flow (yield from)."""
         paths = [str(p) for p in paths]
 
         def work(progress):
@@ -475,7 +476,7 @@ class ListModeInputDialog(StepDialog):
         else:
             title = "Reading list-mode files"
             label = f"Reading {len(paths)} list-mode files…"
-        result, error = run_with_progress(self, title, label, work)
+        result, error = yield from progress_job(self, title, label, work)
         if error is not None:
             return [(None, None, error)] * len(paths)
         return result
@@ -484,14 +485,20 @@ class ListModeInputDialog(StepDialog):
         """Read and describe `path`, which becomes the only file. A file
         that cannot be read is reported in the dialog, never raised; the
         previous file is then forgotten so Next cannot go ahead with
-        something not shown."""
+        something not shown. Returns a dialog_utils.Flow (open_paths)."""
         return self.open_paths([path])
 
     def open_paths(self, paths):
         """Read `paths`, which replace the list; the first readable one is
         the reference. Files that cannot be read, or cannot be sorted
         with the first, are left out and named in the dialog with the
-        reason. Returns True when every file was taken."""
+        reason. Returns a dialog_utils.Flow whose value is True when every
+        file was taken: the files are read on a worker, and shown from its
+        finished (7.1.1), after this returns."""
+        return start_flow(self._open_paths_flow(paths), error_parent=self,
+                          error_title=self.windowTitle())
+
+    def _open_paths_flow(self, paths):
         paths = [str(p) for p in paths]
         if not paths:
             return False
@@ -504,7 +511,7 @@ class ListModeInputDialog(StepDialog):
                 seen.add(key)
                 unique.append(path)
         paths = unique
-        read = self._read(paths)
+        read = yield from self._read(paths)
         first, more = None, []
         for path, (lm, info, error) in zip(paths, read):
             if error is not None:
@@ -541,10 +548,15 @@ class ListModeInputDialog(StepDialog):
     def add_paths(self, paths):
         """Read `paths` and add them after the files already listed; each
         one that cannot be read or sorted with the first file is refused
-        with its name and the reason. Returns True when every file was
-        added. With no file yet this is open_paths."""
+        with its name and the reason. Returns a dialog_utils.Flow whose
+        value is True when every file was added (see open_paths). With no
+        file yet this is open_paths."""
         if self.listmode is None:
             return self.open_paths(paths)
+        return start_flow(self._add_paths_flow(paths), error_parent=self,
+                          error_title=self.windowTitle())
+
+    def _add_paths_flow(self, paths):
         paths = [str(p) for p in paths]
         if not paths:
             return False
@@ -561,7 +573,8 @@ class ListModeInputDialog(StepDialog):
         if not paths:
             self._refresh(error="\n".join(errors))
             return False
-        for path, (lm, info, error) in zip(paths, self._read(paths)):
+        read = yield from self._read(paths)
+        for path, (lm, info, error) in zip(paths, read):
             if error is not None:
                 errors.append(_read_failure(path, error))
                 continue

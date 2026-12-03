@@ -26,10 +26,10 @@ where an exception leaving a Qt slot hid a defect the same way.
 """
 
 import gc
-from contextlib import contextmanager
 
-from PySide6.QtCore import QEvent, QEventLoop, QObject, Qt
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Slot
 from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog, QWidget
+from shiboken6 import isValid
 
 
 class BusyProgressDialog(QProgressDialog):
@@ -41,7 +41,8 @@ class BusyProgressDialog(QProgressDialog):
     Escape or its title-bar X. Before 7.0.1 that ended the wait early:
     the caller then blocked the GUI in QThread.wait() for the rest of the
     job, and the worker's queued result was never delivered, so the step
-    went on with no result and no error (v7.0.1 audit).
+    went on with no result and no error (v7.0.1 audit). Its Job closes
+    it once the job's worker has finished.
     """
 
     def __init__(self, title, label, parent=None):
@@ -71,17 +72,18 @@ class BusyProgressDialog(QProgressDialog):
         super().closeEvent(event)
 
 
-#: How many run_busy waits are in progress now (0 or 1 since 7.1.0: a
-#: second job is refused while one runs, see run_busy). The main window
-#: can be used while a list-mode sort runs (7.0.3), so other windows can
-#: ask for a job while one is running.
+#: How many jobs are running now (0 or 1 since 7.1.0: a second job is
+#: refused while one runs, see refuse_if_busy). The main window can be
+#: used while a list-mode sort runs (7.0.3), so other windows can ask for
+#: a job while one is running.
 _busy_depth = 0
 
 #: How many of those are a list-mode SORT's jobs (pairing, sorting,
-#: writing -- listmode_session.run_with_progress counts them). The main
-#: window must not quit in the middle of one: the worker thread cannot be
-#: stopped and goes on writing files. Other jobs (a matrix panel's
-#: Rebin..., Open Matrix) are abandoned on close, so they do not count.
+#: writing -- Job(sort_job=True), which listmode_session.progress_job
+#: asks for by default). The main window must not quit in the middle of
+#: one: the worker thread cannot be stopped and goes on writing files.
+#: Other jobs (a matrix panel's Rebin..., Open Matrix) are abandoned on
+#: close, so they do not count.
 _sort_job_depth = 0
 
 #: Shown when a job is asked for while another one is still running.
@@ -90,7 +92,7 @@ ANOTHER_JOB_RUNNING = ("Another job is still running. Wait for it to "
 
 
 def busy_depth():
-    """How many run_busy jobs are running now (0 when none)."""
+    """How many jobs are running now (0 when none)."""
     return _busy_depth
 
 
@@ -99,82 +101,315 @@ def sort_job_depth():
     return _sort_job_depth
 
 
-@contextmanager
-def counting_sort_job():
-    """Count the run_busy call inside as a list-mode sort job."""
-    global _sort_job_depth
-    _sort_job_depth += 1
-    try:
-        yield
-    finally:
-        _sort_job_depth -= 1
-
-
 def refuse_if_busy(parent, title):
     """True, having told the user so, when a job is running now; False
     when a new one may start.
 
-    Why a second job is refused rather than run: each job waits in a
-    local event loop, and local loops can only return in the reverse of
-    the order they started (LIFO). A job started while another one's wait
-    is open therefore holds the first one's wait open until it ends --
-    before 7.1.0 a matrix that had finished loading kept its progress
-    dialog (and the main window blocked) until a sort started meanwhile
-    had finished; a Rebin... started first did not open its panel until
-    the sort was cancelled (7.0.4 stability audit)."""
+    One job at a time (7.1.0). Then the reason was that each job waited
+    in a local event loop and a second job's loop held the first one's
+    result back. Since 7.1.1 no job waits in a local loop (see
+    start_flow); a second job is still refused because two workers would
+    compete for memory and CPU -- folding or rebinning a 16k x 16k matrix
+    takes several GiB on its own -- and the sort's steps rely on it: a
+    step change refused here keeps the step as it was, rather than going
+    on with its job refused half-way."""
     if _busy_depth <= 0:
         return False
     QMessageBox.information(parent, title, ANOTHER_JOB_RUNNING)
     return True
 
 
-def run_busy(parent, title, label, worker):
-    """Run the QThread `worker` behind a BusyProgressDialog and return
-    True once it has finished. The caller reads the outcome from the
-    worker itself (attributes its run() set), never from queued signals,
-    which are not delivered until the event loop next runs.
+# ----------------------------------------------------------------------
+# Flows: waiting for a job or a step without a local event loop (7.1.1)
+# ----------------------------------------------------------------------
+#
+# Until 7.1.0 every job (run_busy) and every Sort List-Mode step
+# (StepDialog.exec) waited in a local QEventLoop. Since 7.0.3 the other
+# windows stay usable meanwhile, so the user could open an ordinary modal
+# dialog -- File > Open's picker, Rebin's factors, a message box -- on top
+# of such a wait. Local loops return last-in first-out: the finished
+# job's progress dialog then sat at 100%, and the next step, the matrix
+# panel or the result waited, until the user closed that unrelated
+# dialog.
+#
+# A flow is a generator that yields what it waits for (a Job, or a
+# StepDialog) and is sent the outcome. start_flow runs it up to its first
+# wait and returns; the rest runs from the job's or the step's
+# ``finished`` signal, in whatever event loop is running then -- a modal
+# dialog's included -- so nothing is ever stuck under another loop.
 
-    `worker` may have a ``progressed(done, total)`` signal; the bar
-    follows it. The wait is a local event loop that only the worker's
-    own ``finished`` ends, so nothing the user does can cut it short;
-    the dialog and the worker are deleteLater'd afterwards.
+#: Flows that have started and not ended; held here so that nothing but
+#: a Qt connection refers to a waiting generator.
+_live_flows = set()
 
-    While another job is running the worker is not started: the user is
-    told ANOTHER_JOB_RUNNING (refuse_if_busy) and False is returned, with
-    the worker deleteLater'd unrun -- its outcome attributes are as its
-    constructor left them.
+#: Jobs whose worker is running (or has finished and is being wound up).
+_running_jobs = set()
+
+
+class Job(QObject):
+    """A wait request for a flow: run the QThread `worker` behind a
+    BusyProgressDialog (window-modal to `parent`, and it cannot be
+    dismissed); the flow is resumed with True once the worker has
+    finished, or with False when the job was refused because another one
+    is running (refuse_if_busy has told the user; the worker is
+    deleteLater'd unrun, its outcome attributes as its constructor left
+    them).
+
+    The flow reads the outcome from the worker itself (attributes its
+    run() set), never from queued signals, which may not have been
+    delivered when the flow resumes. `worker` may have a
+    ``progressed(done, total)`` signal; the bar follows it.
+
+    ``sort_job`` counts the job in sort_job_depth(), which the main
+    window will not quit in the middle of.
+
+    The worker is taken out of its Qt parent while it runs: the window
+    that asked for it may be closed and deleted meanwhile (a step the
+    main window closes, a matrix panel), and deleting a running QThread
+    aborts the process. It is deleteLater'd once it has finished.
     """
-    if refuse_if_busy(parent, title):
-        worker.deleteLater()
-        return False
-    dialog = BusyProgressDialog(title, label, parent)
 
-    def on_progress(done, total):
-        if total > 0:
+    #: The flow resumes straight from _on_finished, not from a timer:
+    #: that slot is a queued call made by the event loop, so the stack is
+    #: already flat, and resuming there leaves no moment in which the
+    #: progress dialog has gone (and the window behind it takes clicks)
+    #: while the job's continuation has not run yet.
+    resume_directly = True
+
+    def __init__(self, parent, title, label, worker, sort_job=False):
+        super().__init__(None)
+        self.parent_widget = parent
+        self.title = title
+        self.label = label
+        self.worker = worker
+        self.sort_job = bool(sort_job)
+        self._dialog = None
+        self._resume = None
+
+    def __repr__(self):
+        return f"<Job {self.title!r}>"
+
+    def start_wait(self, resume):
+        global _busy_depth, _sort_job_depth
+        worker = self.worker
+        if refuse_if_busy(self.parent_widget, self.title):
+            worker.deleteLater()
+            resume(False)
+            return
+        worker.setParent(None)
+        self._dialog = BusyProgressDialog(self.title, self.label, self.parent_widget)
+        self._resume = resume
+        if hasattr(worker, "progressed"):
+            worker.progressed.connect(self._on_progress)
+        # Queued, and to this object (which lives on the GUI thread):
+        # QThread.finished is emitted on the worker thread.
+        worker.finished.connect(self._on_finished, Qt.ConnectionType.QueuedConnection)
+        # Collect now, on this thread: a cycle holding a parentless Qt
+        # object that the collector happens to break on the worker thread
+        # would destroy that object there, which aborts Qt.
+        gc.collect()
+        self._dialog.show()
+        _busy_depth += 1
+        if self.sort_job:
+            _sort_job_depth += 1
+        _running_jobs.add(self)
+        worker.start()
+
+    @Slot(int, int)
+    def _on_progress(self, done, total):
+        dialog = self._dialog
+        if total > 0 and dialog is not None and isValid(dialog):
             dialog.setValue(max(0, min(100, int(done * 100 / total))))
 
-    if hasattr(worker, "progressed"):
-        worker.progressed.connect(on_progress)
-    loop = QEventLoop()
-    worker.finished.connect(loop.quit)
-    # Collect now, on this thread: a cycle holding a parentless Qt object
-    # that the collector happens to break on the worker thread would
-    # destroy that object there, which aborts Qt.
-    global _busy_depth
-    gc.collect()
-    dialog.show()
-    _busy_depth += 1
-    try:
-        worker.start()
-        if not worker.isFinished():
-            loop.exec()
-        worker.wait()
-    finally:
+    @Slot()
+    def _on_finished(self):
+        global _busy_depth, _sort_job_depth
+        resume, self._resume = self._resume, None
+        if resume is None:
+            return                      # already wound up
+        self.worker.wait()
         _busy_depth -= 1
-    dialog.finish()
-    dialog.deleteLater()
-    worker.deleteLater()
-    return True
+        if self.sort_job:
+            _sort_job_depth -= 1
+        dialog, self._dialog = self._dialog, None
+        # The dialog's parent may have been deleted meanwhile, and the
+        # dialog with it.
+        if dialog is not None and isValid(dialog):
+            dialog.finish()
+            dialog.deleteLater()
+        # deleteLater only posts: the flow reads the worker's outcome as
+        # soon as it resumes below, before the deletion can be delivered.
+        self.worker.deleteLater()
+        _running_jobs.discard(self)
+        resume(True)
+
+
+def running_jobs():
+    """The jobs whose worker is running now."""
+    return list(_running_jobs)
+
+
+def wait_for_running_jobs():
+    """Block until every running job's worker thread has ended. For the
+    end of the application (main.py): a QThread destroyed while it still
+    runs aborts the process, and since 7.1.1 nothing else waits for a
+    job's worker once the event loop has stopped -- before, the job's
+    local loop did."""
+    for job in list(_running_jobs):
+        job.worker.wait()
+
+
+class Flow:
+    """A started flow (start_flow). ``done`` is True once the generator
+    has ended; ``value`` is what it returned and ``error`` the exception
+    that ended it, if one did (that exception has been shown to the
+    user). A Flow has no truth value -- ``if flow:`` raises TypeError --
+    so code that tested a blocking call's True/False before 7.1.1 cannot
+    silently test the handle instead."""
+
+    def __init__(self, generator, on_done, error_parent, error_title):
+        self._gen = generator
+        self._on_done = on_done
+        self._error_parent = error_parent
+        self._error_title = error_title or "SpectraTools"
+        self.done = False
+        self.value = None
+        self.error = None
+        #: What the flow waits for now (a Job, a step), or None.
+        self.waiting_on = None
+        #: A step's resume has been scheduled and has not run yet.
+        self.resume_pending = False
+
+    def __bool__(self):
+        raise TypeError("a Flow has no truth value: wait for it and read "
+                        ".value (it runs on after the call that started it)")
+
+    def __repr__(self):
+        state = "done" if self.done else f"waiting on {self.waiting_on!r}"
+        return f"<Flow {state}>"
+
+    # Driving --------------------------------------------------------------
+    def _resumed(self, outcome):
+        self.resume_pending = False
+        # The continuation may now run while another window sits in a
+        # modal dialog (that is the point of flows): whatever it shows --
+        # the next step, a matrix panel -- must not cover the dialog the
+        # user is working in.
+        modal = QApplication.activeModalWidget()
+        try:
+            self._advance(outcome)
+        finally:
+            if modal is not None and isValid(modal) and modal.isVisible():
+                modal.raise_()
+                modal.activateWindow()
+
+    def _advance(self, value, exc=None):
+        while True:
+            self.waiting_on = None
+            try:
+                if exc is not None:
+                    request = self._gen.throw(exc)
+                else:
+                    request = self._gen.send(value)
+            except StopIteration as stop:
+                self._finish(stop.value, None)
+                return
+            except Exception as error:  # noqa: BLE001 -- shown in _finish
+                self._finish(None, error)
+                return
+            value, exc = None, None
+            start = getattr(request, "start_wait", None)
+            if start is None:
+                exc = TypeError(f"a flow yielded {request!r}, which is "
+                                f"neither a job nor a step")
+                continue
+            box = {"state": "starting"}
+
+            def resume(outcome, _box=box, _request=request):
+                state = _box["state"]
+                if state == "starting":           # ended at once
+                    _box["state"] = "resumed"
+                    _box["value"] = outcome
+                elif state == "waiting":
+                    _box["state"] = "resumed"
+                    if getattr(_request, "resume_directly", False):
+                        self._resumed(outcome)
+                    else:
+                        # From a timer, never from inside the signal: a
+                        # step's finished is emitted from inside its
+                        # button's slot, which is still running.
+                        self.resume_pending = True
+                        QTimer.singleShot(0, lambda: self._resumed(outcome))
+                # Any later call is ignored: one wait, one outcome.
+
+            self.waiting_on = request
+            try:
+                start(resume)
+            except Exception as error:  # noqa: BLE001 -- thrown into the flow
+                box["state"] = "failed"
+                exc = error
+                continue
+            if box["state"] == "resumed":
+                value = box["value"]
+                continue
+            box["state"] = "waiting"
+            return
+
+    def _finish(self, value, error):
+        self.done = True
+        self.value = value
+        self.error = error
+        self.waiting_on = None
+        self._gen = None
+        _live_flows.discard(self)
+        # on_done first: it clears what the flow held (e.g. the main
+        # window's "a sort is open") before an error box waits for a click.
+        if self._on_done is not None:
+            try:
+                self._on_done(self)
+            except Exception as exc:  # noqa: BLE001 -- shown below
+                if error is None:
+                    error = exc
+                    self.error = exc
+        if error is not None:
+            # Never swallowed: an exception leaving a slot reaches only
+            # stderr, which a --windowed build does not have.
+            parent = self._error_parent
+            if parent is not None and not isValid(parent):
+                parent = None
+            QMessageBox.critical(parent, self._error_title,
+                                 f"{type(error).__name__}: {error}")
+
+
+def start_flow(generator, on_done=None, error_parent=None, error_title=None):
+    """Run the generator `generator` as a flow and return its Flow.
+
+    The generator yields what it waits for -- a Job, or a StepDialog
+    (anything with ``start_wait(resume)``) -- and is sent the outcome (a
+    Job: True if it ran; a step: its QDialog result). It runs at once up
+    to its first wait that does not end at once; everything after runs
+    later, from the job's or the step's finished, in whatever event loop
+    is running then (see the notes above Job). ``on_done(flow)`` is
+    called when it ends, however it ends. An exception that ends it is
+    shown in a critical message box over `error_parent` titled
+    `error_title`, and kept in ``flow.error``."""
+    flow = Flow(generator, on_done, error_parent, error_title)
+    _live_flows.add(flow)
+    flow._advance(None)
+    return flow
+
+
+def live_flows():
+    """The flows that have started and not ended."""
+    return list(_live_flows)
+
+
+def unsettled_flows():
+    """The flows waiting on a job, or about to resume: what a test must
+    wait for before it may assert (a flow waiting on an open step waits
+    for the user)."""
+    return [f for f in _live_flows
+            if f.resume_pending or isinstance(f.waiting_on, Job)]
 
 
 class RaiseOnClickFilter(QObject):

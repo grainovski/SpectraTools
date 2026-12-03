@@ -19,6 +19,7 @@ from scipy.special import ndtr
 import gain_match as G
 import gain_match_dialog as D
 from listmode_session import NEXT, ListModeSession
+from flows import settle, wait_flow
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NA22_RUN = os.path.join(REPO, "Na22_261126_ANI_STEF_180")
@@ -77,7 +78,7 @@ def quad_singles():
 @pytest.fixture
 def paired(qapp, quad_singles):
     dlg = D.GainMatchDialog(ListModeSession(singles=quad_singles))
-    assert dlg.find_and_pair(), dlg.status.text()
+    assert wait_flow(dlg.find_and_pair()), dlg.status.text()
     return dlg
 
 
@@ -192,7 +193,7 @@ def test_no_extrapolation_warning_for_a_linear_truth(qapp):
                        [40000.0, 30000.0, 50000.0, 30000.0, 20000.0, 15000.0],
                        seed=3)
     dlg = D.GainMatchDialog(ListModeSession(singles=singles))
-    assert dlg.find_and_pair(), dlg.status.text()
+    assert wait_flow(dlg.find_and_pair()), dlg.status.text()
     assert dlg.gain.order == 2
     x = dlg.extrapolation
     assert x is not None and not x.warn, x       # computed, and within a FWHM
@@ -255,6 +256,7 @@ def test_skip_sets_identity_on_the_session(qapp):
     assert not dlg.skip_label.isHidden()
     assert "own ADC scale" in dlg.skip_label.text()
     dlg.next_button.click()
+    settle()
     assert dlg.step_result == NEXT
     assert session.gain is None and session.gain_skipped is True
 
@@ -268,6 +270,7 @@ def test_next_without_fit_or_skip_is_refused(qapp, monkeypatch):
     message = dlg.apply_to_session()
     assert message and "Skip" in message
     dlg.next_button.click()
+    settle()
     assert dlg.step_result != NEXT
     assert shown and "no gain match" in shown[0]
     assert session.gain is None and not session.gain_skipped
@@ -280,7 +283,7 @@ def test_pairing_failure_is_shown_verbatim_and_blocks_next(qapp):
     s0 = _spectrum([3000.0, 3400.0, 3800.0], [8.0] * 3, [20000.0] * 3, rng,
                    bg_amp=50.0, bg_flat=2.0)
     dlg = D.GainMatchDialog(ListModeSession(singles={0: s0, 1: s1}))
-    assert not dlg.find_and_pair()
+    assert not wait_flow(dlg.find_and_pair())
     p1, p0 = G.find_peaks(s1), G.find_peaks(s0)
     reason = G.pair_peaks(p1, p0).reason
     assert reason
@@ -317,7 +320,7 @@ def test_calibration_spectra_are_used_for_the_peaks(qapp, quad_singles, tmp_path
     assert dlg.load_calibration_spectra(str(p1), str(p0))
     assert dlg.calibration_radio.isChecked()
     assert "cal_ch1.txt" in dlg.peak_source_label.text()
-    assert dlg.find_and_pair(), dlg.status.text()
+    assert wait_flow(dlg.find_and_pair()), dlg.status.text()
     assert len(dlg.pairs) == len(C0)
     assert "cal_ch1.txt" in dlg.gain.source
 
@@ -344,10 +347,10 @@ def test_calibration_sdata_is_sorted_with_the_excluded_flags(qapp, tmp_path):
                        np.arange(energy.size) * 10000, energy[order], flags[order])
     session = ListModeSession(exclude_flags={0x80})
     dlg = D.GainMatchDialog(session)
-    assert dlg.load_calibration_sdata(path), dlg.status.text()
+    assert wait_flow(dlg.load_calibration_sdata(path)), dlg.status.text()
     ch1, ch0 = dlg.peak_spectra()
     assert ch0.sum() + ch1.sum() == energy.size - 500
-    assert dlg.find_and_pair(), dlg.status.text()
+    assert wait_flow(dlg.find_and_pair()), dlg.status.text()
     assert dlg.gain.map(c1) == pytest.approx(c0, abs=3.0)
 
 
@@ -381,7 +384,7 @@ def na22_singles():
 
 def test_na22_default_cutoff_and_forced_quadratic(qapp, na22_singles):
     dlg = D.GainMatchDialog(ListModeSession(singles=na22_singles))
-    assert dlg.find_and_pair(), dlg.status.text()
+    assert wait_flow(dlg.find_and_pair()), dlg.status.text()
     ch0 = [p.ch0 for p in dlg.pairs]
     assert len(ch0) == 4
     assert ch0[0] < 300                       # the ~150 threshold feature...

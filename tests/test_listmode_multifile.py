@@ -30,6 +30,7 @@ from listmode_sort import (
 )
 from matrix_symmetrize import DEFAULT_SEED
 from synthetic_sdata import coincidence_events, simple_events, write_sdata
+from flows import settle, wait_flow
 
 G = 10_000
 MAX = 2_000_000
@@ -260,7 +261,7 @@ def test_step5_sends_the_summed_singles_gain_matched(qapp, tmp_path, runs, monke
     d.folder_edit.setText(str(tmp_path))
     d.mtx_check.setChecked(False)
     assert d.base_edit.text() == "Run_A_2files_gg_sub"
-    assert d.sort_and_save()
+    assert wait_flow(d.sort_and_save())
     assert len(calls) == 1                            # the sort's own send
     auto, auto_kw = calls[0]
     assert d.send_singles_button.isEnabled()
@@ -320,7 +321,7 @@ def test_open_several_files_shows_the_first_plus_totals(qapp, tmp_path):
     a = _write(tmp_path, "SData_a.root", n=800)
     b = _write(tmp_path, "SData_b.root", n=500, seed=4)
     d = ListModeInputDialog(ListModeSession())
-    assert d.open_paths([a, b])
+    assert wait_flow(d.open_paths([a, b]))
     assert d.path_edit.text() == a
     assert d.files_table.rowCount() == 2
     assert d.files_table.item(0, 0).text() == "1. SData_a.root  (reference)"
@@ -357,7 +358,7 @@ def test_run_info_live_times_are_summed(qapp, tmp_path):
             f"CH1@DT5780SCP_1\n\tLive time = {live}\n", encoding="latin-1")
         paths.append(_write(run / "UNFILTERED", f"SData_{name}.root"))
     d = ListModeInputDialog(ListModeSession())
-    assert d.open_paths(paths)
+    assert wait_flow(d.open_paths(paths))
     assert d.files_table.item(1, 2).text() == "CH0 300.000 s, CH1 300.000 s"
     assert d.info_labels["live"].text().endswith(
         "; all 2 files: CH0: 900.000 s live, CH1: 900.000 s live")
@@ -379,38 +380,40 @@ def test_an_incompatible_file_is_refused_by_name(qapp, tmp_path, kind, reason):
     name = Path(bad).name
     message = f"{name} cannot be sorted together with the first file: {reason}."
     d = ListModeInputDialog(ListModeSession())
-    assert d.open_path(first)
-    assert d.add_paths([bad]) is False
+    assert wait_flow(d.open_path(first))
+    assert wait_flow(d.add_paths([bad])) is False
     assert d.error_label.text() == message and not d.error_label.isHidden()
     assert d.files_table.rowCount() == 1 and d.more == []
     # The same through Browse… with both picked at once.
     d2 = ListModeInputDialog(ListModeSession())
     if kind == "channel":                     # the channels are not chosen yet
-        assert d2.open_paths([first, bad])
+        assert wait_flow(d2.open_paths([first, bad]))
         assert len(d2.more) == 1
     else:
-        assert d2.open_paths([first, bad]) is False
+        assert wait_flow(d2.open_paths([first, bad])) is False
         assert message in d2.error_label.text() and d2.more == []
     # Control: a good second file is taken.
     good = _write(tmp_path, "SData_good.root", seed=8)
-    assert d.add_paths([good]) and len(d.more) == 1
+    assert wait_flow(d.add_paths([good])) and len(d.more) == 1
 
 
 def test_a_detector_a_later_file_lacks_refuses_next_by_name(qapp, tmp_path, warnings):
     first = _write(tmp_path, "SData_first.root", channels=[0, 1, 2], seed=3)
     second = _write(tmp_path, "SData_second.root", seed=4)       # CH0, CH1 only
     d = ListModeInputDialog(ListModeSession())
-    assert d.open_paths([first, second])
+    assert wait_flow(d.open_paths([first, second]))
     d.x_combo.setCurrentIndex(d.x_combo.findData(2))
     message = ("SData_second.root cannot be sorted together with the first "
                "file: it has no events on CH2.")
     assert message in d.warning_label.text()
     d.next_button.click()
+    settle()
     assert d.step_result != NEXT and warnings == [message]
     assert d.session.path is None
     d.x_combo.setCurrentIndex(d.x_combo.findData(1))                # control
     assert d.warning_label.isHidden()
     d.next_button.click()
+    settle()
     assert d.step_result == NEXT
 
 
@@ -425,18 +428,19 @@ def test_a_file_listed_twice_is_refused_with_a_note(qapp, tmp_path, warnings):
     a = _write(tmp_path, "SData_a.root")
     note = duplicate_message("SData_a.root")
     d = ListModeInputDialog(ListModeSession())
-    assert d.open_paths([a, a]) is False
+    assert wait_flow(d.open_paths([a, a])) is False
     assert [Path(p) for p in d.file_paths()] == [Path(a)]
     assert note in d.error_label.text() and not d.error_label.isHidden()
     # Add... of a file already listed, under another spelling of its path.
     other_spelling = str(Path(a).parent / "." / Path(a).name.upper())
-    assert d.add_paths([other_spelling]) is False
+    assert wait_flow(d.add_paths([other_spelling])) is False
     assert d.more == [] and note.replace("SData_a.root", Path(other_spelling).name) \
         in d.error_label.text()
     # Control: a copy under another name is another file, and is added.
     copy = shutil.copy(a, tmp_path / "SData_a_copy.root")
-    assert d.add_paths([str(copy)]) is True
+    assert wait_flow(d.add_paths([str(copy)])) is True
     d.next_button.click()
+    settle()
     assert d.step_result == NEXT and len(d.session.more_files) == 1
 
 
@@ -445,7 +449,7 @@ def test_make_first_and_remove(qapp, tmp_path):
     b = _write(tmp_path, "SData_b.root", n=500, seed=4)
     c = _write(tmp_path, "SData_c.root", n=300, seed=5)
     d = ListModeInputDialog(ListModeSession())
-    assert d.open_paths([a, b, c])
+    assert wait_flow(d.open_paths([a, b, c]))
     d.set_flag_excluded(0x800, True)                 # a choice to keep
     d.files_table.selectRow(2)
     d.first_button.click()
@@ -471,11 +475,13 @@ def test_back_keeps_the_list(qapp, tmp_path):
     b = _write(tmp_path, "SData_b.root", seed=4)
     s = ListModeSession()
     d = ListModeInputDialog(s)
-    assert d.open_paths([a, b])
+    assert wait_flow(d.open_paths([a, b]))
     d.next_button.click()
+    settle()
     assert d.step_result == NEXT and len(s.more_files) == 1
     again = ListModeInputDialog(s)                    # Back from step 2
     again.load_from_session()
+    settle()
     assert [Path(p).name for p in again.file_paths()] == ["SData_a.root", "SData_b.root"]
     assert again.files_table.rowCount() == 2
     assert again.apply_to_session() is None and len(s.more_files) == 1
@@ -495,11 +501,14 @@ def test_browse_replaces_and_add_files_appends(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(lid.QFileDialog, "getOpenFileNames", fake)
     d = ListModeInputDialog(ListModeSession())
     d.browse_button.click()
+    settle()
     assert [Path(p).name for p in d.file_paths()] == ["SData_a.root", "SData_b.root"]
     d.add_button.click()
+    settle()
     assert [Path(p).name for p in d.file_paths()] == ["SData_a.root", "SData_b.root",
                                                     "SData_c.root"]
     d.browse_button.click()                            # replaces the list
+    settle()
     assert [Path(p).name for p in d.file_paths()] == ["SData_b.root"]
     assert captions == ["Open List-Mode Data", "Add List-Mode Data", "Open List-Mode Data"]
 
@@ -521,7 +530,8 @@ class _Script:
                 def __init__(self, session, parent=None):
                     super().__init__(session, f"Step {index}", parent, first=index == 0)
 
-                def exec(self):
+                def start_wait(self, resume):
+                    # Answers at once (7.1.1: the flow's wait for a step).
                     script.visits.append(index)
                     if index == 0:
                         script.on_input(self.session, len(script.visits))
@@ -529,7 +539,7 @@ class _Script:
                         script.at_step5.append(self.session.result_matrix)
                         self.session.result_matrix = "S"       # "sorted"
                     self.step_result = script.answers.pop(0)
-                    return 0
+                    resume(0)
             return Stub
         return [make(i) for i in range(5)]
 
@@ -539,9 +549,11 @@ def fake_job(monkeypatch):
     state = {"calls": 0}
 
     def fake(parent, title, label, fn):
+        # A flow step (yield from) that ends without waiting.
         state["calls"] += 1
         return ("singles", "pairs"), None
-    monkeypatch.setattr(listmode_operation, "run_with_progress", fake)
+        yield  # noqa: unreachable -- makes this a generator
+    monkeypatch.setattr(listmode_operation, "progress_job", fake)
     return state
 
 
@@ -565,7 +577,7 @@ def test_adding_a_later_file_invalidates_only_step_5(qapp, fake_job):
     original = listmode_operation._show_step
 
     def show(factory, session, parent):
-        result = original(factory, session, parent)
+        result = yield from original(factory, session, parent)
         if script.visits[-1] == 2 and not seen.get("set"):
             seen["set"] = True           # steps 3-4 "chosen" once only
             session.gain = "gain"
@@ -574,7 +586,8 @@ def test_adding_a_later_file_invalidates_only_step_5(qapp, fake_job):
     monkeypatch_show = pytest.MonkeyPatch()
     monkeypatch_show.setattr(listmode_operation, "_show_step", show)
     try:
-        s = listmode_operation.run_listmode_operation(None, steps=script.factories())
+        s = wait_flow(listmode_operation.run_listmode_operation(
+            None, steps=script.factories()))
     finally:
         monkeypatch_show.undo()
     assert script.visits == [0, 1, 2, 3, 4, 3, 2, 1, 0, 1, 2, 3, 4]
@@ -595,7 +608,7 @@ def test_changing_the_first_file_invalidates_from_step_1(qapp, fake_job):
             session.more_files = [_later_file("a.root")]
 
     script = _Script([NEXT, NEXT, BACK, BACK, NEXT, NEXT, NEXT, NEXT, NEXT], on_input)
-    s = listmode_operation.run_listmode_operation(None, steps=script.factories())
+    s = wait_flow(listmode_operation.run_listmode_operation(None, steps=script.factories()))
     assert fake_job["calls"] == 2
     assert s.paths[0] == "b.root"
 
@@ -607,8 +620,10 @@ def test_default_steps_open_several_files_on_the_first_visit(qapp, tmp_path):
     s = ListModeSession()
     first = steps[0](s, None)
     first.load_from_session()
+    settle()                                         # its reading job (7.1.1)
     assert [Path(p).name for p in first.file_paths()] == ["SData_a.root", "SData_b.root"]
     first.next_button.click()
+    settle()
     second = steps[0](s, None)
     second.load_from_session()                       # shows the session, no re-open
     assert second.files_table.rowCount() == 2
@@ -665,19 +680,20 @@ def test_a_later_files_new_flag_value_invalidates_only_step_5(qapp, tmp_path):
 
     state = {"dir": "forward", "pass": 0, "gain_sets": 0, "pairs": [],
              "at_step5": [], "exclude": [], "excluded_in_step5": []}
-    actions = [lambda d: d.open_paths([a]),
-               lambda d: d.add_paths([b]),
+    actions = [lambda d: wait_flow(d.open_paths([a])),
+               lambda d: wait_flow(d.add_paths([b])),
                lambda d: d.remove_file(1)]
 
     def input_step(session, parent):
         d = ListModeInputDialog(session, parent)
 
-        def exec_():
+        def start_wait(resume):
             actions[state["pass"]](d)
             state["dir"] = "forward"
             d.next_button.click()
-            return 0
-        d.exec = exec_
+            settle()
+            resume(0)
+        d.start_wait = start_wait
         return d
 
     def stub(index):
@@ -685,7 +701,7 @@ def test_a_later_files_new_flag_value_invalidates_only_step_5(qapp, tmp_path):
             def __init__(self, session, parent=None):
                 super().__init__(session, f"Step {index}", parent)
 
-            def exec(self):
+            def start_wait(self, resume):
                 s = self.session
                 if index == 1 and state["dir"] == "forward":
                     state["pairs"].append(s.pairs)
@@ -710,11 +726,11 @@ def test_a_later_files_new_flag_value_invalidates_only_step_5(qapp, tmp_path):
                     self.step_result = BACK
                 else:
                     self.step_result = NEXT
-                return 0
+                resume(0)
         return Stub
 
     steps = [input_step] + [stub(i) for i in range(1, 5)]
-    s = listmode_operation.run_listmode_operation(None, steps=steps)
+    s = wait_flow(listmode_operation.run_listmode_operation(None, steps=steps))
     assert s is not None and state["pass"] == 3
     # 0x8000 was ticked by default once B was listed, and dropped with it.
     assert [0x8000 in e for e in state["exclude"]] == [False, True, False]
@@ -756,14 +772,14 @@ def test_an_unreadable_file_is_named(qapp, tmp_path, monkeypatch):
         return real_open(p, *a, **k)
     monkeypatch.setattr(lid.listmode_io, "open_listmode", opener)
     d = ListModeInputDialog(ListModeSession())
-    assert d.open_path(good)
-    assert d.add_paths([str(bad)]) is False
+    assert wait_flow(d.open_path(good))
+    assert wait_flow(d.add_paths([str(bad)])) is False
     assert d.error_label.text() == "SData_bad.root could not be read: permission denied"
     assert d.more == []
     # The reader's own text is kept when it names the file already.
     monkeypatch.setattr(lid.listmode_io, "open_listmode", real_open)
     d2 = ListModeInputDialog(ListModeSession())
-    assert d2.open_path(str(bad)) is False
+    assert wait_flow(d2.open_path(str(bad))) is False
     text = d2.error_label.text()
     assert "Not a readable ROOT file" in text and "SData_bad.root" in text
     assert "could not be read:" not in text
@@ -775,7 +791,7 @@ def test_an_unreadable_first_pick_says_who_is_first_now(qapp, tmp_path):
     bad = tmp_path / "SData_bad.root"
     bad.write_bytes(b"not ROOT")
     d = ListModeInputDialog(ListModeSession())
-    assert d.open_paths([str(bad), good, other]) is False
+    assert wait_flow(d.open_paths([str(bad), good, other])) is False
     assert Path(d.path).name == "SData_good.root"
     text = d.error_label.text()
     assert "SData_bad.root" in text
@@ -784,5 +800,5 @@ def test_an_unreadable_first_pick_says_who_is_first_now(qapp, tmp_path):
     assert not d.error_label.isHidden()
     # Control: when the first pick is fine, no such sentence.
     d2 = ListModeInputDialog(ListModeSession())
-    assert d2.open_paths([good, str(bad)]) is False
+    assert wait_flow(d2.open_paths([good, str(bad)])) is False
     assert "is now the first file" not in d2.error_label.text()

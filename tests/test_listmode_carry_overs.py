@@ -24,6 +24,7 @@ from listmode_session import CANCEL, NEXT, ListModeSession, StepDialog
 from listmode_sort import Pairs, SparseMatrix
 from synthetic_sdata import simple_events, write_sdata
 from time_window_dialog import RANDOM_WARN_MIN, TimeWindowDialog
+from flows import settle, wait_flow
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TICK = 10_000
@@ -66,15 +67,18 @@ class _Hooked(StepDialog):
 def test_next_hook_can_keep_the_step_open(qapp):
     d = _Hooked(False)
     d.next_button.click()
+    settle()
     assert (d.pressed, d.applied, d.step_result) == (1, 0, CANCEL)
     d.go_on = True
     d.next_button.click()
+    settle()
     assert (d.pressed, d.applied, d.step_result) == (2, 1, NEXT)
 
 
 def test_an_exception_in_the_next_hook_is_shown(qapp, warnings):
     d = _Hooked(RuntimeError("hook failed"))
     d.next_button.click()
+    settle()
     assert warnings == ["RuntimeError: hook failed"]
     assert d.step_result == CANCEL and d.applied == 0
 
@@ -132,8 +136,10 @@ def test_first_next_sorts_and_stays_second_finishes(qapp, tmp_path):
         return True
     d.sort_and_save = fake_sort
     d.next_button.click()
+    settle()
     assert calls == [1] and d.step_result == CANCEL      # still on step 5
     d.next_button.click()
+    settle()
     assert calls == [1] and d.step_result == NEXT
 
 
@@ -145,6 +151,7 @@ def test_a_sort_that_raises_is_shown_not_swallowed(qapp, tmp_path, warnings):
         raise ValueError("sorter broke")
     d.sort_and_save = boom
     d.next_button.click()
+    settle()
     assert warnings == ["ValueError: sorter broke"] and d.step_result == CANCEL
 
 
@@ -349,11 +356,13 @@ def test_input_dialog_opens_the_given_file_on_arrival(qapp, sdata):
     d = ListModeInputDialog(s, open_path=sdata)
     assert d.listmode is None                     # nothing before it is shown
     d.load_from_session()                         # what the controller does
+    settle()                  # a reading job it started (7.1.1)
     assert d.listmode is not None and d.path == sdata
     assert d.path_edit.text() == sdata
     assert d.info_labels["entries"].text() == "500"
     assert s.path is None                         # reaches the session on Next only
     d.next_button.click()
+    settle()
     assert d.step_result == NEXT and s.path == sdata
 
 
@@ -362,21 +371,25 @@ def test_the_file_is_opened_on_the_first_visit_only(qapp, sdata, tmp_path):
     s = ListModeSession()
     first = steps[0](s, None)
     first.load_from_session()
+    settle()                  # a reading job it started (7.1.1)
     assert first.listmode is not None
     # The user picks another file and goes on; a later visit (Back) must
     # show that file, not re-open the one File > Open started with.
     ch, ts, e, fl = simple_events(200, seed=9)
     other = write_sdata(str(tmp_path / "SData_other.root"), ch, ts, e, fl)
-    assert first.open_path(other)
+    assert wait_flow(first.open_path(other))
     first.next_button.click()
+    settle()
     second = steps[0](s, None)
     second.load_from_session()
+    settle()                  # a reading job it started (7.1.1)
     assert second.path == other and second.info_labels["entries"].text() == "200"
 
 
 def test_max_dt_note_is_not_clipped_at_700_px(qapp, sdata):
     d = ListModeInputDialog(ListModeSession(), open_path=sdata)
     d.load_from_session()
+    settle()                  # a reading job it started (7.1.1)
     d.resize(700, d.sizeHint().height())
     d.show()
     qapp.processEvents()

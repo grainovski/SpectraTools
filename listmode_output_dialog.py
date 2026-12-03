@@ -2,7 +2,7 @@
 matrices, subtract, and write the result.
 
 What happens on "Sort and Save", all on a worker thread
-(listmode_session.run_with_progress), because sorting 10**7 pairs and
+(listmode_session.progress_job), because sorting 10**7 pairs and
 writing a .mtx in pure Python both take seconds to tens of seconds:
 
 1. P and R are sorted from the pairs whose dt BIN lies in the prompt /
@@ -86,7 +86,8 @@ from PySide6.QtWidgets import (
 from json_matrix_io import (
     DENSE_MAX, axis_for_compression, compress_matrix, save_json_matrix,
 )
-from listmode_session import StepDialog, run_with_progress, step_title
+from dialog_utils import start_flow
+from listmode_session import StepDialog, progress_job, step_title
 from listmode_sort import (
     MatrixSort, SortError, SparseMatrix, add_matrices, add_singles,
     sort_matrix, sort_singles, stochastic_round, subtract_with_variance,
@@ -993,7 +994,7 @@ class ListModeOutputDialog(StepDialog):
         self.outcome = None
         self._done = False
         self._loading = False              # restoring options: do not store them back
-        self._run = run_with_progress      # a seam for the tests
+        self._run = progress_job           # a seam for the tests
         self._build()
         self.load_from_session()
 
@@ -1232,15 +1233,23 @@ class ListModeOutputDialog(StepDialog):
     # ------------------------------------------------------------ sorting
     def next_pressed(self):
         """The first press sorts and saves and stays on this step; only
-        after a successful save does Next ("Finish") end the operation."""
+        after a successful save does Next ("Finish") end the operation.
+        The sort is a job: its continuation (7.1.1) records the result and
+        turns Next into Finish once this press has returned."""
         if self._done:
             return True
         self.sort_and_save()
         return False
 
     def sort_and_save(self):
-        """Sort, subtract and write. Returns True when every ticked file
-        was written."""
+        """Sort, subtract and write. Returns a dialog_utils.Flow whose
+        value is True when every ticked file was written; the sort runs on
+        a worker, and what follows it runs from its finished (7.1.1),
+        after this returns."""
+        return start_flow(self._sort_and_save_flow(), error_parent=self,
+                          error_title=self.windowTitle())
+
+    def _sort_and_save_flow(self):
         choice = self.choice()
         problem = self._problem(choice)
         if problem:
@@ -1256,7 +1265,7 @@ class ListModeOutputDialog(StepDialog):
                 QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
                 return False
-        outcome, error = self._run(
+        outcome, error = yield from self._run(
             self, self.windowTitle(), "Sorting and writing the matrices…",
             lambda progress: sort_and_write(self.session, choice, progress))
         if error is not None:

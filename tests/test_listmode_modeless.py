@@ -19,8 +19,9 @@ from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
 import dialog_utils
 import listmode_operation
+from flows import run_flow, show_step
 from listmode_session import (
-    ListModeSession, StepDialog, active_step, run_with_progress,
+    ListModeSession, StepDialog, active_step, progress_job,
 )
 
 
@@ -52,7 +53,10 @@ def _run(dialog, during):
         finally:
             dialog.reject()
     QTimer.singleShot(50, go)
-    dialog.exec()
+    if isinstance(dialog, StepDialog):
+        run_flow(show_step(dialog))     # 7.1.1: a step is waited for by a flow
+    else:
+        dialog.exec()
 
 
 def test_control_an_application_modal_dialog_blocks_the_click(main_button):
@@ -90,8 +94,8 @@ def test_a_job_inside_a_step_blocks_the_step_but_not_the_main_window(main_button
     def during(d):
         QTimer.singleShot(200, lambda: (_window_click(main_button),
                                         _window_click(button)))
-        result, error = run_with_progress(d, "Job", "Working…",
-                                          lambda progress: time.sleep(0.6) or 7)
+        result, error = run_flow(progress_job(d, "Job", "Working…",
+                                              lambda progress: time.sleep(0.6) or 7))
         assert (result, error) == (7, None)
     _run(step, during)
     assert main_button.hits == [1]
@@ -106,8 +110,8 @@ def test_a_job_between_steps_does_not_block_the_main_window(main_button, anchore
     # (the control) blocks it for the whole job.
     parent = listmode_operation._job_anchor(main_button) if anchored else main_button
     QTimer.singleShot(200, lambda: _window_click(main_button))
-    result, error = run_with_progress(parent, "Job", "Working…",
-                                      lambda progress: time.sleep(0.6) or 3)
+    result, error = run_flow(progress_job(parent, "Job", "Working…",
+                                          lambda progress: time.sleep(0.6) or 3))
     assert (result, error) == (3, None)
     assert main_button.hits == ([1] if anchored else [])
     if anchored:
@@ -116,11 +120,11 @@ def test_a_job_between_steps_does_not_block_the_main_window(main_button, anchore
 
 def test_busy_depth_counts_a_running_job(qapp):
     seen = []
-    run_with_progress(None, "Job", "Working…",
-                      lambda progress: time.sleep(0.2))
+    run_flow(progress_job(None, "Job", "Working…",
+                          lambda progress: time.sleep(0.2)))
     QTimer.singleShot(50, lambda: seen.append(dialog_utils.busy_depth()))
-    run_with_progress(None, "Job", "Working…",
-                      lambda progress: time.sleep(0.4))
+    run_flow(progress_job(None, "Job", "Working…",
+                          lambda progress: time.sleep(0.4)))
     assert seen == [1]
     assert dialog_utils.busy_depth() == 0
 
@@ -165,9 +169,14 @@ def test_a_second_sort_is_not_started_while_one_is_open(window, monkeypatch):
 
 
 def test_the_flag_is_cleared_after_a_sort(window, monkeypatch):
+    # 7.1.1: the operation is a flow that ends after the call returns; the
+    # flag is cleared by its on_done, whenever that comes.
+    ended = []
     monkeypatch.setattr(listmode_operation, "run_listmode_operation",
-                        lambda *a, **k: "done")
-    assert window._open_listmode_operation() == "done"
+                        lambda *a, on_done=None, **k: ended.append(on_done) or "flow")
+    assert window._open_listmode_operation() == "flow"
+    assert window._listmode_running is True       # still open
+    ended[0]("flow")
     assert window._listmode_running is False
 
 

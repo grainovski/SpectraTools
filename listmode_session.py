@@ -11,12 +11,15 @@ each dialog can be written and tested on its own:
   ``apply_to_session``. Going Back therefore shows what was chosen
   before, and nothing reaches disk until the last step.
 * ``StepDialog`` is the common base: Back / Next / Cancel buttons and the
-  ``step_result`` the controller reads after ``exec()``.
-* ``run_with_progress`` runs slow work (reading, pairing, sorting,
-  writing) on a worker thread behind a modal progress dialog, the same
-  shape as MainWindow._load_matrix_with_progress, and turns any
-  exception into an error message instead of letting it vanish inside a
-  Qt slot (reference: Qt silent failures).
+  ``step_result`` the controller reads once the step has closed. The
+  controller is a flow (dialog_utils.start_flow) that yields the step to
+  wait for it (7.1.1).
+* ``progress_job`` runs slow work (reading, pairing, sorting, writing)
+  on a worker thread behind a modal progress dialog, the same shape as
+  MainWindow._load_matrix_with_progress, and turns any exception into an
+  error message instead of letting it vanish inside a Qt slot
+  (reference: Qt silent failures). It is a step of a flow:
+  ``result, error = yield from progress_job(...)``.
 
 Nothing here knows about the main window. The controller is given two
 callables for that, stored on the session: ``send_spectra`` (add 1-D
@@ -26,14 +29,14 @@ spectra to the main window) and ``open_matrix`` (open a matrix panel).
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
-from PySide6.QtCore import QEventLoop, QThread, Qt, Signal
+from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QMessageBox, QPushButton,
     QVBoxLayout,
 )
 
 
-# What a StepDialog reports after exec().
+# What a StepDialog reports once it has closed (step_result).
 NEXT = "next"
 BACK = "back"
 CANCEL = "cancel"
@@ -253,7 +256,7 @@ class ListModeSession:
             self.summed_singles = None
 
 
-#: The step dialog on screen now, if any (StepDialog.exec sets it): lets
+#: The step dialog on screen now, if any (StepDialog.start_wait sets it): lets
 #: the main window bring an open sort to the front instead of starting a
 #: second one.
 _active_step = None
@@ -323,8 +326,14 @@ class StepDialog(QDialog):
     dialogs, the gain-shift review) would block its owner chain -- the
     main window -- as well. `parent` (the main window) is kept as
     ``main_window``: the step is placed over it, and the subclasses read
-    their theme from it. exec() still waits for the step to close, in a
-    local event loop, so the controller is unchanged.
+    their theme from it.
+
+    Nothing waits for a step in a local event loop (7.1.1): the
+    controller's flow yields the step (start_wait shows it) and goes on
+    from its ``finished`` signal. Until 7.1.0 exec() waited in a local
+    loop, and a modal dialog the user opened from another window while
+    the step was open held that loop -- and the next step -- until the
+    dialog was closed. exec() is therefore refused.
     """
 
     def __init__(self, session, title, parent=None, first=False):
@@ -364,44 +373,61 @@ class StepDialog(QDialog):
     def next_pressed(self):
         """Called first when Next is pressed. Return True to go on
         (apply_to_session, then close with NEXT) or False to stay on this
-        step, having done whatever the press means here."""
+        step, having done whatever the press means here. A press that
+        starts a job (step 5's Sort and Save) starts it as a flow and
+        returns False; the job's continuation does the rest (7.1.1)."""
         return True
 
     # Showing -------------------------------------------------------------
-    def exec(self):
-        """Show the step over the main window and wait until it closes,
-        WITHOUT blocking any other window: QDialog.exec() always makes a
-        dialog application-modal, so the wait is a local event loop that
-        only this dialog's ``finished`` ends. Returns the QDialog result."""
+    def start_wait(self, resume):
+        """A flow waits for this step (dialog_utils.start_flow): show it
+        over the main window WITHOUT blocking any other window, and call
+        ``resume(result)`` (the QDialog result) once it has closed. No
+        local event loop: what comes after the step runs from its
+        ``finished``, in whichever event loop is running then (7.1.1)."""
         global _active_step
         place_over(self, self.main_window)
-        loop = QEventLoop()
-        self.finished.connect(loop.quit)
-        previous, _active_step = _active_step, self
-        try:
-            self.show()
-            self.raise_()
-            self.activateWindow()
-            if self.isVisible():
-                loop.exec()
-        finally:
-            _active_step = previous
+
+        def on_finished(_code=None):
+            global _active_step
             try:
-                self.finished.disconnect(loop.quit)
+                self.finished.disconnect(on_finished)
             except (RuntimeError, TypeError):
                 pass
-        return self.result()
+            if _active_step is self:
+                _active_step = None
+            resume(self.result())
+
+        self.finished.connect(on_finished)
+        _active_step = self
+        self.show()
+        # Shown by a continuation while the user works in a modal dialog
+        # of another window (7.1.1): do not pull the focus from it.
+        if QApplication.activeModalWidget() is None:
+            self.raise_()
+            self.activateWindow()
+        if not self.isVisible():
+            on_finished()            # could not be shown: nothing to wait for
+
+    def exec(self):
+        raise RuntimeError(
+            "A step is not exec()'d (7.1.1): yield it from a flow "
+            "(dialog_utils.start_flow), which shows it and goes on when "
+            "it closes.")
 
     # Buttons -------------------------------------------------------------
     def _another_job_running(self):
         """True, having told the user so, when a job is running in
-        another window (dialog_utils.refuse_if_busy). Back and Next end
-        this step's wait, and the next step's wait would start inside that
-        job's: local loops return last-in first-out, so the step would
-        vanish with nothing in its place until the other job ended. Cancel
-        (and the window's close button, and the main window closing the
-        step) is not refused: it starts nothing, and the sort ends as soon
-        as the other job has.
+        another window (dialog_utils.refuse_if_busy). Asked by Next only:
+        leaving a step may start a job (step 1 pairs the events, step 3
+        gain-matches the singles, step 5 sorts and saves), which would be
+        refused half-way -- the step gone, its job not run. Refusing the
+        press keeps the step as it was. (Until 7.1.0 Back was refused too,
+        because the next step's local loop would have been held under the
+        other job's; nothing waits in a local loop since 7.1.1, and going
+        Back starts no job.) Cancel (and the window's close button, and
+        the main window closing the step) is not refused: it starts
+        nothing.
 
         This step's OWN jobs cannot be running here: their progress
         dialog is modal to this step, so its buttons take no clicks."""
@@ -409,8 +435,6 @@ class StepDialog(QDialog):
         return refuse_if_busy(self, self.windowTitle())
 
     def _on_back(self):
-        if self._another_job_running():
-            return
         self.step_result = BACK
         self.done(QDialog.DialogCode.Rejected)
 
@@ -438,12 +462,11 @@ class StepDialog(QDialog):
 
 class _Worker(QThread):
     """Runs ``fn(progress)`` and keeps its outcome on itself
-    (``result`` / ``error``), which run_with_progress reads after the
-    thread has finished. Not via queued signals: those are only
-    delivered when the GUI thread's event loop next runs, and a caller
-    that reads the outcome straight after wait() would find nothing
-    (v7.0.1 audit: the steps then went on with neither a result nor an
-    error)."""
+    (``result`` / ``error``), which progress_job reads once the thread
+    has finished. Not via queued signals: those are only delivered when
+    the GUI thread's event loop next runs, and may not have been when the
+    flow reads the outcome (v7.0.1 audit: the steps then went on with
+    neither a result nor an error)."""
 
     progressed = Signal(int, int)
 
@@ -467,12 +490,14 @@ class _Worker(QThread):
             self._fn = None
 
 
-def run_with_progress(parent, title, label, fn, sort_job=True):
+def progress_job(parent, title, label, fn, sort_job=True):
     """Run ``fn(progress)`` on a worker thread behind a modal progress
-    dialog and return ``(result, error_message)``; exactly one is None.
+    dialog; a flow's step (dialog_utils.start_flow), used as
+    ``result, error = yield from progress_job(...)``. Exactly one of
+    result and error_message is None.
 
-    While another job is running nothing is run (dialog_utils.run_busy
-    has told the user) and the error is dialog_utils.ANOTHER_JOB_RUNNING,
+    While another job is running nothing is run (dialog_utils.Job has
+    told the user) and the error is dialog_utils.ANOTHER_JOB_RUNNING,
     which callers report like any other failure.
 
     ``sort_job`` (True for the list-mode sort's own jobs) counts the job
@@ -485,15 +510,16 @@ def run_with_progress(parent, title, label, fn, sort_job=True):
     There is no Cancel: the sorting and writing steps have no unwind
     path, and a half-written file would be worse than waiting. Nor can
     Escape or the dialog's close button end the wait early
-    (dialog_utils.run_busy).
-    """
-    from contextlib import nullcontext
+    (dialog_utils.BusyProgressDialog).
 
-    from dialog_utils import ANOTHER_JOB_RUNNING, counting_sort_job, run_busy
+    Until 7.1.1 this was run_with_progress, which waited in a local event
+    loop: a modal dialog opened meanwhile from another window held the
+    finished job's result back until it was closed.
+    """
+    from dialog_utils import ANOTHER_JOB_RUNNING, Job
 
     worker = _Worker(fn, parent)
-    with counting_sort_job() if sort_job else nullcontext():
-        ran = run_busy(parent, title, label, worker)
+    ran = yield Job(parent, title, label, worker, sort_job=sort_job)
     if not ran:
         worker._fn = None
         return None, ANOTHER_JOB_RUNNING

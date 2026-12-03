@@ -2,8 +2,9 @@
 
 from PySide6.QtWidgets import QLabel
 
+from flows import run_flow, settle
 from listmode_session import (
-    BACK, CANCEL, NEXT, ListModeSession, StepDialog, run_with_progress,
+    BACK, CANCEL, NEXT, ListModeSession, StepDialog, progress_job,
 )
 
 
@@ -46,6 +47,7 @@ def test_step_dialog_next_back_cancel(qapp, monkeypatch):
     s = ListModeSession()
     d = _Step(s)
     d.next_button.click()
+    settle()
     assert d.step_result == NEXT and s.max_dt_ps == 123
 
     d2 = _Step(s)
@@ -63,6 +65,7 @@ def test_step_dialog_stays_open_on_a_problem(qapp, monkeypatch):
                         lambda *a: shown.append(a[2]))
     d = _Step(ListModeSession(), problem="Pick a file first.")
     d.next_button.click()
+    settle()
     assert shown == ["Pick a file first."]
     assert d.step_result == CANCEL  # not NEXT: still open
 
@@ -73,10 +76,10 @@ def test_run_with_progress_returns_result_or_error(qapp):
             progress(i + 1, 3)
         return 42
 
-    assert run_with_progress(None, "t", "working", work) == (42, None)
+    assert run_flow(progress_job(None, "t", "working", work)) == (42, None)
 
     def boom(progress):
         raise ValueError("bad window")
 
-    result, error = run_with_progress(None, "t", "working", boom)
+    result, error = run_flow(progress_job(None, "t", "working", boom))
     assert result is None and error == "bad window"

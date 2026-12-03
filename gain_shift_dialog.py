@@ -39,7 +39,8 @@ from PySide6.QtWidgets import (
 
 import gain_shift
 import plot_zoom
-from listmode_session import run_with_progress
+from dialog_utils import start_flow
+from listmode_session import progress_job
 from theme import style_axes
 
 
@@ -159,17 +160,27 @@ class GainShiftDialog(QDialog):
 
     def measure_missing(self):
         """Measure the later files with no measurement against the
-        current gain match."""
+        current gain match. Returns a dialog_utils.Flow (see measure)."""
+        return start_flow(self.measure_missing_flow(), error_parent=self,
+                          error_title="Gain-Shift Tracking")
+
+    def measure_missing_flow(self):
         missing = self.step.unmeasured_files()
         if missing:
-            return self.measure(paths=missing)
+            return (yield from self.measure_flow(paths=missing))
         self.refresh()
         return True
 
     def measure(self, paths=None, all_files=False):
         """Sort what is not cached and measure `paths` (all later files
-        with all_files). Returns True when every measurement ran (a file
-        whose peaks cannot be paired still counts: it is shown failed)."""
+        with all_files). Returns a dialog_utils.Flow whose value is True
+        when every measurement ran (a file whose peaks cannot be paired
+        still counts: it is shown failed). The results are stored from
+        the job's finished (7.1.1), after this returns."""
+        return start_flow(self.measure_flow(paths, all_files), error_parent=self,
+                          error_title="Gain-Shift Tracking")
+
+    def measure_flow(self, paths=None, all_files=False):
         s = self.session
         if all_files or paths is None:
             paths = [f.path for f in s.more_files]
@@ -190,7 +201,7 @@ class GainShiftDialog(QDialog):
         # Before the review window is shown (measure_missing runs ahead of
         # exec) the progress dialog belongs to step 3, which is on screen.
         parent = self if self.isVisible() else self.step
-        result, error = run_with_progress(
+        result, error = yield from progress_job(
             parent, "Gain-Shift Tracking", label,
             lambda progress: sort_and_measure(s, gain, paths, cached,
                                               sensitivity, cutoff, progress))

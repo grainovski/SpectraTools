@@ -333,10 +333,10 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
         # says "gain": "skipped"), and for what Rebin... makes of one: its
         # X is CH1 on its own scale, so Symmetrize... refuses it.
         self.gain_skipped = bool(gain_skipped)
-        # A Rebin... or Symmetrize... worker is running (dialog_utils.
-        # run_busy): a close then leaves the panel's deletion to the end
-        # of the job, whose frame is still running and whose worker is
-        # this panel's child.
+        # A Rebin... or Symmetrize... job is running (dialog_utils.Job):
+        # a close then leaves the panel's deletion to the end of the job,
+        # whose continuation (7.1.1: a flow resumed from the job's
+        # finished) still runs this panel's code.
         self._busy = False
         self._closed = False
         # The ChannelAxis of X and of Y (None = one bin per channel). Set
@@ -945,19 +945,26 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
 
     def _open_symmetrize_dialog(self):
         """Symmetrize...: refuse with the reason, or ask how Y is put on X's
-        scale and build the symmetric matrix in a new panel."""
+        scale and build the symmetric matrix in a new panel. Returns the
+        dialog_utils.Flow (its value: the new panel, or None); the panel
+        opens from the fold's finished (7.1.1), after this returns."""
+        from dialog_utils import start_flow
+        return start_flow(self._symmetrize_flow(), error_parent=self,
+                          error_title="Symmetrize Matrix")
+
+    def _symmetrize_flow(self):
         if self.gain_skipped:
             QMessageBox.information(self, "Cannot symmetrize", GAIN_SKIPPED_NO_SYMMETRIZE)
-            return
+            return None
         mismatch = self._binning_mismatch()
         if mismatch is not None:
             QMessageBox.information(self, "Cannot symmetrize", mismatch)
-            return
+            return None
         try:
             check_symmetrizable(self.matrix)
         except SymmetrizeError as exc:
             QMessageBox.information(self, "Cannot symmetrize", str(exc))
-            return
+            return None
         from symmetrize_dialog import SymmetrizeDialog
 
         whole = holds_whole_counts(self.matrix)
@@ -980,40 +987,41 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
         # left a dialog (and its projections) behind for the panel's life.
         dialog.deleteLater()
         if not accepted or mapping is None:
-            return
+            return None
         if self.variance is not None and tuple(mapping) != (0.0, 1.0):
             QMessageBox.information(self, "Cannot symmetrize", VARIANCE_NEEDS_IDENTITY)
-            return
-        result, error = self._run_symmetrize(*mapping)
+            return None
+        result, error = yield from self._run_symmetrize(*mapping)
         if error == ANOTHER_JOB_RUNNING:
-            return              # refused, and already said so (run_busy)
+            return None         # refused, and already said so (dialog_utils.Job)
         if self._closed:
             # Closed while folding (closing the main window closes every
             # panel): open nothing, and finish the deferred delete.
             self.deleteLater()
-            return
+            return None
         if error is not None:
             QMessageBox.warning(self, "Could not symmetrize", error)
-            return
-        self._open_symmetrized(*result)
+            return None
+        return self._open_symmetrized(*result)
 
     def _run_symmetrize(self, a, b):
-        """Fold in a worker thread behind a progress dialog.
+        """Fold in a worker thread behind a progress dialog; a step of a
+        flow: result, error = yield from self._run_symmetrize(a, b).
 
         Returns ((S, D, lost, V or None), None) or (None, error message).
         The same shape as main_window._load_matrix_with_progress: the
         outcome is read from the worker after it has finished, and the
         dialog can be neither escaped nor closed while it runs
-        (dialog_utils.run_busy).
+        (dialog_utils.Job).
         """
-        from dialog_utils import run_busy
+        from dialog_utils import Job
 
         worker = _SymmetrizeWorker(self.matrix, a, b, self, variance=self.variance)
         self._busy = True
         try:
             # Deletes the worker and the dialog afterwards: the worker holds
             # the folded matrix (2 GiB at 16384 x 16384) until it is read.
-            ran = run_busy(self, "Symmetrize Matrix", "Symmetrizing...", worker)
+            ran = yield Job(self, "Symmetrize Matrix", "Symmetrizing...", worker)
         finally:
             self._busy = False
         if not ran:
@@ -1095,9 +1103,17 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
 
     def _open_rebin_dialog(self):
         """Rebin...: ask for the X and Y factors, rebin on a worker thread
-        behind a progress dialog, and open the result in a new panel."""
+        behind a progress dialog, and open the result in a new panel.
+        Returns the dialog_utils.Flow (its value: the new panel, or None);
+        the panel opens from the job's finished (7.1.1), after this
+        returns."""
+        from dialog_utils import start_flow
+        return start_flow(self._rebin_flow(), error_parent=self,
+                          error_title="Rebin Matrix")
+
+    def _rebin_flow(self):
         try:
-            from listmode_session import run_with_progress
+            from listmode_session import progress_job
             from rebin_dialog import RebinDialog
 
             dialog = RebinDialog(
@@ -1120,7 +1136,7 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
             self._busy = True
             try:
                 # Not a list-mode sort job: quitting abandons it (sort_job).
-                result, error = run_with_progress(
+                result, error = yield from progress_job(
                     self, "Rebin Matrix", "Rebinning the matrix…",
                     lambda progress: self._rebin_arrays(fx, fy, progress, source),
                     sort_job=False)
@@ -1128,7 +1144,7 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
                 self._busy = False
                 del source
             if error == ANOTHER_JOB_RUNNING:
-                return None     # refused, and already said so (run_busy)
+                return None     # refused, and already said so (dialog_utils.Job)
             if self._closed:
                 # Closed while rebinning (closing the main window closes
                 # every panel): open nothing, and finish the deferred delete.
@@ -1263,8 +1279,11 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
         # 7 MB of native memory each -- for the rest of the session. It is
         # out of main_window._matrix_panels by now, which is the only list
         # that holds panels. While a Rebin... or Symmetrize... job is
-        # still running, the deletion waits for it: that job's frame is
-        # this panel's method and its worker is this panel's child.
+        # still running, the deletion waits for it: the job's
+        # continuation is this panel's code (7.1.1; dialog_utils.Job has
+        # taken the worker out of the panel, so deleting the panel could
+        # not stop the thread, but the continuation would then run on a
+        # deleted panel).
         self._closed = True
         if not self._busy:
             self.deleteLater()

@@ -35,6 +35,7 @@ from matrix_rebin import (
 )
 from matrix_symmetrize import DEFAULT_SEED
 from mtx_io import load_mtx, save_mtx
+from flows import settle, wait_flow
 
 G = 10_000
 MAX = 2_000_000
@@ -232,6 +233,7 @@ def test_rebin_button_opens_a_new_panel_and_leaves_the_original(qapp, monkeypatc
     _accept_with(monkeypatch, 4, 2)
     before = len(window._matrix_panels)
     panel.rebin_button.click()
+    settle()
     assert popups == []
     assert len(window._matrix_panels) == before + 1
     new = window._matrix_panels[-1]
@@ -258,6 +260,7 @@ def test_rebin_of_a_root_matrix_reports_the_remainder(qapp, monkeypatch, popups)
     ny, nx = m.shape
     _accept_with(monkeypatch, 2, 4)
     panel.rebin_button.click()
+    settle()
     new = window._matrix_panels[-1]
     assert new is not panel
     assert new.matrix.shape == (ny // 4, nx // 2)
@@ -294,6 +297,7 @@ def test_rebin_refusals(qapp, monkeypatch, popups):
     _accept_with(monkeypatch, 2, 2)
     before = len(window._matrix_panels)
     panel.rebin_button.click()
+    settle()
     assert len(window._matrix_panels) == before
     assert popups[-1][0] == "warning" and "needs about" in popups[-1][1]
     # A symmetrized matrix takes one factor for both axes.
@@ -329,6 +333,7 @@ def test_symmetrize_refuses_unequal_binnings_and_allows_equal(qapp, popups):
     assert unequal.matrix.shape == (32, 32)
     before = len(window._matrix_panels)
     unequal.symmetrize_button.click()
+    settle()
     assert len(window._matrix_panels) == before
     assert popups[-1][0] == "information" and "binned differently" in popups[-1][1]
     # Must-fail control: equal binnings are not refused by this rule.
@@ -425,7 +430,7 @@ def _open_via_menu(monkeypatch, window, path):
     monkeypatch.setattr(QFileDialog, "getOpenFileName",
                         staticmethod(lambda *a, **k: (str(path), "")))
     before = len(window._matrix_panels)
-    window._open_matrix_dialog()
+    wait_flow(window._open_matrix_dialog())
     return window._matrix_panels[before:]
 
 
@@ -603,7 +608,7 @@ def test_step5_per_axis_rebin_writes_every_file_and_opens_it(qapp, tmp_path, no_
     planned = d.planned_label.text()
     for name in ("Run_A_gg_sub_x2y4.mtx", "Run_A_gg_sub_x2y4.json", "Run_A_gg_sub_x4y8.json"):
         assert name in planned
-    assert d.sort_and_save(), no_dialogs
+    assert wait_flow(d.sort_and_save()), no_dialogs
     P, R = _expected_p_r(s)
     w = s.weight
     S, V = P - w * R, P + w * w * R
@@ -647,7 +652,7 @@ def test_step5_options_survive_and_collisions_are_refused(qapp, tmp_path, no_dia
     _pick(d.y_rebin_combo, 4)
     d.dense_check.setChecked(True)
     _pick(d.factor_combo, 4)
-    assert not d.sort_and_save()
+    assert not wait_flow(d.sort_and_save())
     assert "would both be called" in no_dialogs[-1]
     assert [p for p in tmp_path.iterdir() if p.is_file()] == []
     _pick(d.y_rebin_combo, 8)
@@ -736,6 +741,7 @@ def _symmetrize_note(monkeypatch, panel):
     window = panel.main_window
     before = len(window._matrix_panels)
     panel.symmetrize_button.click()
+    settle()
     assert len(window._matrix_panels) == before + 1, "nothing was folded"
     assert seen["match"] is False
     return seen["note"], window._matrix_panels[-1]

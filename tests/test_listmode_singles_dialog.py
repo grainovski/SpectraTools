@@ -5,6 +5,7 @@ import numpy as np
 from listmode_session import NEXT, ListModeSession
 from listmode_singles_dialog import ListModeSinglesDialog, run_label
 from listmode_sort import Pairs, Singles
+from flows import settle
 
 
 def _session(**kw):
@@ -82,6 +83,7 @@ def test_next_always_succeeds(qapp):
     d = ListModeSinglesDialog(_session())
     d.load_from_session()
     d.next_button.click()
+    settle()
     assert d.step_result == NEXT
     assert d.back_button.isEnabled()
 

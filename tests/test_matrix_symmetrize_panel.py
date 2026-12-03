@@ -8,6 +8,7 @@ import pytest
 
 from main_window import MainWindow
 from matrix_cut import compute_projection
+from flows import run_flow, wait_flow
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "compass")
 
@@ -83,7 +84,7 @@ def test_an_unsymmetrizable_matrix_is_explained_not_opened(qapp, monkeypatch):
                         lambda parent, title, text, *a, **k: messages.append(text))
     before = len(window._matrix_panels)
 
-    panel._open_symmetrize_dialog()
+    wait_flow(panel._open_symmetrize_dialog())
 
     assert messages and "already symmetric" in messages[0]
     assert len(window._matrix_panels) == before
@@ -197,7 +198,7 @@ def test_the_dialog_path_symmetrizes_off_the_gui_thread(qapp, monkeypatch):
     window, panel = _panel(qapp, m)
     before = len(window._matrix_panels)
 
-    panel._open_symmetrize_dialog()
+    wait_flow(panel._open_symmetrize_dialog())
 
     assert seen.get("thread") is not None, "symmetrize never ran"
     assert seen["thread"] is not gui, "the fold ran on the GUI thread"
@@ -224,7 +225,7 @@ def test_a_failure_in_the_worker_is_reported_not_raised(qapp, monkeypatch):
     window, panel = _panel(qapp, _asymmetric())
     before = len(window._matrix_panels)
 
-    panel._open_symmetrize_dialog()
+    wait_flow(panel._open_symmetrize_dialog())
 
     assert messages == ["deliberate failure"]
     assert len(window._matrix_panels) == before
@@ -259,7 +260,7 @@ def test_closing_both_panels_frees_both_matrices(qapp, monkeypatch):
     source = weakref.ref(panel.matrix)
     del m
 
-    panel._open_symmetrize_dialog()
+    wait_flow(panel._open_symmetrize_dialog())
     new = window._matrix_panels[-1]
     folded = weakref.ref(new.matrix)
     assert folded() is not source()
@@ -282,7 +283,7 @@ def test_opening_a_matrix_leaves_no_worker_behind(qapp, tmp_path):
     window = MainWindow()
     path = os.path.join(FIXTURES, sorted(
         f for f in os.listdir(FIXTURES) if f.endswith(".json"))[0])
-    matrix, error, _axes = window._load_matrix_with_progress(path)
+    matrix, error, _axes = run_flow(window._load_matrix_with_progress(path))
     assert error is None and matrix is not None
     _flush_deletes(qapp)
     assert not window.findChildren(_MatrixLoadWorker)

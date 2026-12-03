@@ -20,8 +20,9 @@ tests, which use stub steps) does not depend on them.
 
 from PySide6.QtWidgets import QMessageBox, QWidget
 
+from dialog_utils import start_flow
 from listmode_session import (
-    BACK, CANCEL, NEXT, ListModeSession, run_with_progress,
+    BACK, CANCEL, NEXT, ListModeSession, progress_job,
 )
 
 TITLE = "Sort List-Mode γγ Data"
@@ -170,9 +171,10 @@ def sort_singles_and_pairs(session, progress=lambda done, total: None,
 
 
 def _run_sort_job(session, parent):
-    """Sort singles and pairs behind a progress dialog. Returns None on
-    success or the error message (already shown to the user)."""
-    result, error = run_with_progress(
+    """Sort singles and pairs behind a progress dialog; a step of a flow
+    (``error = yield from _run_sort_job(...)``). Returns None on success
+    or the error message (already shown to the user)."""
+    result, error = yield from progress_job(
         parent, TITLE, "Sorting singles and pairing events…",
         lambda progress: sort_singles_and_pairs(session, progress))
     if error is not None:
@@ -196,7 +198,8 @@ def send_gain_matched_singles(session, parent):
 
     Returns True when sent. Nothing is sent without a main window to send
     to, singles, or a gain choice. A failure is shown and the operation
-    goes on: the singles are a convenience, not a step.
+    goes on: the singles are a convenience, not a step. A step of a flow
+    (``yield from``), like _run_sort_job.
     """
     from listmode_output_dialog import (
         GAIN_MATCHED_TAG, gain_matched_singles, gain_matched_tag,
@@ -211,7 +214,7 @@ def send_gain_matched_singles(session, parent):
     if (previous is not None and previous[0] is made_from[0]
             and previous[1] == made_from[1] and previous[2] is made_from[2]):
         return False  # the same singles and gain as last time: already there
-    matched, error = run_with_progress(
+    matched, error = yield from progress_job(
         parent, TITLE, "Gain-matching the singles…",
         lambda progress: gain_matched_singles(session, session.singles))
     if error is None:
@@ -241,7 +244,9 @@ def _job_anchor(parent):
     widget over the main window. The progress dialog is window-modal to
     its parent, so with the main window as the parent it would block the
     main window for the whole job; with this it blocks nothing, and still
-    opens over the main window (7.0.3, main window usable during a sort)."""
+    opens over the main window (7.0.3, main window usable during a sort).
+    It is only a parent: the wait itself is the flow's (7.1.1), not a
+    local event loop."""
     anchor = QWidget(None)
     if parent is not None and hasattr(parent, "geometry"):
         anchor.setGeometry(parent.geometry())
@@ -249,34 +254,27 @@ def _job_anchor(parent):
 
 
 def _show_step(factory, session, parent):
-    """Create one step dialog, run it and dispose of it; return its
-    step_result. A fresh dialog per visit is what makes
-    load_from_session the single source of what a step shows."""
+    """Create one step dialog, show it and dispose of it once it has
+    closed; return its step_result. A step of a flow: it yields the
+    dialog, and the flow goes on from the dialog's finished (7.1.1). A
+    fresh dialog per visit is what makes load_from_session the single
+    source of what a step shows."""
     dialog = factory(session, parent)
     try:
         dialog.load_from_session()
-        dialog.exec()
+        yield dialog
         return dialog.step_result
     finally:
         dialog.deleteLater()
 
 
-def run_listmode_operation(parent, send_spectra=None, open_matrix=None,
-                           initial_path=None, steps=None, open_path=None,
-                           session=None, open_paths=None):
-    """Run the whole operation; return the finished session, or None if
-    the user cancelled (or a step failed, which is reported first).
-
-    `send_spectra` and `open_matrix` are the main window's hand-offs,
-    stored on the session for the steps that use them. `steps` replaces
-    the step factories (tests use stubs); by default they are the five
-    dialogs of the plan, with the input step starting its file picker at
-    `initial_path` and, when `open_path` is given, opening that file
-    straight away (`open_paths`: several files, the first the reference).
-    `session` lets the caller supply the session to run
-    in (the main window does, so its hand-offs can read the run's path);
-    the hand-offs given here are then stored on it.
-    """
+def listmode_flow(parent, send_spectra=None, open_matrix=None,
+                  initial_path=None, steps=None, open_path=None,
+                  session=None, open_paths=None):
+    """The whole operation as a flow (a generator for
+    dialog_utils.start_flow); it returns the finished session, or None
+    if the user cancelled (or a step failed, which is reported first).
+    See run_listmode_operation for the arguments."""
     if session is None:
         session = ListModeSession()
     if send_spectra is not None:
@@ -293,7 +291,7 @@ def run_listmode_operation(parent, send_spectra=None, open_matrix=None,
             before = input_key(session) if index == INPUT_STEP else None
             before_more = (more_files_key(session) if index == INPUT_STEP
                            else None)
-            result = _show_step(steps[index], session, parent)
+            result = yield from _show_step(steps[index], session, parent)
             if result == CANCEL:
                 return None
             if result == BACK:
@@ -307,15 +305,41 @@ def run_listmode_operation(parent, send_spectra=None, open_matrix=None,
                 elif more_files_key(session) != before_more:
                     session.invalidate_from(5)
                 if session.singles is None or session.pairs is None:
-                    if _run_sort_job(session, anchor) is not None:
+                    if (yield from _run_sort_job(session, anchor)) is not None:
                         continue  # stay on step 1
             if index == GAIN_STEP:
-                send_gain_matched_singles(session, anchor)
+                yield from send_gain_matched_singles(session, anchor)
             index += 1
-    except Exception as exc:  # a slot must never swallow it
+    except Exception as exc:  # never swallowed
         QMessageBox.critical(parent, TITLE,
                              f"{type(exc).__name__}: {exc}")
         return None
     finally:
         anchor.deleteLater()
     return session
+
+
+def run_listmode_operation(parent, send_spectra=None, open_matrix=None,
+                           initial_path=None, steps=None, open_path=None,
+                           session=None, open_paths=None, on_done=None):
+    """Start the whole operation and return its dialog_utils.Flow at once
+    (7.1.1; it used to return only once the operation had ended). The
+    flow's ``value`` is the finished session, or None if the user
+    cancelled (or a step failed, which is reported first); ``on_done``
+    (flow) is called when it ends, however it ends.
+
+    `send_spectra` and `open_matrix` are the main window's hand-offs,
+    stored on the session for the steps that use them. `steps` replaces
+    the step factories (tests use stubs); by default they are the five
+    dialogs of the plan, with the input step starting its file picker at
+    `initial_path` and, when `open_path` is given, opening that file
+    straight away (`open_paths`: several files, the first the reference).
+    `session` lets the caller supply the session to run
+    in (the main window does, so its hand-offs can read the run's path);
+    the hand-offs given here are then stored on it.
+    """
+    return start_flow(
+        listmode_flow(parent, send_spectra=send_spectra, open_matrix=open_matrix,
+                      initial_path=initial_path, steps=steps, open_path=open_path,
+                      session=session, open_paths=open_paths),
+        on_done=on_done, error_parent=parent, error_title=TITLE)

@@ -897,10 +897,15 @@ so (the job cannot be stopped half-way) -- quit again when it has finished.
 One job runs at a time (since 7.1.0): while one of these progress bars is
 up -- the sort's own, opening a matrix, a matrix panel's Rebin or
 Symmetrize -- starting another job, a new sort, or the sort's
-<b>Next</b>/<b>Back</b> says <b>Another job is still running</b> and waits
-for you to try again. Before 7.1.0 the second job could hold the first
-one's window on screen, and the main window with it, until the second had
-finished.
+<b>Next</b> says <b>Another job is still running</b> and waits for you to
+try again (<b>Back</b> and <b>Cancel</b> work as usual). Before 7.1.0 the
+second job could hold the first one's window on screen, and the main
+window with it, until the second had finished.
+A dialog you open meanwhile in another window -- a file picker, a
+message, Rebin's factors -- does not hold anything back (since 7.1.1):
+when a job finishes, its progress bar goes and its result (the next step,
+the matrix panel, step 5's summary) appears even while that dialog is
+still open. Before 7.1.1 they waited until you closed it.
 Every plot of the sort can be zoomed (since 7.0.4): the singles (step 2),
 the gain-match plot, <b>Show spectra...</b> and <b>Show fit...</b> (step 3),
 the gain-shift review and the time-difference plot (step 4) each have the

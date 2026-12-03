@@ -8,6 +8,7 @@ import pytest
 from PySide6.QtWidgets import QLabel
 
 import listmode_operation
+from flows import run_flow, settle, wait_flow
 from listmode_session import BACK, CANCEL, NEXT, StepDialog
 from synthetic_sdata import simple_events, write_sdata
 
@@ -35,12 +36,13 @@ class Script:
                                  first=index == 0)
                 self.body.addWidget(QLabel("stub"))
 
-            def exec(self):
+            def start_wait(self, resume):
+                # Answers at once (7.1.1: the flow's wait for a step).
                 script.visits.append(index)
                 if index == 0 and script.on_input is not None:
                     script.on_input(self.session, len(script.visits))
                 self.step_result = script.answers.pop(0)
-                return 0
+                resume(0)
 
         return Stub
 
@@ -52,12 +54,14 @@ def fake_job(monkeypatch):
     state = {"calls": 0, "errors": []}
 
     def fake(parent, title, label, fn):
+        # A flow step (yield from) that ends without waiting.
         state["calls"] += 1
         if state["errors"]:
             return None, state["errors"].pop(0)
         return ("singles", "pairs"), None
+        yield  # noqa: unreachable -- makes this a generator
 
-    monkeypatch.setattr(listmode_operation, "run_with_progress", fake)
+    monkeypatch.setattr(listmode_operation, "progress_job", fake)
     warnings = []
     monkeypatch.setattr(listmode_operation.QMessageBox, "warning",
                         lambda *a: warnings.append(a[2]))
@@ -68,8 +72,8 @@ def fake_job(monkeypatch):
 def test_next_through_all_steps_returns_the_session(qapp, fake_job):
     script = Script([NEXT] * 5)
     sent = object()
-    session = listmode_operation.run_listmode_operation(
-        None, send_spectra=sent, steps=script.factories())
+    session = wait_flow(listmode_operation.run_listmode_operation(
+        None, send_spectra=sent, steps=script.factories()))
     assert script.visits == [0, 1, 2, 3, 4]
     assert session is not None and session.send_spectra is sent
     assert (session.singles, session.pairs) == ("singles", "pairs")
@@ -78,15 +82,15 @@ def test_next_through_all_steps_returns_the_session(qapp, fake_job):
 
 def test_cancel_returns_none(qapp, fake_job):
     script = Script([NEXT, NEXT, CANCEL])
-    assert listmode_operation.run_listmode_operation(
-        None, steps=script.factories()) is None
+    assert wait_flow(listmode_operation.run_listmode_operation(
+        None, steps=script.factories())) is None
     assert script.visits == [0, 1, 2]
 
 
 def test_back_goes_back_and_pure_back_next_does_not_resort(qapp, fake_job):
     script = Script([NEXT, NEXT, BACK, BACK, NEXT, NEXT, NEXT, NEXT, NEXT])
-    session = listmode_operation.run_listmode_operation(
-        None, steps=script.factories())
+    session = wait_flow(listmode_operation.run_listmode_operation(
+        None, steps=script.factories()))
     assert script.visits == [0, 1, 2, 1, 0, 1, 2, 3, 4]
     assert session is not None
     assert fake_job["calls"] == 1  # input unchanged: no second sort
@@ -103,15 +107,15 @@ def test_changed_input_invalidates_and_resorts(qapp, fake_job):
     original = listmode_operation._show_step
 
     def show(factory, session, parent):
-        result = original(factory, session, parent)
+        result = yield from original(factory, session, parent)
         if len(script.visits) == 2:
             session.gain = "gain"
         return result
 
     listmode_operation._show_step = show
     try:
-        session = listmode_operation.run_listmode_operation(
-            None, steps=script.factories())
+        session = wait_flow(listmode_operation.run_listmode_operation(
+            None, steps=script.factories()))
     finally:
         listmode_operation._show_step = original
     assert fake_job["calls"] == 2
@@ -129,15 +133,15 @@ def test_each_input_field_counts_as_a_change(qapp, fake_job, field, value):
 
     script = Script([NEXT, BACK, NEXT, NEXT, NEXT, NEXT, NEXT],
                     on_input=on_input)
-    listmode_operation.run_listmode_operation(None, steps=script.factories())
+    wait_flow(listmode_operation.run_listmode_operation(None, steps=script.factories()))
     assert fake_job["calls"] == 2
 
 
 def test_job_error_keeps_you_on_step_one(qapp, fake_job):
     fake_job["errors"] = ["bad file"]
     script = Script([NEXT, NEXT, NEXT, NEXT, NEXT, NEXT])
-    session = listmode_operation.run_listmode_operation(
-        None, steps=script.factories())
+    session = wait_flow(listmode_operation.run_listmode_operation(
+        None, steps=script.factories()))
     assert script.visits == [0, 0, 1, 2, 3, 4]
     assert fake_job["calls"] == 2
     assert len(fake_job["warnings"]) == 1 and "bad file" in fake_job["warnings"][0]
@@ -154,7 +158,7 @@ def test_a_failing_step_is_reported_not_raised(qapp, fake_job, monkeypatch):
 
     script = Script([NEXT])
     steps = script.factories(1) + [broken]
-    assert listmode_operation.run_listmode_operation(None, steps=steps) is None
+    assert wait_flow(listmode_operation.run_listmode_operation(None, steps=steps)) is None
     assert shown and "no such dialog" in shown[0]
 
 
@@ -199,7 +203,7 @@ def test_sort_job_matches_the_sorter_and_reports_progress(qapp, tmp_path):
 
 def test_real_progress_job_runs_headless(qapp, tmp_path, monkeypatch):
     s, _ = _synthetic_session(tmp_path)
-    err = listmode_operation._run_sort_job(s, None)
+    err = run_flow(listmode_operation._run_sort_job(s, None))
     assert err is None and s.singles is not None and s.pairs is not None
 
 
@@ -215,14 +219,15 @@ def test_real_run_through_input_and_singles(qapp, monkeypatch):
     def input_step(session, parent):
         d = ListModeInputDialog(session, parent)
 
-        def exec_():
-            assert d.open_path(str(REAL_RUN))
+        def start_wait(resume):
+            assert wait_flow(d.open_path(str(REAL_RUN)))
             seen["entries"] = d.info_labels["entries"].text()
             seen["granularity"] = d.info_labels["granularity"].text()
             d.next_button.click()
-            return 0
+            settle()
+            resume(0)
 
-        d.exec = exec_
+        d.start_wait = start_wait
         return d
 
     class Stop(StepDialog):
@@ -230,12 +235,12 @@ def test_real_run_through_input_and_singles(qapp, monkeypatch):
             super().__init__(session, "stop", parent)
             seen["session"] = session
 
-        def exec(self):
+        def start_wait(self, resume):
             self.step_result = CANCEL
-            return 0
+            resume(0)
 
-    result = listmode_operation.run_listmode_operation(
-        None, steps=[input_step, Stop])
+    result = wait_flow(listmode_operation.run_listmode_operation(
+        None, steps=[input_step, Stop]))
     assert result is None  # cancelled at step 2
     s = seen["session"]
     assert seen["entries"] == "655,336"

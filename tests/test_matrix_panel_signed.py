@@ -12,6 +12,7 @@ from matplotlib.backend_bases import MouseEvent
 
 from main_window import MainWindow
 from matrix_symmetrize import SymmetrizeError, check_symmetrizable, rebin_rows, symmetrize
+from flows import settle
 
 N = 256
 
@@ -142,6 +143,7 @@ def test_symmetrize_folds_the_subtracted_matrix_exactly(panel, monkeypatch):
     before = len(window._matrix_panels)
 
     p.symmetrize_button.click()
+    settle()
 
     assert not problems, problems
     assert "dialog" in seen, "the Symmetrize dialog did not open"
@@ -208,6 +210,7 @@ def test_whole_count_matrix_still_offers_two_line_matching(qapp, monkeypatch):
     monkeypatch.setattr("symmetrize_dialog.SymmetrizeDialog.exec",
                         lambda self: seen.update(d=self) or 0)
     p.symmetrize_button.click()
+    settle()
     d = seen["d"]
     assert d.match_radio.isEnabled() and d.match_radio.isChecked()
     assert d.signed_note is None

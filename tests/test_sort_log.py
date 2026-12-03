@@ -17,6 +17,7 @@ from listmode_output_dialog import (
 )
 from test_listmode_multifile import _run as mf_run, _session as mf_session
 from test_listmode_output_dialog import NCHAN, make_session, no_dialogs  # noqa: F401
+from flows import wait_flow
 
 LOG = "Run_A_gg_sub_sort_log.txt"
 
@@ -119,7 +120,7 @@ def test_dialog_summary_names_the_log(qapp, tmp_path, no_dialogs):  # noqa: F811
     s = make_session(tmp_path)
     d = ListModeOutputDialog(s)
     d.folder_edit.setText(str(tmp_path))
-    assert d.sort_and_save(), no_dialogs["warning"]
+    assert wait_flow(d.sort_and_save()), no_dialogs["warning"]
     assert f"Settings log (appended): {tmp_path / LOG}" in d.summary_label.text()
 
 
@@ -128,7 +129,7 @@ def test_an_unwritable_log_does_not_fail_the_sort(qapp, tmp_path, no_dialogs):  
     s = make_session(tmp_path)
     d = ListModeOutputDialog(s)
     d.folder_edit.setText(str(tmp_path))
-    assert d.sort_and_save(), no_dialogs["warning"]
+    assert wait_flow(d.sort_and_save()), no_dialogs["warning"]
     assert not no_dialogs["warning"]
     assert (tmp_path / "Run_A_gg_sub.mtx").is_file()
     assert (tmp_path / "Run_A_gg_sub.json").is_file()

@@ -28,6 +28,7 @@ from main_window import MainWindow
 from matrix_panel import MatrixPanel
 from synthetic_sdata import simple_events, write_sdata
 from time_window_dialog import TimeWindowDialog
+from flows import settle, wait_flow, wait_until
 
 TICK = 10_000           # 10 ns, the real run's timestamp granularity
 
@@ -69,7 +70,7 @@ def run_file(tmp_path):
 # ----------------------------------------------------------------------
 
 class Driver:
-    """Replaces StepDialog.exec. `browse_to` is the file the user picks
+    """Drives each step (see _drive). `browse_to` is the file the user picks
     with Browse... in step 1 (None: the dialog must already show one)."""
 
     def __init__(self, browse_to=None, open_how="compressed"):
@@ -87,7 +88,7 @@ class Driver:
             self.step1_had_file = dialog.listmode is not None
             self.step1_files = dialog.file_paths()
             if self.browse_to is not None:
-                assert dialog.open_path(self.browse_to)
+                assert wait_flow(dialog.open_path(self.browse_to))
         elif isinstance(dialog, ListModeSinglesDialog):
             assert dialog.send_button.isEnabled()
             dialog.send_button.click()
@@ -100,6 +101,7 @@ class Driver:
             dialog.dense_check.setChecked(True)
             dialog.factor_combo.setCurrentIndex(dialog.factor_combo.findData(16))
             dialog.next_button.click()                  # Sort and Save
+            settle()                                    # its job (7.1.1)
             assert dialog.next_button.text() == "Finish", dialog.summary_label.text()
             dialog._ask_open = lambda nbytes, factor: self.open_how
             self.opened = dialog.open_result()
@@ -130,10 +132,25 @@ def no_popups(monkeypatch):
 
 
 def _drive(monkeypatch, driver):
-    monkeypatch.setattr(StepDialog, "exec", lambda self: driver(self))
+    """7.1.1: the flow's wait for a step is driven at once; what the step
+    started on showing (step 1 reads its files) and what the driver's
+    presses started (jobs) are waited for first."""
+    def start_wait(self, resume):
+        settle()
+        driver(self)
+        settle()
+        resume(self.result())
+    monkeypatch.setattr(StepDialog, "start_wait", start_wait)
+
+
+def _sort_done(window):
+    """7.1.1: the operation runs on after the call that started it."""
+    wait_until(lambda: not window._listmode_running, what="the sort to end")
+    settle()
 
 
 def _check_result(window, run_path, events, driver):
+    _sort_done(window)
     ch, _ts, e, _fl = events
     run_folder = Path(run_path).resolve().parent.parent
     assert driver.visits == ["ListModeInputDialog", "ListModeSinglesDialog",
@@ -425,6 +442,7 @@ def test_file_open_of_two_sdata_files_offers_once_and_sorts_both(
     _drive(monkeypatch, driver)
 
     window._open_file_dialog()
+    _sort_done(window)
 
     offers = [m for m in no_popups if m[0] == "question"]
     assert len(offers) == 1, no_popups

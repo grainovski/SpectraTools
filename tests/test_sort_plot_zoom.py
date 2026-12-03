@@ -24,6 +24,7 @@ from test_gain_shift import first, tracked_dialog  # noqa: F401  (fixtures)
 from test_listmode_singles_dialog import _session as _singles_session
 from test_time_window_dialog import G, make_session
 from time_window_dialog import TimeWindowDialog
+from flows import wait_flow
 
 F = plot_zoom.WHEEL_FACTOR
 
@@ -193,7 +194,7 @@ def test_fit_window_wheel_home_and_click_in_pan_mode(tracked_dialog):
 
 def test_gain_shift_review_toolbar_wheel_and_home(tracked_dialog):
     dlg = tracked_dialog
-    review = dlg.open_shift_dialog(exec_=False)
+    review = wait_flow(dlg.open_shift_dialog(exec_=False))
     assert review.toolbar.canvas is review.canvas
     for axes in (review.y_axes, review.x_axes):
         full = _check_wheel_and_home(review, axes)

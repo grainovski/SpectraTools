@@ -74,7 +74,7 @@ matplotlib.use("QtAgg")
 
 from PySide6.QtWidgets import QApplication
 
-from dialog_utils import RaiseOnClickFilter
+from dialog_utils import RaiseOnClickFilter, wait_for_running_jobs
 from main_window import MainWindow
 
 
@@ -143,7 +143,12 @@ def main():
     # this process outright, and a thread started first would be spawned
     # only to be thrown away.
     _warm_up_scipy_modules()
-    sys.exit(app.exec())
+    status = app.exec()
+    # A job abandoned by quitting (Open Matrix, a panel's Rebin...) may
+    # still be running: its thread must end before the process does, or
+    # Qt aborts. Until 7.1.1 the job's own local loop waited for it.
+    wait_for_running_jobs()
+    sys.exit(status)
 
 
 if __name__ == "__main__":

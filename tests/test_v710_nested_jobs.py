@@ -1,10 +1,10 @@
-"""7.1.0: a job is never started while another job's wait is open.
+"""7.1.0: a job is never started while another job runs.
 
-Each job (dialog_utils.run_busy) waits in a local event loop, and local
-loops return last-in first-out. Since 7.0.3 the main window, the matrix
-panels and the list-mode steps can all be used while one of them runs a
-job, so a second job used to start INSIDE the first one's wait and hold
-it open (7.0.4 stability audit):
+Until 7.1.1 each job (dialog_utils.run_busy) waited in a local event
+loop, and local loops return last-in first-out. Since 7.0.3 the main
+window, the matrix panels and the list-mode steps can all be used while
+one of them runs a job, so a second job used to start INSIDE the first
+one's wait and hold it open (7.0.4 stability audit):
 
 * Open Matrix, then Sort and Save on step 5 while it loads: the matrix
   had loaded but its progress dialog stayed, and the main window took no
@@ -13,11 +13,19 @@ it open (7.0.4 stability audit):
   the rebin's progress dialog stayed and its new panel did not open until
   the sort was cancelled.
 
-Now the second job is refused with ANOTHER_JOB_RUNNING, and so are a
-step's Back and Next (which would start the next step's wait inside the
-job's). Every test runs the realistic case in both orders where both are
-possible, with a control (`guarded=False`: refuse_if_busy switched off,
-i.e. the 7.0.4 code) that shows the old nesting.
+7.1.0 refused the second job with ANOTHER_JOB_RUNNING, and a step's Back
+and Next as well (they would start the next step's wait inside the
+job's). That guard stays -- one job at a time -- and every test runs the
+realistic case in both orders where both are possible.
+
+7.1.1 removed the local loops altogether (dialog_utils.start_flow): a
+job's or a step's continuation runs from its finished signal, so nothing
+can be held under another wait. The control (`guarded=False`:
+refuse_if_busy switched off) used to show the old nesting; it now shows
+that, with the guard off, the second job simply runs beside the first
+and NEITHER is held back -- what 7.1.0's control showed held is now on
+time. Back is no longer refused (it starts no job, and no longer ends a
+local loop); Next still is.
 
 Clicks on the step go to its WINDOW (QTest on a QWindow), where modality
 applies; see test_listmode_modeless.
@@ -27,7 +35,7 @@ import time
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QEventLoop, Qt, QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
@@ -36,8 +44,9 @@ import listmode_operation
 import main_window
 import matrix_panel
 import rebin_dialog
-from dialog_utils import ANOTHER_JOB_RUNNING
-from listmode_session import StepDialog, run_with_progress
+from dialog_utils import ANOTHER_JOB_RUNNING, Job, start_flow
+from flows import run_flow, settle, show_step, spin, wait_flow, wait_until
+from listmode_session import BACK, NEXT, StepDialog, progress_job
 from main_window import MainWindow
 
 now = time.monotonic
@@ -63,7 +72,7 @@ def popups(monkeypatch):
     return seen
 
 
-@pytest.fixture(params=[True, False], ids=["guarded", "control-7.0.4"])
+@pytest.fixture(params=[True, False], ids=["guarded", "control-unguarded"])
 def guarded(request, monkeypatch):
     if not request.param:
         monkeypatch.setattr(dialog_utils, "refuse_if_busy", lambda *a, **k: False)
@@ -79,12 +88,6 @@ def _at(ms, fn, errors):
     QTimer.singleShot(ms, go)
 
 
-def _spin(ms):
-    loop = QEventLoop()
-    QTimer.singleShot(ms, loop.quit)
-    loop.exec()
-
-
 @pytest.fixture
 def window(qapp, monkeypatch, tmp_path):
     w = MainWindow()
@@ -92,6 +95,16 @@ def window(qapp, monkeypatch, tmp_path):
     QApplication.processEvents()
     monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(
         lambda *a, **k: (str(tmp_path / "m.mtx"), "")))
+    # When each matrix panel opened (Open Matrix, Rebin...): 7.1.1's calls
+    # return at once, so this is what "the result arrived" means now.
+    w.opened_at = []
+    real = w._open_matrix_panel
+
+    def opening(*a, **k):
+        panel = real(*a, **k)
+        w.opened_at.append(now())
+        return panel
+    w._open_matrix_panel = opening
     yield w
     w._listmode_running = False
     w.close()
@@ -113,59 +126,67 @@ def _stub_steps(monkeypatch, state, step_class=StepDialog):
 
 
 def _open_matrix(window, log):
-    start = now()
-    window._open_matrix_dialog()
-    log["matrix_wait"] = now() - start
-    log["matrix_returned"] = now()
+    log["matrix_asked"] = now()
+    log["matrix_flow"] = window._open_matrix_dialog()
+
+
+def _sort_ended(window):
+    wait_until(lambda: window._listmode_running is False, what="the sort to end")
+    settle()
 
 
 # ----------------------------------------------------------------------
-# run_busy itself
+# One job at a time
 # ----------------------------------------------------------------------
 
 def test_a_job_asked_for_during_another_is_refused(qapp, popups, guarded):
     log = {}
 
     def second():
-        log["second"] = run_with_progress(
-            None, "Second", "…", lambda p: time.sleep(1.2) or "second ran")
+        log["second"] = start_flow(progress_job(
+            None, "Second", "…", lambda p: time.sleep(1.2) or "second ran"))
     QTimer.singleShot(100, second)
     start = now()
-    first = run_with_progress(None, "First", "…", lambda p: time.sleep(0.4) or 1)
+    first = run_flow(progress_job(None, "First", "…", lambda p: time.sleep(0.4) or 1))
     elapsed = now() - start
     assert first == (1, None)
+    # Either way the first job's result is on time (7.1.0's control: the
+    # second job's wait held it for > 1.1 s).
+    assert elapsed < 0.9
     if guarded:
-        assert log["second"] == (None, ANOTHER_JOB_RUNNING)
+        assert wait_flow(log["second"]) == (None, ANOTHER_JOB_RUNNING)
         assert popups == [("information", ANOTHER_JOB_RUNNING)]
-        assert elapsed < 0.9
     else:
-        # The first job's wait was held open by the second's.
-        assert log["second"] == ("second ran", None)
-        assert elapsed > 1.1
+        assert wait_flow(log["second"]) == ("second ran", None)
     assert dialog_utils.busy_depth() == 0
     # Once nothing runs, a job runs again.
-    assert run_with_progress(None, "Third", "…", lambda p: 3) == (3, None)
+    assert run_flow(progress_job(None, "Third", "…", lambda p: 3)) == (3, None)
 
 
-def test_a_refused_run_busy_returns_false_and_never_starts_the_worker(qapp, popups):
+def test_a_refused_job_returns_false_and_never_starts_the_worker(qapp, popups):
     from listmode_session import _Worker
 
-    started = []
+    started, log = [], {}
+
+    def wait_for(job):
+        ran = yield job
+        return ran
 
     def inner():
         w = _Worker(lambda p: started.append(1))
-        started.append(dialog_utils.run_busy(None, "Inner", "…", w))
+        log["inner"] = start_flow(wait_for(Job(None, "Inner", "…", w)))
     QTimer.singleShot(50, inner)
-    run_with_progress(None, "Outer", "…", lambda p: time.sleep(0.3))
-    assert started == [False]
+    run_flow(progress_job(None, "Outer", "…", lambda p: time.sleep(0.3)))
+    assert wait_flow(log["inner"]) is False
+    assert started == []
 
 
 def test_only_the_sorts_own_jobs_count_as_sort_jobs(qapp):
     seen = []
     QTimer.singleShot(50, lambda: seen.append(dialog_utils.sort_job_depth()))
-    run_with_progress(None, "Sort", "…", lambda p: time.sleep(0.3))
+    run_flow(progress_job(None, "Sort", "…", lambda p: time.sleep(0.3)))
     QTimer.singleShot(50, lambda: seen.append(dialog_utils.sort_job_depth()))
-    run_with_progress(None, "Rebin", "…", lambda p: time.sleep(0.3), sort_job=False)
+    run_flow(progress_job(None, "Rebin", "…", lambda p: time.sleep(0.3), sort_job=False))
     assert seen == [1, 0]
     assert dialog_utils.sort_job_depth() == 0
 
@@ -178,9 +199,13 @@ def _sort_and_save_step(state, secs):
     class Step5(StepDialog):
         def next_pressed(self):
             state["job_started"] = now()
-            state["job"] = run_with_progress(
-                self, "Sort and Save", "Sorting…", lambda p: time.sleep(secs) or "saved")
-            state["job_returned"] = now()
+
+            def job():
+                state["job"] = yield from progress_job(
+                    self, "Sort and Save", "Sorting…",
+                    lambda p: time.sleep(secs) or "saved")
+                state["job_returned"] = now()
+            start_flow(job())
             return False
     return Step5
 
@@ -193,18 +218,18 @@ def test_open_matrix_then_sort_and_save(window, popups, monkeypatch, guarded):
     _at(350, lambda: _window_click(state["step"].next_button), errors)
     _at(2600, lambda: state["step"].reject(), errors)
     window._open_listmode_operation()
+    _sort_ended(window)
     assert errors == []
+    # The matrix opens on time either way (7.1.0's control: it waited for
+    # the whole sort job).
+    assert window.opened_at[0] - state["matrix_asked"] < 1.2
+    assert window.opened_at[0] - state["matrix_loaded"] < 0.3
     if guarded:
-        # Sort and Save refused (the step stays); the matrix opens on time.
+        # Sort and Save refused (the step stays).
         assert "job_started" not in state
         assert ("information", ANOTHER_JOB_RUNNING) in popups
-        assert state["matrix_wait"] < 1.2
-        assert state["matrix_returned"] - state["matrix_loaded"] < 0.3
     else:
-        # The loaded matrix waited for the whole sort job.
         assert state["job"] == ("saved", None)
-        assert state["matrix_returned"] >= state["job_returned"]
-        assert state["matrix_returned"] - state["matrix_loaded"] > 0.8
     assert len(window._matrix_panels) == 1
     assert not [p for p in popups if p[0] == "warning"]
 
@@ -217,21 +242,20 @@ def test_sort_and_save_then_open_matrix(window, popups, monkeypatch, guarded):
     _at(300, lambda: _open_matrix(window, state), errors)
     _at(2400, lambda: state["step"].reject(), errors)
     window._open_listmode_operation()
+    _sort_ended(window)
     assert errors == []
     assert state["job"] == ("saved", None)
-    job_wait = state["job_returned"] - state["job_started"]
+    # The sort job returns on time either way (7.1.0's control: it waited
+    # for the matrix to load).
+    assert state["job_returned"] - state["job_started"] < 1.0
     if guarded:
-        # Open Matrix refused, without a "Could not open matrix" warning;
-        # the sort job returns on time.
+        # Open Matrix refused, without a "Could not open matrix" warning.
         assert popups == [("information", ANOTHER_JOB_RUNNING)]
         assert "matrix_loaded" not in state
         assert window._matrix_panels == []
-        assert job_wait < 1.0
     else:
-        # The finished sort job waited for the matrix to load.
-        assert state["job_returned"] >= state["matrix_returned"]
-        assert job_wait > 1.2
         assert len(window._matrix_panels) == 1
+        assert window.opened_at[0] - state["matrix_loaded"] < 0.3
 
 
 # ----------------------------------------------------------------------
@@ -257,10 +281,14 @@ def slow_rebin(monkeypatch):
 
 
 def _rebin(panel, log):
-    start = now()
-    log["new_panel"] = panel._open_rebin_dialog()
-    log["rebin_wait"] = now() - start
-    log["rebin_returned"] = now()
+    log["rebin_asked"] = now()
+    log["flow"] = panel._open_rebin_dialog()
+
+
+def _rebin_result(window, log):
+    """The new panel once the rebin's flow has ended, and when it opened."""
+    new_panel = wait_flow(log["flow"])
+    return new_panel, (window.opened_at[-1] if new_panel is not None else None)
 
 
 def test_rebin_then_a_sort_from_the_main_window(window, popups, monkeypatch,
@@ -271,24 +299,25 @@ def test_rebin_then_a_sort_from_the_main_window(window, popups, monkeypatch,
     _at(100, lambda: _rebin(panel, slow_rebin), errors)
     _at(300, lambda: state.setdefault("sort", window._open_listmode_operation()), errors)
     _at(2300, lambda: state["step"].reject() if "step" in state else None, errors)
-    _spin(2800)
+    spin(2800)
+    _sort_ended(window)
     assert errors == []
-    assert isinstance(slow_rebin["new_panel"], matrix_panel.MatrixPanel)
+    new_panel, opened = _rebin_result(window, slow_rebin)
+    assert isinstance(new_panel, matrix_panel.MatrixPanel)
+    # The rebinned panel opens on time either way (7.1.0's control: only
+    # once the sort was cancelled).
+    assert opened - slow_rebin["rebinned"] < 0.3
     if guarded:
-        # The sort is refused; the rebinned panel opens on time.
+        # The sort is refused.
         assert "step" not in state
         assert popups == [("information", ANOTHER_JOB_RUNNING)]
-        assert slow_rebin["rebin_returned"] - slow_rebin["rebinned"] < 0.3
     else:
-        # The rebinned panel waited until the sort was cancelled.
         assert "step" in state
-        assert slow_rebin["rebin_returned"] - slow_rebin["rebinned"] > 0.8
     assert window._listmode_running is False
 
 
 def test_a_rebin_during_an_idle_sort_step_runs(window, popups, monkeypatch, slow_rebin):
-    # The other order with no sort job running: the step's wait is the
-    # OUTER loop, so the rebin's returns first -- nothing to refuse.
+    # The other order with no sort job running: nothing to refuse.
     state, errors = {}, []
     slow_rebin["secs"] = 0.4
     _stub_steps(monkeypatch, state)
@@ -296,10 +325,12 @@ def test_a_rebin_during_an_idle_sort_step_runs(window, popups, monkeypatch, slow
     _at(200, lambda: _rebin(panel, slow_rebin), errors)
     _at(1200, lambda: state["step"].reject(), errors)
     window._open_listmode_operation()
+    _sort_ended(window)
     assert errors == []
     assert popups == []
-    assert isinstance(slow_rebin["new_panel"], matrix_panel.MatrixPanel)
-    assert slow_rebin["rebin_wait"] < 0.8
+    new_panel, opened = _rebin_result(window, slow_rebin)
+    assert isinstance(new_panel, matrix_panel.MatrixPanel)
+    assert opened - slow_rebin["rebin_asked"] < 0.8
 
 
 def test_a_rebin_during_a_sort_job_is_refused(window, popups, monkeypatch,
@@ -312,23 +343,25 @@ def test_a_rebin_during_a_sort_job_is_refused(window, popups, monkeypatch,
     _at(300, lambda: _rebin(panel, slow_rebin), errors)
     _at(2400, lambda: state["step"].reject(), errors)
     window._open_listmode_operation()
+    _sort_ended(window)
     assert errors == []
-    job_wait = state["job_returned"] - state["job_started"]
+    # The job is on time either way (7.1.0's control: > 1.2 s, held by
+    # the rebin's wait).
+    assert state["job_returned"] - state["job_started"] < 1.0
+    new_panel, _opened = _rebin_result(window, slow_rebin)
     if guarded:
-        # Refused without a "Could not rebin" warning; the job is on time.
-        assert slow_rebin["new_panel"] is None
+        # Refused without a "Could not rebin" warning.
+        assert new_panel is None
         assert popups == [("information", ANOTHER_JOB_RUNNING)]
-        assert job_wait < 1.0
     else:
-        assert isinstance(slow_rebin["new_panel"], matrix_panel.MatrixPanel)
-        assert job_wait > 1.2
+        assert isinstance(new_panel, matrix_panel.MatrixPanel)
 
 
 def test_symmetrize_during_another_job_is_refused_quietly(window, popups):
     panel = window._open_matrix_panel("C:/runs/m.mtx", matrix=np.ones((16, 16)))
     seen = []
-    QTimer.singleShot(50, lambda: seen.append(panel._run_symmetrize(0.0, 1.0)))
-    run_with_progress(window, "Job", "…", lambda p: time.sleep(0.3))
+    QTimer.singleShot(50, lambda: seen.append(run_flow(panel._run_symmetrize(0.0, 1.0))))
+    run_flow(progress_job(window, "Job", "…", lambda p: time.sleep(0.3)))
     assert seen == [(None, ANOTHER_JOB_RUNNING)]
     assert popups == [("information", ANOTHER_JOB_RUNNING)]
 
@@ -338,11 +371,13 @@ def test_symmetrize_during_another_job_is_refused_quietly(window, popups):
 # ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("button", ["next_button", "back_button"])
-def test_next_and_back_wait_for_another_windows_job(window, popups, guarded, button):
-    from listmode_session import CANCEL, ListModeSession
+def test_next_waits_for_another_windows_job_and_back_does_not(window, popups,
+                                                              guarded, button):
+    from listmode_session import ListModeSession
 
     step = StepDialog(ListModeSession(), "Step", window)
     step.back_button.setEnabled(True)
+    flow = start_flow(show_step(step))
     seen = {}
 
     def during_job():
@@ -350,21 +385,23 @@ def test_next_and_back_wait_for_another_windows_job(window, popups, guarded, but
         seen["visible"] = step.isVisible()
         seen["result"] = step.step_result
 
-    def job_then_cancel():
-        QTimer.singleShot(150, during_job)
-        start = now()
-        run_with_progress(window, "Job", "…", lambda p: time.sleep(0.5))
-        seen["job_wait"] = now() - start
+    QTimer.singleShot(150, during_job)
+    start = now()
+    run_flow(progress_job(window, "Job", "…", lambda p: time.sleep(0.5)))
+    seen["job_wait"] = now() - start
+    if step.isVisible():
         step.reject()          # Cancel: never refused
-    QTimer.singleShot(50, job_then_cancel)
-    step.exec()
-    if guarded:
+    wait_flow(flow)
+    if button == "next_button" and guarded:
+        # Next would start the next step's job, which would be refused.
         assert seen["visible"] is True
         assert popups == [("information", ANOTHER_JOB_RUNNING)]
     else:
-        # The step vanished; its wait could only end after the job's.
+        # Back (7.1.1: no longer refused), and Next unguarded: the step
+        # closes at once, and the job is not held by it.
         assert seen["visible"] is False
-        assert seen["result"] != CANCEL
+        assert seen["result"] == (NEXT if button == "next_button" else BACK)
+        assert popups == []
     assert seen["job_wait"] < 1.0
     step.deleteLater()
 
@@ -373,15 +410,15 @@ def test_cancel_is_not_refused_while_another_job_runs(window, popups):
     from listmode_session import CANCEL, ListModeSession
 
     step = StepDialog(ListModeSession(), "Step", window)
+    flow = start_flow(show_step(step))
     seen = {}
 
     def during_job():
         _window_click(step.cancel_button)
         seen["visible"] = step.isVisible()
-    QTimer.singleShot(50, lambda: (QTimer.singleShot(100, during_job),
-                                   run_with_progress(window, "Job", "…",
-                                                     lambda p: time.sleep(0.4))))
-    step.exec()
+    QTimer.singleShot(100, during_job)
+    run_flow(progress_job(window, "Job", "…", lambda p: time.sleep(0.4)))
+    wait_flow(flow)
     assert seen["visible"] is False
     assert step.step_result == CANCEL
     assert popups == []
@@ -404,6 +441,7 @@ def test_quit_with_a_sort_open_and_a_matrix_loading_asks(window, popups, monkeyp
     _at(300, try_quit, errors)
     _at(1200, lambda: state["step"].reject(), errors)
     window._open_listmode_operation()
+    _sort_ended(window)
     assert errors == []
     assert state["depths"] == (1, 0)
     # The usual question (answered No), not "still running".
@@ -417,6 +455,7 @@ def test_quit_during_a_sort_job_is_refused(window, popups, monkeypatch):
     _at(300, window.close, errors)
     _at(1200, lambda: state["step"].reject(), errors)
     window._open_listmode_operation()
+    _sort_ended(window)
     assert errors == []
     assert len(popups) == 1 and "still running" in popups[0][1]
     assert window.isVisible()

@@ -73,7 +73,8 @@ import peak_search
 import plot_zoom
 from bundled_sources import bundled_source_files, bundled_sources_dir
 from histogram_io import ParseError
-from listmode_session import StepDialog, run_with_progress, step_title
+from dialog_utils import start_flow
+from listmode_session import StepDialog, progress_job, step_title
 from sou_io import load_sou
 from spectrum_files import SPECTRUM_FILTER, load_spectrum_file
 from theme import style_axes
@@ -587,19 +588,33 @@ class GainMatchDialog(StepDialog):
         try:
             self.open_shift_dialog(exec_=True)
         except Exception as exc:   # noqa: BLE001 -- shown to the user
-            QMessageBox.warning(self, "Gain-Shift Tracking",
-                                f"Could not measure the later files:\n\n"
-                                f"{type(exc).__name__}: {exc}")
+            self._measure_failed(exc)
+
+    def _measure_failed(self, exc):
+        QMessageBox.warning(self, "Gain-Shift Tracking",
+                            f"Could not measure the later files:\n\n"
+                            f"{type(exc).__name__}: {exc}")
 
     def open_shift_dialog(self, exec_=True):
         """Measure the later files that need it and show the table (a
-        modal child window). Returns the GainShiftDialog."""
+        modal child window). Returns a dialog_utils.Flow whose value is
+        the GainShiftDialog: the measuring is a job, and the table is
+        shown from its finished (7.1.1), after this returns."""
+        return start_flow(self._shift_dialog_flow(exec_), error_parent=self,
+                          error_title="Gain-Shift Tracking")
+
+    def _shift_dialog_flow(self, exec_):
         import gain_shift_dialog
         dlg = gain_shift_dialog.GainShiftDialog(self)
-        dlg.measure_missing()
-        if exec_:
-            dlg.exec()
-            self._after_shift_dialog()
+        try:
+            yield from dlg.measure_missing_flow()
+            if exec_:
+                # An ordinary modal dialog (modal to this step only); it
+                # holds nothing but this step's own retitling below.
+                dlg.exec()
+                self._after_shift_dialog()
+        except Exception as exc:   # noqa: BLE001 -- shown, as by the slot
+            self._measure_failed(exc)
         return dlg
 
     def _after_shift_dialog(self):
@@ -692,7 +707,13 @@ class GainMatchDialog(StepDialog):
     def load_calibration_sdata(self, path):
         """Sort a calibration-run SData file into singles on a worker,
         with this run's excluded flag values and channel assignment, and
-        take the peaks from it. Returns True on success."""
+        take the peaks from it. Returns a dialog_utils.Flow whose value
+        is True on success; the peaks are taken from the job's finished
+        (7.1.1), after this returns."""
+        return start_flow(self._calibration_sdata_flow(path), error_parent=self,
+                          error_title="Calibration Run")
+
+    def _calibration_sdata_flow(self, path):
         import listmode_io
         import listmode_sort
 
@@ -717,7 +738,7 @@ class GainMatchDialog(StepDialog):
             return listmode_sort.sort_singles(chunks(), channels=channels,
                                               nchan=nchan, exclude_flags=exclude)
 
-        singles, error = run_with_progress(
+        singles, error = yield from progress_job(
             self, "Calibration Run", f"Sorting {os.path.basename(path)}...", work)
         if error:
             self.status.setText(f"The calibration run could not be read: {error}")
@@ -793,10 +814,16 @@ class GainMatchDialog(StepDialog):
 
     # ---------------------------------------------------- find and pair
 
-    def find_and_pair(self):
+    def find_and_pair(self, _checked=False):
         """find_peaks on both spectra and pair_peaks, on a worker (a 16k
         spectrum is searched at four compressions, which takes seconds).
-        A pairing failure is shown verbatim and leaves no gain."""
+        A pairing failure is shown verbatim and leaves no gain. Returns a
+        dialog_utils.Flow whose value is True when pairs were found; they
+        are taken from the job's finished (7.1.1), after this returns."""
+        return start_flow(self._find_and_pair_flow(), error_parent=self,
+                          error_title="Gain Matching")
+
+    def _find_and_pair_flow(self):
         spectra = self.peak_spectra()
         if spectra is None:
             self.status.setText("There are no singles to find peaks in.")
@@ -812,7 +839,7 @@ class GainMatchDialog(StepDialog):
             progress(2, 3)
             return p1, p0, gain_match.pair_peaks(p1, p0, lines)
 
-        outcome, error = run_with_progress(
+        outcome, error = yield from progress_job(
             self, "Gain Matching", "Finding and pairing peaks...", work)
         if error:
             self.found_peaks = None
