@@ -4,6 +4,25 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [7.1.1] - 2026-12-03
+
+### Fixed
+
+- **A dialog opened while a job runs no longer holds its result back.**
+  Since 7.0.3 the main window and the other windows can be used while a
+  sort step or a progress bar is open, so you could open an ordinary
+  dialog meanwhile -- File > Open's file picker, Rebin's factors, a
+  message box, the gain-shift review. When the job finished, its progress
+  bar then stayed at 100% and what came next (the next sort step, the
+  matrix panel of Open Matrix, Rebin or Symmetrize, step 5's summary and
+  Finish, the gain-matched singles) did not appear until you closed that
+  unrelated dialog. The same held for a step's Next pressed while a
+  dialog of another window was open. Now the result appears as soon as
+  the job has finished, with the dialog still open.
+- **Back in a sort step works while another window's job runs.** Since
+  7.1.0 it said "Another job is still running"; going back starts no job.
+  Next still says so: leaving a step may start one.
+
 ## [7.1.0] - 2026-12-03
 
 The fixes from a full audit of 7.0.4 for scientific and statistical
