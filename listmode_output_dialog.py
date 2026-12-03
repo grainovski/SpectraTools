@@ -337,12 +337,7 @@ def _x_map(session, seed):
     if session.gain is None:
         raise SortError("Gain matching has not been done; go back to step 3, "
                         "or skip it there explicitly.")
-    gain, nchan = session.gain, int(session.nchan)
-
-    def apply(e):
-        channels, ok = gain.apply(np.asarray(e).astype(np.int64), seed=seed, nchan=nchan)
-        return np.where(ok, channels, -1)
-    return apply
+    return gain_shift.map_with_dither(session.gain, session.nchan, seed)
 
 
 def channel_name(channel):
@@ -515,20 +510,37 @@ def _write_atomically(path, write):
     return path.stat().st_size
 
 
-def _sort_further_file(session, listmode, progress, pairs=True):
+def _sort_further_file(session, listmode, progress, pairs=True,
+                       cached_singles=None):
     """(Singles, Pairs) of one further file with the session's step-1
     choices (the same function the controller sorts the first file
-    with); with pairs=False only the singles, Pairs None."""
+    with); with pairs=False only the singles, Pairs None. With
+    `cached_singles` (step 3's session.shift_singles entry for the file,
+    sorted with the same flags and channels -- invalidate_from(1) clears
+    them when those change) only the pairs are made and the cached
+    singles are returned as they are (7.1.0)."""
     from listmode_operation import sort_singles_and_pairs
     import listmode_io
+    from listmode_sort import detector_channels
 
     if not pairs:
-        channels = tuple(sorted({int(session.x_channel), int(session.y_channel)}))
+        channels = detector_channels(session.x_channel, session.y_channel)
         return sort_singles(listmode_io.iter_events(listmode), channels=channels,
                             nchan=session.nchan,
                             exclude_flags=session.exclude_values), None
-    return sort_singles_and_pairs(session, progress or (lambda d, t: None),
-                                  listmode=listmode)
+    progress = progress or (lambda d, t: None)
+    if cached_singles is not None:
+        _none, made = sort_singles_and_pairs(session, progress, listmode=listmode,
+                                             with_singles=False)
+        return cached_singles, made
+    return sort_singles_and_pairs(session, progress, listmode=listmode)
+
+
+def singles_shift_seeds(seeds):
+    """(Y seed, X seed) of a later file's singles correction
+    (gain_shift.corrected_singles adds 1 for X), from its file_seeds."""
+    y = int(seeds[0]) + gain_shift.SINGLES_SHIFT_SEED_OFFSET
+    return y, y + 1
 
 
 def _shift_maps(session, shift, seed):
@@ -579,6 +591,11 @@ def _sort_file_pairs(session, pairs, shape, seeds, progress, base, total,
     if shift is not None:
         counts["seeds"]["shift_dither_y_prompt"] = int(seeds[0]) + gain_shift.Y_SEED_OFFSET
         counts["seeds"]["shift_dither_y_random"] = int(seeds[1]) + gain_shift.Y_SEED_OFFSET
+        # 7.1.0: the singles correction's dither too, so the log and the
+        # metadata hold every seed the sort used.
+        y_seed, x_seed = singles_shift_seeds(seeds)
+        counts["seeds"]["shift_singles_y"] = y_seed
+        counts["seeds"]["shift_singles_x"] = x_seed
     return P, R, counts
 
 
@@ -617,10 +634,13 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
             extra = s.more_files[index - 1]
             path, info = extra.path, extra.run_info
             entries = int(extra.listmode.n_entries)
+            # Step 3 sorted this file's singles to measure its shift
+            # (7.1.0): reuse them and only pair.
             singles, pairs = _sort_further_file(
                 s, extra.listmode,
                 lambda d, t, base=base: progress(
-                    base + (80 * d // max(t, 1)), total))
+                    base + (80 * d // max(t, 1)), total),
+                cached_singles=s.shift_singles.get(extra.path))
         shift = None if index == 0 else s.tracked_shift(path)
         seeds = file_seeds(seed, index)
         P, R, counts = _sort_file_pairs(s, pairs, shape, seeds,
@@ -629,7 +649,7 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
         if shift is not None and singles is not None:
             singles = gain_shift.corrected_singles(
                 singles, shift, s.x_channel, s.y_channel, nchan,
-                seeds[0] + gain_shift.SINGLES_SHIFT_SEED_OFFSET)
+                singles_shift_seeds(seeds)[0])
         counts = dict({"path": None if path is None else str(path),
                        "run_id": file_run_id(path, info),
                        "entries": None if entries is None else int(entries)},
@@ -797,8 +817,15 @@ def sort_log_text(session, outcome, choice, when=None):
         add(f"  {m['gain']}: {y_name} channel = P({x_name} channel), "
             f"polynomial order {len(m['gain_coefficients']) - 1}")
         errors = list(getattr(g, "errors", []) or [])
+        cov = getattr(g, "covariance", None)
+        # A gain with an all-zero covariance (typed in, or loaded without
+        # one) has no error to print: "+/- 0" would claim an exact one.
+        no_error = cov is None or not np.any(np.asarray(cov, dtype=float))
         for k, c in enumerate(m["gain_coefficients"]):
-            err = f"  (+/- {errors[k]:.6g})" if k < len(errors) else ""
+            if no_error:
+                err = "  (no error)"
+            else:
+                err = f"  (+/- {errors[k]:.6g})" if k < len(errors) else ""
             add(f"  c{k} = {_num(c)}{err}")
         rms = getattr(g, "rms", float("nan"))
         if rms == rms:
@@ -920,9 +947,24 @@ def append_sort_log(session, outcome, choice, when=None):
     the sort and its files stand. Returns True when written."""
     path = sort_log_path(choice)
     try:
-        text = sort_log_text(session, outcome, choice, when)
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(text)
+        # The whole block is built first and written in one call; if the
+        # write fails part-way (a full disk) the file is cut back to its
+        # size before this append, so no half block is left (7.1.0).
+        # os.linesep: the line endings text-mode appends always gave.
+        data = sort_log_text(session, outcome, choice, when).replace(
+            "\n", os.linesep).encode("utf-8")
+        with open(path, "ab", buffering=0) as handle:
+            start = handle.tell()
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[handle.write(view):]
+            except BaseException:
+                try:
+                    handle.truncate(start)
+                except OSError:
+                    pass
+                raise
     except Exception as exc:
         outcome.log_error = (f"The settings log {path} could not be written: "
                              f"{type(exc).__name__}: {exc}")

@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QPushButton,
     QRadioButton,
     QSpinBox,
@@ -580,8 +581,15 @@ class GainMatchDialog(StepDialog):
         self._update_shift_status()
 
     def _on_measure_clicked(self, _checked=False):
-        """Measure and review... button: always opens the review window."""
-        self.open_shift_dialog(exec_=True)
+        """Measure and review... button: always opens the review window.
+        Guarded (7.1.0): an exception escaping a slot only reaches the
+        console, and the button looks as if it did nothing."""
+        try:
+            self.open_shift_dialog(exec_=True)
+        except Exception as exc:   # noqa: BLE001 -- shown to the user
+            QMessageBox.warning(self, "Gain-Shift Tracking",
+                                f"Could not measure the later files:\n\n"
+                                f"{type(exc).__name__}: {exc}")
 
     def open_shift_dialog(self, exec_=True):
         """Measure the later files that need it and show the table (a

@@ -26,9 +26,10 @@ where an exception leaving a Qt slot hid a defect the same way.
 """
 
 import gc
+from contextlib import contextmanager
 
 from PySide6.QtCore import QEvent, QEventLoop, QObject, Qt
-from PySide6.QtWidgets import QApplication, QProgressDialog, QWidget
+from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog, QWidget
 
 
 class BusyProgressDialog(QProgressDialog):
@@ -70,10 +71,22 @@ class BusyProgressDialog(QProgressDialog):
         super().closeEvent(event)
 
 
-#: How many run_busy waits are in progress now. The main window can be
-#: used while a list-mode sort runs (7.0.3), so it must know not to quit
-#: in the middle of one: the worker thread cannot be stopped.
+#: How many run_busy waits are in progress now (0 or 1 since 7.1.0: a
+#: second job is refused while one runs, see run_busy). The main window
+#: can be used while a list-mode sort runs (7.0.3), so other windows can
+#: ask for a job while one is running.
 _busy_depth = 0
+
+#: How many of those are a list-mode SORT's jobs (pairing, sorting,
+#: writing -- listmode_session.run_with_progress counts them). The main
+#: window must not quit in the middle of one: the worker thread cannot be
+#: stopped and goes on writing files. Other jobs (a matrix panel's
+#: Rebin..., Open Matrix) are abandoned on close, so they do not count.
+_sort_job_depth = 0
+
+#: Shown when a job is asked for while another one is still running.
+ANOTHER_JOB_RUNNING = ("Another job is still running. Wait for it to "
+                       "finish, then try again.")
 
 
 def busy_depth():
@@ -81,17 +94,59 @@ def busy_depth():
     return _busy_depth
 
 
+def sort_job_depth():
+    """How many list-mode sort jobs are running now (0 when none)."""
+    return _sort_job_depth
+
+
+@contextmanager
+def counting_sort_job():
+    """Count the run_busy call inside as a list-mode sort job."""
+    global _sort_job_depth
+    _sort_job_depth += 1
+    try:
+        yield
+    finally:
+        _sort_job_depth -= 1
+
+
+def refuse_if_busy(parent, title):
+    """True, having told the user so, when a job is running now; False
+    when a new one may start.
+
+    Why a second job is refused rather than run: each job waits in a
+    local event loop, and local loops can only return in the reverse of
+    the order they started (LIFO). A job started while another one's wait
+    is open therefore holds the first one's wait open until it ends --
+    before 7.1.0 a matrix that had finished loading kept its progress
+    dialog (and the main window blocked) until a sort started meanwhile
+    had finished; a Rebin... started first did not open its panel until
+    the sort was cancelled (7.0.4 stability audit)."""
+    if _busy_depth <= 0:
+        return False
+    QMessageBox.information(parent, title, ANOTHER_JOB_RUNNING)
+    return True
+
+
 def run_busy(parent, title, label, worker):
     """Run the QThread `worker` behind a BusyProgressDialog and return
-    once it has finished. The caller reads the outcome from the worker
-    itself (attributes its run() set), never from queued signals, which
-    are not delivered until the event loop next runs.
+    True once it has finished. The caller reads the outcome from the
+    worker itself (attributes its run() set), never from queued signals,
+    which are not delivered until the event loop next runs.
 
     `worker` may have a ``progressed(done, total)`` signal; the bar
     follows it. The wait is a local event loop that only the worker's
     own ``finished`` ends, so nothing the user does can cut it short;
     the dialog and the worker are deleteLater'd afterwards.
+
+    While another job is running the worker is not started: the user is
+    told ANOTHER_JOB_RUNNING (refuse_if_busy) and False is returned, with
+    the worker deleteLater'd unrun -- its outcome attributes are as its
+    constructor left them.
     """
+    if refuse_if_busy(parent, title):
+        worker.deleteLater()
+        return False
     dialog = BusyProgressDialog(title, label, parent)
 
     def on_progress(done, total):
@@ -119,6 +174,7 @@ def run_busy(parent, title, label, worker):
     dialog.finish()
     dialog.deleteLater()
     worker.deleteLater()
+    return True
 
 
 class RaiseOnClickFilter(QObject):

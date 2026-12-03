@@ -4,28 +4,35 @@ import pytest
 from spectrum_operations import add, multiply, normalize_factors, rebin, reference_value, subtract
 
 
-def test_multiply_scales_and_rounds():
+def test_multiply_scales_and_keeps_float64():
+    # 7.1.0: Multiply/Add/Subtract no longer round to integers -- rounding
+    # per channel biased scaled operations at low counts (A - 0.4*B at one
+    # count per channel left 29% of f*B unsubtracted) and TV's own
+    # SpcAdd/SpcSub never rounded. This used to pin the rounding.
     data = np.array([10, 20, 30], dtype=np.int64)
     result = multiply(data, 2.0)
     assert list(result) == [20, 40, 60]
-    assert result.dtype == np.int64
+    assert result.dtype == np.float64
 
 
-def test_multiply_rounds_fractional_results_to_nearest_integer():
-    data = np.array([10, 14], dtype=np.int64)
-    result = multiply(data, 1.5)
-    # 10*1.5=15.0 and 14*1.5=21.0 are both exact, so this test isn't
-    # sensitive to numpy's round-half-to-even tie-breaking (see the
-    # dedicated banker's-rounding test below).
-    assert list(result) == [15, 21]
+def test_multiply_keeps_fractional_results():
+    # 7.1.0: Multiply/Add/Subtract no longer round to integers -- rounding
+    # per channel biased scaled operations at low counts (A - 0.4*B at one
+    # count per channel left 29% of f*B unsubtracted) and TV's own
+    # SpcAdd/SpcSub never rounded. This used to pin the rounding.
+    data = np.array([10, 14, 1], dtype=np.int64)
+    result = multiply(data, 0.4)
+    assert np.allclose(result, [4.0, 5.6, 0.4], rtol=0, atol=1e-12)
 
 
-def test_multiply_uses_bankers_rounding_on_an_exact_half():
+def test_multiply_does_not_round_an_exact_half():
+    # 7.1.0: Multiply/Add/Subtract no longer round to integers -- rounding
+    # per channel biased scaled operations at low counts (A - 0.4*B at one
+    # count per channel left 29% of f*B unsubtracted) and TV's own
+    # SpcAdd/SpcSub never rounded. This used to pin the rounding.
     data = np.array([11], dtype=np.int64)
     result = multiply(data, 1.5)
-    # 11*1.5 = 16.5 -- np.round uses round-half-to-even, so this rounds
-    # DOWN to 16 (nearest even), not up to 17.
-    assert list(result) == [16]
+    assert list(result) == [16.5]
 
 
 def test_multiply_by_one_is_a_no_op():
@@ -34,32 +41,22 @@ def test_multiply_by_one_is_a_no_op():
     assert list(result) == [1, 2, 3]
 
 
-def test_multiply_raises_instead_of_silently_wrapping_on_overflow():
-    # A large but perfectly finite, positive factor (passes the dialog's
-    # own isfinite/>0 validation) still overflows int64 when multiplied
-    # against real counts -- numpy's .astype(np.int64) doesn't raise on
-    # overflow at all, it silently wraps to the sentinel
-    # -9223372036854775808. Confirmed this really would happen absent
-    # the guard: np.round(np.array([100.0]) * 1e20).astype(np.int64)
-    # produces exactly that sentinel.
+def test_multiply_raises_instead_of_returning_infinity_on_overflow():
+    # float64 has no int64 wrap-around, so the old int64 overflow case
+    # (factor 1e20 on real counts) is now simply a large finite result;
+    # what remains impossible to represent is a channel past float64's
+    # range, which would come back as inf and poison every later sum.
     data = np.array([100, 200, 300], dtype=np.int64)
+    assert np.all(np.isfinite(multiply(data, 1e20)))
     with pytest.raises(ValueError):
-        multiply(data, 1e20)
+        multiply(data, 1e307)
 
 
-def test_multiply_raises_on_exactly_int64_max_plus_one():
-    # 2**63 sits exactly on the boundary a naive guard gets wrong:
-    # np.iinfo(np.int64).max (2**63 - 1) isn't exactly representable in
-    # float64, so a bare `> np.iinfo(np.int64).max` comparison rounds
-    # that bound UP to 2**63 and silently lets this exact out-of-range
-    # value slip through to the sentinel instead of raising. 2 * 2**62
-    # is exactly 2**63 in float64 (a pure power of two only needs
-    # exponent range) -- confirmed the old check really would miss it:
-    # np.abs(np.array([2.0**63])) > np.iinfo(np.int64).max evaluates to
-    # False.
+def test_multiply_is_no_longer_capped_at_int64():
+    # 2**63 used to be the boundary a naive int64 guard got wrong; with a
+    # float64 result it is an ordinary, exactly representable value.
     data = np.array([2], dtype=np.int64)
-    with pytest.raises(ValueError):
-        multiply(data, 2.0**62)
+    assert list(multiply(data, 2.0**62)) == [2.0**63]
 
 
 def test_rebin_sums_evenly_divisible_groups():
@@ -147,15 +144,19 @@ def test_add_sums_with_second_spectrum_scaled_by_factor():
     b = np.array([1, 2, 3], dtype=np.int64)
     result = add(a, b, 2.0)
     assert list(result) == [12, 24, 36]
-    assert result.dtype == np.int64
+    # float64 since 7.1.0 (was int64): see test_add_keeps_fractional_results.
+    assert result.dtype == np.float64
 
 
-def test_add_rounds_fractional_results_to_nearest_integer():
+def test_add_keeps_fractional_results():
+    # 7.1.0: Multiply/Add/Subtract no longer round to integers -- rounding
+    # per channel biased scaled operations at low counts (A - 0.4*B at one
+    # count per channel left 29% of f*B unsubtracted) and TV's own
+    # SpcAdd/SpcSub never rounded. This used to pin the rounding.
     a = np.array([10, 10], dtype=np.int64)
     b = np.array([1, 3], dtype=np.int64)
     result = add(a, b, 0.5)
-    # 10+0.5=10.5 -> 10 (round-half-to-even), 10+1.5=11.5 -> 12 (round-half-to-even)
-    assert list(result) == [10, 12]
+    assert list(result) == [10.5, 11.5]
 
 
 def test_add_does_not_clamp_negative_results():
@@ -177,7 +178,8 @@ def test_subtract_scales_second_spectrum_before_subtracting():
     b = np.array([1, 2, 3], dtype=np.int64)
     result = subtract(a, b, 2.0)
     assert list(result) == [8, 16, 24]
-    assert result.dtype == np.int64
+    # float64 since 7.1.0 (was int64).
+    assert result.dtype == np.float64
 
 
 def test_subtract_allows_negative_results():
@@ -194,18 +196,21 @@ def test_subtract_by_factor_one_is_plain_subtraction():
     assert list(result) == [7, 16]
 
 
-def test_add_raises_instead_of_silently_wrapping_on_overflow():
+def test_add_raises_instead_of_returning_infinity_on_overflow():
+    # See test_multiply_raises_instead_of_returning_infinity_on_overflow.
     a = np.array([1, 2], dtype=np.int64)
     b = np.array([100, 200], dtype=np.int64)
+    assert np.all(np.isfinite(add(a, b, 1e20)))
     with pytest.raises(ValueError):
-        add(a, b, 1e20)
+        add(a, b, 1e307)
 
 
-def test_subtract_raises_instead_of_silently_wrapping_on_overflow():
+def test_subtract_raises_instead_of_returning_infinity_on_overflow():
     a = np.array([1, 2], dtype=np.int64)
     b = np.array([100, 200], dtype=np.int64)
+    assert np.all(np.isfinite(subtract(a, b, 1e20)))
     with pytest.raises(ValueError):
-        subtract(a, b, 1e20)
+        subtract(a, b, 1e307)
 
 
 # ---------------------------------------------------------------------------
@@ -283,3 +288,69 @@ def test_rebinned_variance_passes_none_through():
     from spectrum_operations import rebinned_variance
 
     assert rebinned_variance(None, 2) is None
+
+
+# ---------------------------------------------------------------------------
+# 7.1.0: no per-channel rounding in Add/Subtract/Multiply (audit 7.0.4,
+# d_addsub_rounding). Each test runs the same harness against a rounded
+# copy of the old behaviour as a must-fail control, so a harness that
+# could not see the bias cannot pass by accident.
+# ---------------------------------------------------------------------------
+
+def _old_rounded_subtract(a, b, f):
+    return np.round(a - f * b)
+
+
+def _subtraction_bias(op, rng, mu=1.0, f=0.4, nch=1000, rep=200):
+    """Mean residual of sum(op(A, B, f)) against the truth, as a fraction
+    of sum(f*B) -- the part the subtraction is supposed to remove."""
+    total = 0.0
+    for _ in range(rep):
+        a = rng.poisson(mu, nch)
+        b = rng.poisson(mu, nch)
+        total += op(a, b, f).sum() - nch * (mu - f * mu)
+    return total / rep / (nch * f * mu)
+
+
+def test_subtract_at_one_count_per_channel_is_unbiased():
+    bias = _subtraction_bias(subtract, np.random.default_rng(1))
+    assert abs(bias) < 0.03, bias
+    control = _subtraction_bias(_old_rounded_subtract, np.random.default_rng(1))
+    assert control > 0.2, f"must-fail control: the rounded subtraction should show the bias ({control})"
+
+
+def test_multiply_at_one_count_per_channel_keeps_the_total():
+    rng = np.random.default_rng(2)
+    data = rng.poisson(1.0, 200_000)
+    assert multiply(data, 0.4).sum() == pytest.approx(0.4 * data.sum(), rel=1e-12)
+    control = np.round(data * 0.4).sum()
+    assert abs(control / (0.4 * data.sum()) - 1) > 0.2, "must-fail control"
+
+
+def test_combined_variance_matches_the_spread_of_the_unrounded_result():
+    # 0 - 0.4*B at one count per channel: the case where rounding distorted
+    # the result's spread the most (round(-0.4) = 0, round(-0.8) = -1, ...).
+    from spectrum_operations import combined_variance
+    rng = np.random.default_rng(3)
+    nch, rep, f = 500, 800, 0.4
+    sums, claimed, rounded_sums = [], [], []
+    for _ in range(rep):
+        a = rng.poisson(0.0, nch)
+        b = rng.poisson(1.0, nch)
+        sums.append(subtract(a, b, f).sum())
+        rounded_sums.append(_old_rounded_subtract(a, b, f).sum())
+        claimed.append(combined_variance(a, b, f).sum())
+    ratio = np.var(sums) / np.mean(claimed)
+    assert 0.85 < ratio < 1.15, ratio
+    # Must-fail control: the claimed variance never described the rounded
+    # numbers, whose spread is ~1.4x larger.
+    control = np.var(rounded_sums) / np.mean(claimed)
+    assert control > 1.25, control
+
+
+def test_reference_value_of_a_float_spectrum_is_not_truncated():
+    # int(...) used to truncate a float spectrum's reference toward zero.
+    data = np.array([0.6, 0.7, 2.9])
+    assert reference_value(data, channel=2) == pytest.approx(2.9)
+    assert reference_value(data, region=(0, 2)) == pytest.approx(4.2)
+    assert int(4.2) != 4.2  # control: what the old int() would have returned

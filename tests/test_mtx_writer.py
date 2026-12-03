@@ -281,3 +281,92 @@ def test_sparse_16k_matrix_writes_without_a_dense_array(tmp_path):
         sel = rows == row
         expected[flat[sel] % n] = vals[sel]
         assert np.array_equal(decoded, expected), row
+
+
+# --- encode_row_fast in save_mtx (7.1.0): same files as before -------------
+
+
+def _reference_save(monkeypatch, path, matrix):
+    """save_mtx as it was before 7.1.0: every row through encode_row."""
+    import mtx_io
+
+    with monkeypatch.context() as m:
+        m.setattr(mtx_io, "encode_row_fast",
+                  lambda values, *, wrap32=False, in_range=False:
+                  encode_row(values, wrap32=wrap32))
+        save_mtx(path, matrix)
+
+
+def _sha256(path):
+    import hashlib
+
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def _sha_cases():
+    rng = np.random.default_rng(20261203)
+    poisson = rng.poisson(3, (300, 400)) - rng.poisson(0.5, (300, 400))
+    sparse = np.zeros((600, 700), dtype=np.int64)
+    k = 20_000
+    sparse.ravel()[rng.choice(sparse.size, k, replace=False)] = rng.integers(-20, 3000, k)
+    extremes = rng.choice([0, 0, 0, 1, -1, 7, INT32_MIN, INT32_MAX], (64, 256))
+    narrow = rng.choice([0, 0, 1, -40, 50000, INT32_MAX - 50000], (64, 256))
+    return {"poisson": poisson, "sparse": sparse, "extremes": extremes,
+            "narrow": narrow, "ref7x9": _REF}
+
+
+@pytest.mark.parametrize("name", ["poisson", "sparse", "extremes", "narrow", "ref7x9"])
+@pytest.mark.parametrize("form", ["dense", "sparse"])
+def test_fast_encoder_writes_the_same_file_as_the_reference(tmp_path, monkeypatch, name, form):
+    """Whole-file sha256 of save_mtx with encode_row_fast against save_mtx
+    with every row through encode_row. "extremes" fails deltas_fit_int32
+    (in_range False: per-row checks and the fallback); "narrow" passes it
+    with values near INT32_MAX (the global in_range=True path); the
+    others are ordinary spectra. Each new file also reads back exactly."""
+    m = _sha_cases()[name]
+    matrix = m if form == "dense" else _sparse(m)
+    fast, ref = str(tmp_path / "fast.mtx"), str(tmp_path / "ref.mtx")
+    save_mtx(fast, matrix)
+    _reference_save(monkeypatch, ref, matrix)
+    assert _sha256(fast) == _sha256(ref)
+    np.testing.assert_array_equal(load_mtx(fast), m)
+
+
+def test_sha_comparison_fails_when_the_encoder_differs(tmp_path, monkeypatch):
+    """Control for the sha test: a reference whose rows differ by one
+    byte must give a different digest, so equality above is not vacuous."""
+    import mtx_io
+
+    m = _sha_cases()["poisson"]
+    fast, ref = str(tmp_path / "fast.mtx"), str(tmp_path / "ref.mtx")
+    save_mtx(fast, m)
+    with monkeypatch.context() as mp:
+        mp.setattr(mtx_io, "encode_row_fast",
+                   lambda values, *, wrap32=False, in_range=False:
+                   encode_row(values, wrap32=wrap32)[:-1] + b"\x00")
+        save_mtx(ref, m)
+    assert _sha256(fast) != _sha256(ref)
+
+
+def test_gg_fixture_round_trips_to_libmfiles_own_row_bytes(tmp_path):
+    """The real 8192 x 8192 gg.mtx (written by TV's libmfile) loaded and
+    saved again: every row of the new file must be byte for byte the
+    fixture's own level-0 row, and the new file must read back exactly."""
+    src = os.path.join(FIXTURES, "gg.mtx")
+    with open(src, "rb") as f:
+        blob = f.read()
+    _m, _v, _levels, lines, _columns, tablepos = _header(blob)[:6]
+    table = struct.unpack(f"<{2 * lines}I", blob[tablepos:tablepos + 8 * lines])
+
+    data = load_mtx(src)
+    out = str(tmp_path / "gg_again.mtx")
+    save_mtx(out, data)
+    with open(out, "rb") as f:
+        new = f.read()
+    new_table = struct.unpack(f"<{2 * lines}I", new[44:44 + 8 * lines])
+    for row in range(lines):
+        pos, length = table[2 * row], table[2 * row + 1]
+        npos, nlength = new_table[2 * row], new_table[2 * row + 1]
+        assert new[npos:npos + nlength] == blob[pos:pos + length], row
+    np.testing.assert_array_equal(load_mtx(out), data)

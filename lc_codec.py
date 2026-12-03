@@ -290,3 +290,101 @@ def encode_row(values, *, wrap32=False):
         last = s0
 
     return bytes(out)
+
+
+def deltas_fit_int32(lo, hi):
+    """True when no delta encode_row can form from values in [lo, hi]
+    leaves int32, so wrap32 cannot change a single byte. The deltas are
+    `value - last`, where `last` is 0 at the start of a row and some
+    earlier value after that, so they lie in
+    [lo - max(hi, 0), hi - min(lo, 0)]. Exact, not merely sufficient:
+    e.g. a row holding only INT32_MIN still fits (INT32_MIN - 0)."""
+    return hi - min(lo, 0) <= INT32_MAX and lo - max(hi, 0) >= INT32_MIN
+
+
+def encode_row_fast(values, *, wrap32=False, in_range=False):
+    """Byte-identical to encode_row(values, wrap32=wrap32), about 2-4x
+    faster. encode_row stays the readable port of lc2_compress and the
+    reference this one is tested against (tests/test_lc_codec.py checks
+    the two agree over randomised rows, with a perturbed copy as the
+    must-fail control).
+
+    The speed comes from three things, none of which changes a tag
+    choice: delta / zigzag_encode / _fits_in_bits are inlined, the
+    common put_tag_n case (value <= 59, one byte) is appended directly,
+    and the int32 wrap is dropped -- which is only allowed when no delta
+    can leave int32 (deltas_fit_int32). A row that could wrap goes to
+    encode_row unchanged.
+
+    `in_range=True` is the caller's promise that deltas_fit_int32 holds
+    for this row's values, so the per-row min/max is skipped. save_mtx
+    checks the whole matrix's range once and passes it for every row
+    (a row's values are a subset of the matrix's, and the bound is
+    monotone in [lo, hi]). With wrap32=False there is nothing to wrap
+    and the fast path always applies."""
+    array = values if isinstance(values, np.ndarray) else None
+    if wrap32 and not in_range and len(values):
+        if array is not None:
+            lo, hi = int(array.min()), int(array.max())
+        else:
+            lo, hi = min(values), max(values)
+        if not deltas_fit_int32(lo, hi):
+            return encode_row(values, wrap32=True)
+    if array is not None:
+        values = array.tolist()  # Python ints: fast scalar access below
+    out = bytearray()
+    append = out.append
+    limit = _RUN_SCAN_LIMIT
+    last = 0
+    n = len(values)
+    idx = 0
+    bounds = None
+    while idx < n:
+        s0 = values[idx]
+        d = s0 - last
+        if 0 <= d < 2:  # lc_c2.c:73 -- `unsigned d < 2`
+            i = 1
+            lim = n - idx
+            if lim > limit:
+                lim = limit
+            while i < lim and values[idx + i] == last:
+                i += 1
+            if i == limit and i < n - idx and values[idx + i] == last:
+                if bounds is None:
+                    bounds = _change_points(values if array is None else array)
+                j = bisect_right(bounds, idx + i)
+                i = (bounds[j] if j < len(bounds) else n) - idx
+            if i >= 4:  # same = i - 1 >= 3: a same-run tag
+                v = ((i - 4) << 1) + d
+                if v <= 59:
+                    append(0xC0 + v)
+                else:
+                    out += put_tag_n(0xC0, v)
+                idx += i
+                continue
+        a = 2 * d if d >= 0 else -2 * d - 1
+        if a < 8 and idx + 1 < n:
+            s1 = values[idx + 1]
+            e = s1 - last
+            b = 2 * e if e >= 0 else -2 * e - 1
+            if a < 4 and b < 4 and idx + 2 < n:
+                s2 = values[idx + 2]
+                f = s2 - last
+                c = 2 * f if f >= 0 else -2 * f - 1
+                if c < 4:
+                    append(a + (b << 2) + (c << 4))
+                    idx += 3
+                    last = s2
+                    continue
+            if b < 8:
+                append(0x40 + a + (b << 3))
+                idx += 2
+                last = s1
+                continue
+        if a <= 59:
+            append(0x80 + a)
+        else:
+            out += put_tag_n(0x80, a)
+        idx += 1
+        last = s0
+    return bytes(out)

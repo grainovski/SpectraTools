@@ -259,6 +259,26 @@ def _load_oldmat(data: bytes, trailer: bytes, path: str) -> np.ndarray:
     return channels.astype(np.int64)
 
 
+def _integer_counts(data):
+    """`data` as integers for writing: unchanged if it already is one,
+    otherwise rounded to the nearest integer (half to even).
+
+    .spk channels are integers, so a float spectrum -- a matrix cut, or an
+    Add/Subtract/Multiply result since 7.1.0, which no longer rounds -- is
+    rounded HERE, at write time, and only here. This used to be a bare
+    int(v), which truncated toward zero: 2.7 was saved as 2 and -0.6 as 0,
+    biasing every saved float spectrum low. A value beyond int64 raises
+    ValueError, which Save Spectrum reports as "Could not save in this
+    format"."""
+    data = np.asarray(data)
+    if np.issubdtype(data.dtype, np.integer):
+        return data
+    return checked_round_to_int64(
+        np.round(data.astype(np.float64)),
+        lambda: ValueError("A channel value is out of range for a .spk file."),
+    )
+
+
 def save_spk(path: str, data) -> None:
     """Writes `data` as a single-spectrum, LC2-compressed .spk file --
     the modern MAT_LC format, version 2, the only writable .spk variant
@@ -266,7 +286,7 @@ def save_spk(path: str, data) -> None:
     behavior (lc_minfo.c's init_lci/lc_flush, lc_getput.c's writeline):
     a 44-byte header, one 8-byte position/length table entry right
     after it, then the LC2-compressed payload."""
-    values = [int(v) for v in data]
+    values = [int(v) for v in _integer_counts(data)]
     columns = len(values)
     if not (1 <= columns <= MAT_COLMAX):
         raise ValueError(

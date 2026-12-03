@@ -113,6 +113,13 @@ def fit_result_to_json_record(result, spectrum_path, calibration=None):
         "gross_area": result.gross_area, "gross_area_err": result.gross_area_err,
         "net_area": result.net_area, "net_area_err": result.net_area_err,
         "reduced_chi2": result.reduced_chi2,
+        # 7.1.0: how the channels were weighted -- "counts" (TV's
+        # sqrt(counts), the default), "model" (Model weights, iterated) or
+        # "variance" (a derived spectrum's propagated variance) -- and
+        # whether Model weights was ticked, which differ only for a derived
+        # spectrum, whose own variance is kept.
+        "weighting": getattr(result, "weighting", "counts"),
+        "model_weights": bool(getattr(result, "model_weights", False)),
     }
 
 
@@ -209,6 +216,21 @@ def _format_dual(value, err, calibration, is_width, reference_position=None):
     return f"{text} ch ({_format_err(energy_value, energy_err)} keV)"
 
 
+def _weighting_text(result):
+    """The text report's Weighting line (7.1.0)."""
+    weighting = getattr(result, "weighting", "counts")
+    if weighting == "model":
+        return "model (errors from the fitted curve, iterated)"
+    if weighting == "variance":
+        text = "propagated variance of the spectrum"
+        if getattr(result, "model_weights", False):
+            text += " (Model weights was on, but does not replace a propagated variance)"
+        return text
+    if weighting == "unrecorded":
+        return "not recorded (fit saved before 7.1.0, without Model weights)"
+    return "counts (TV default, sqrt(counts))"
+
+
 def fit_result_to_text_report(result, spectrum_path, fit_number=1, calibration=None):
     """Human-readable report for one fit -- one block, used for both a
     single-fit export and (joined by write_text_report) an all-fits
@@ -224,6 +246,7 @@ def fit_result_to_text_report(result, spectrum_path, fit_number=1, calibration=N
         f"Right background region: [{result.right_bg_region[0]:.2f}, {result.right_bg_region[1]:.2f}]",
         f"Background: slope={result.background_slope:.6g}, intercept={result.background_intercept:.6g}",
         f"Independent widths: {not result.link_widths}",
+        f"Weighting: {_weighting_text(result)}",
         f"Reduced chi^2: {result.reduced_chi2:.4g}" if result.reduced_chi2 is not None
         else "Reduced chi^2: undefined (zero degrees of freedom)",
     ]

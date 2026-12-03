@@ -151,3 +151,149 @@ def test_encode_row_wraps_int32_deltas_like_the_c():
     # Unwrapped (save_spk's behaviour) the same delta is out of range.
     with pytest.raises(ValueError):
         encode_row([INT32_MAX, INT32_MIN])
+
+
+# --- encode_row_fast (7.1.0): byte-identical to encode_row -----------------
+
+
+def _sweep_rows():
+    """Deterministic rows covering what the fast encoder's shortcuts
+    depend on: Poisson spectra of several intensities, sparse rows, runs
+    of every length around the 4-element same-run threshold and around
+    _RUN_SCAN_LIMIT (of 0, of 1, of other values, entered with delta 0
+    and delta 1), single and pack boundaries (zigzag 3/4, 7/8, 59/60),
+    values at and beyond +-2**31, INT32_MIN/MAX mixes, empty and
+    length-1 rows."""
+    import numpy as np
+    from lc_codec import INT32_MAX, INT32_MIN
+
+    rng = np.random.default_rng(20261203)
+    rows = [[], [0], [1], [-1], [2], [29], [30], [-30], [-31], [INT32_MAX],
+            [INT32_MIN], [0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0, 0]]
+    for lam in (0.05, 0.5, 2, 10, 300):
+        for _ in range(150):
+            rows.append(rng.poisson(lam, int(rng.integers(1, 300))).tolist())
+    for _ in range(300):                         # sparse, signed
+        row = np.zeros(int(rng.integers(1, 600)), dtype=np.int64)
+        k = int(rng.integers(0, max(1, row.size // 20) + 1))
+        row[rng.integers(0, row.size, k)] = rng.integers(-50, 400, k)
+        rows.append(row.tolist())
+    lengths = list(range(1, 22)) + [31, 32, 33, 63, 64, 65, 200]
+    pools = {
+        "small": [0, 0, 1, -1, 2, -2, 3, 4, -4, 29, 30, -30, -31, 31],
+        "int32": [0, 1, -1, 5, 70000, -70000, INT32_MIN, INT32_MAX,
+                  INT32_MIN + 1, INT32_MAX - 1],
+        "wide": [0, 1, -1, 2**31, -(2**31) - 1, 2**31 + 7, -(2**32)],
+    }
+    for name, pool in pools.items():
+        for _ in range(400):
+            row = []
+            target = int(rng.integers(1, 300))
+            while len(row) < target:
+                v = pool[int(rng.integers(len(pool)))]
+                row += [v] * int(lengths[int(rng.integers(len(lengths)))])
+            rows.append(row)
+    for prefix in (0, 1, 5):                     # run lengths 1..40, after each
+        for length in range(1, 41):
+            for lead in (0, 1):
+                rows.append([prefix, lead] + [prefix] * length + [prefix + 3])
+    return rows
+
+
+def _fast_vs_reference(fast, rows):
+    """(cases checked, mismatches): `fast` against encode_row on every
+    row, as a list and as an int64 array, wrap32 False and True, with
+    in_range=True wherever deltas_fit_int32 allows it. An exception is
+    part of the result: both must raise the same type and message."""
+    import numpy as np
+    from lc_codec import INT32_MAX, INT32_MIN, deltas_fit_int32, encode_row
+
+    def outcome(fn, *args, **kw):
+        try:
+            return fn(*args, **kw)
+        except (ValueError, OverflowError) as exc:
+            return (type(exc), str(exc))
+
+    checked = mismatches = 0
+    for row in rows:
+        int32 = all(INT32_MIN <= v <= INT32_MAX for v in row)
+        fits = not row or deltas_fit_int32(min(row), max(row))
+        inputs = [row]
+        if all(-(2**63) <= v < 2**63 for v in row):
+            inputs.append(np.array(row, dtype=np.int64))
+        for values in inputs:
+            cases = [(False, False)]
+            if int32:                            # wrap32 needs int32 data
+                cases.append((True, False))
+                if fits:
+                    cases.append((True, True))
+            for wrap32, in_range in cases:
+                want = outcome(encode_row, values, wrap32=wrap32)
+                got = outcome(fast, values, wrap32=wrap32, in_range=in_range)
+                checked += 1
+                mismatches += got != want
+    return checked, mismatches
+
+
+def test_encode_row_fast_matches_encode_row_on_a_randomised_sweep():
+    from lc_codec import encode_row_fast
+
+    rows = _sweep_rows()
+    checked, mismatches = _fast_vs_reference(encode_row_fast, rows)
+    print(f"encode_row_fast: {checked} cases over {len(rows)} rows, "
+          f"{mismatches} mismatches")
+    assert checked > 10000                       # the denominator
+    assert mismatches == 0
+
+
+def test_encode_row_fast_sweep_catches_a_perturbed_copy():
+    """Must-fail control for the sweep above: the same harness, run on a
+    copy of encode_row_fast whose 2-pack bound is b < 7 instead of b < 8,
+    must report mismatches -- otherwise a zero above proves nothing."""
+    import inspect
+    import lc_codec
+
+    src = inspect.getsource(lc_codec.encode_row_fast)
+    assert src.count("if b < 8:") == 1
+    namespace = dict(vars(lc_codec))
+    exec(src.replace("if b < 8:", "if b < 7:"), namespace)
+    _checked, mismatches = _fast_vs_reference(namespace["encode_row_fast"], _sweep_rows())
+    assert mismatches > 0
+
+
+def test_encode_row_fast_sweep_reaches_rows_that_need_the_wrap():
+    """Second control: promising in_range for rows that do NOT satisfy
+    deltas_fit_int32 must change bytes -- the sweep really contains rows
+    where the dropped wrap would matter, so the fallback is exercised."""
+    from lc_codec import (
+        INT32_MAX, INT32_MIN, deltas_fit_int32, encode_row, encode_row_fast,
+    )
+
+    wrapping = [r for r in _sweep_rows() if r
+                and all(INT32_MIN <= v <= INT32_MAX for v in r)
+                and not deltas_fit_int32(min(r), max(r))]
+    assert len(wrapping) > 50
+
+    def differs(r):
+        try:
+            return encode_row_fast(r, wrap32=True, in_range=True) != encode_row(r, wrap32=True)
+        except ValueError:                       # an unwrapped delta too big for a tag
+            return True
+
+    wrong = sum(differs(r) for r in wrapping)
+    assert wrong > 0
+    # ...and without the false promise the fallback gets every one right.
+    assert all(encode_row_fast(r, wrap32=True) == encode_row(r, wrap32=True)
+               for r in wrapping)
+
+
+def test_deltas_fit_int32_is_exact():
+    from lc_codec import INT32_MAX, INT32_MIN, deltas_fit_int32
+
+    assert deltas_fit_int32(INT32_MIN, -1)       # INT32_MIN - 0 fits
+    assert deltas_fit_int32(0, INT32_MAX)
+    assert deltas_fit_int32(-5, INT32_MAX - 5)
+    assert not deltas_fit_int32(-5, INT32_MAX - 4)
+    assert not deltas_fit_int32(INT32_MIN, 0)    # 0 after INT32_MIN: +2**31
+    assert not deltas_fit_int32(INT32_MIN, 1)    # INT32_MIN - 1 wraps
+    assert not deltas_fit_int32(INT32_MIN - 1, -2)  # first delta from 0

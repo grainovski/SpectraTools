@@ -192,7 +192,9 @@ def test_sort_job_matches_the_sorter_and_reports_progress(qapp, tmp_path):
     ref = listmode_sort.pair_events(listmode_io.iter_events(s.path), 200_000,
                                     exclude_flags=frozenset({0x8000}))
     assert len(pairs.dt) == len(ref.dt) > 0
-    assert calls[-1] == (2 * 3000, 2 * 3000)
+    # One pass over the file since 7.1.0 (it was two): progress counts
+    # each entry once.
+    assert calls[-1] == (3000, 3000)
 
 
 def test_real_progress_job_runs_headless(qapp, tmp_path, monkeypatch):

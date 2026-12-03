@@ -4,6 +4,98 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [7.1.0] - unreleased
+
+The fixes from a full audit of 7.0.4 for scientific and statistical
+correctness, stability and speed. Three change numbers you may have
+recorded: Add/Subtract/Multiply results are no longer rounded,
+Integration's net-area error is larger where the background regions are
+short, and gain matching accepts some runs it used to refuse. The default
+Fit is unchanged.
+
+### Added
+
+- **Model weights** (Fit Parameters panel, main window and matrix panel,
+  off by default). The default fit weights each channel by the square
+  root of its own counts, as TV does; on weak peaks that biases the area
+  low (by 3-6% for a few hundred counts on a low background). Ticked, the
+  fit is repeated with weights from the fitted curve until it stops
+  changing, which removes the bias (area pulls -0.45 and -0.65 sigma
+  become +0.03 and -0.01). A spectrum whose propagated variance differs
+  from its counts (a background-subtracted cut, a cut of a
+  random-subtracted sort, an Add/Subtract or Multiply result) keeps that
+  variance. The text report and the fit records say which weighting each
+  fit used, and Fit Results notes it when Model weights was on; fits
+  saved by earlier versions restore without Model weights, their
+  weighting shown as "not recorded".
+
+### Changed
+
+- **Add, Subtract and Multiply keep fractional counts.** Every channel was
+  rounded to a whole count, which biased scaled operations where counts
+  are low: a background scaled by 0.4 and subtracted at one count per
+  channel left 29% of it in the result, and Multiply by 0.4 at one count
+  per channel lost 29% of the counts. Normalize no longer truncates a
+  fractional reference value either. Saving such a spectrum to .txt or
+  .spk rounds to the nearest whole count (the fraction used to be cut
+  off, which also affected matrix cuts); .spe keeps the values (as
+  float32), and they are rounded when the file is loaded again.
+
+- **Integration's net-area error includes the full uncertainty of the
+  background.** The background area is the pooled background density
+  times the n channels of the fit region, so its variance is n² times the
+  density's; it was n times, as in TV. Net-area errors grow, the more the
+  shorter the background regions are compared with the fit region -- by
+  37% for a 31-channel peak with 20 background channels, where the error
+  pulls went from a spread of 1.37 to 1.00. This deliberately departs
+  from TV.
+
+- **One job at a time.** While one of these progress bars is up (the
+  sort's own, opening a matrix, a matrix panel's Rebin or Symmetrize),
+  starting
+  another job, a new sort, or the sort's Next/Back says "Another job is
+  still running. Wait for it to finish, then try again." Before, the
+  second job could keep the first one's progress window, and the main
+  window with it, on screen until the second had finished -- for a whole
+  sort. With a sort open but only a non-sort job running (opening a
+  matrix, Rebin, Symmetrize), quitting now asks the usual "A list-mode
+  sort is open. Cancel it and quit?" instead of refusing.
+
+- **Sort List-Mode γγ Data reads each file once**, singles and pairs in
+  one pass (about 27% less time), and step 5 reuses the later files' singles
+  that step 3's gain-shift measurement already sorted.
+
+- **Saving a .mtx is 2-2.5 times faster** for dense matrices (an 8192 x
+  8192 matrix: 11.7 s to 5.5 s) and about 1.3 times for large sparse
+  ones, with byte-identical files. Loading a SpectraTools JSON matrix
+  checks its values faster.
+
+### Fixed
+
+- **Gain matching (step 3) and gain-shift measurement refused some runs
+  with narrow lines.** One-channel noise spikes in the sparse
+  high-energy tail outnumbered the real peaks and got them rejected as
+  too narrow or too broad. Fits too weak to mean anything (area under
+  five times its error, or under 1% of the strongest) are now set aside
+  before the lines are identified: on a simulated germanium-width Na-22
+  set, step-3 refusals fell from 15 in 60 runs to 1 and later-file
+  refusals from 9 in 45 to 4 in 59, with no wrong match either way.
+  Automatic energy calibration is unchanged, and so are the results on
+  the real Na-22 runs that were measured before.
+
+- **Measure and review... froze the program** while it measured the
+  later files (about 12 s per file at sensitivity 2; the sorting already
+  had a progress bar), with nothing on screen. Sorting and measuring now
+  run behind one progress bar, file by file. An unexpected error there,
+  in Measure all again or in Remove file is now reported (in the review
+  window's status line, or in a message box) instead of looking like
+  nothing happened.
+
+- **The sort settings log** now records the seeds of each later file's
+  corrected singles, prints "(no error)" for gain coefficients that have
+  none (it printed "+/- 0"), and a write that fails half-way no longer
+  leaves a partial block in the log.
+
 ## [7.0.4] - 2026-12-02
 
 Sort List-Mode γγ Data no longer blocks the main window, every plot of

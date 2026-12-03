@@ -43,6 +43,21 @@ def save_histogram(path: str, data) -> None:
     """Writes `data` as one integer count per line -- the exact inverse
     of load_histogram (which ignores blank lines and pads to the next
     bucket size on read; re-loading a saved file naturally re-pads)."""
+    # A float spectrum (a matrix cut, or an Add/Subtract/Multiply result
+    # since 7.1.0, which no longer rounds) is rounded to the nearest
+    # integer HERE, at write time, because this format holds integers
+    # only: load_histogram reads each line with int() and silently SKIPS
+    # any line that is not one, so writing "2.5" would drop the channel
+    # and shift every later one. Rounded (half to even) rather than the
+    # old bare int(value), which truncated toward zero and so biased every
+    # saved float spectrum low (2.7 -> 2, and -0.6 -> 0 rather than -1).
+    data = np.asarray(data)
+    if not np.issubdtype(data.dtype, np.integer):
+        with np.errstate(invalid="raise"):
+            try:
+                data = np.round(data.astype(np.float64)).astype(np.int64)
+            except FloatingPointError as exc:
+                raise ValueError("A channel value is out of range for a text file.") from exc
     with open(path, "w") as f:
         for value in data:
             f.write(f"{int(value)}\n")

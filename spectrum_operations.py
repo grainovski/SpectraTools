@@ -4,26 +4,42 @@ dialog layer. main_window.py is the thin UI layer on top of this."""
 
 import numpy as np
 
-from int64_cast import checked_round_to_int64
+
+# 7.1.0: Add, Subtract and Multiply no longer round each channel to an
+# integer. Rounding per channel is not a harmless display choice at low
+# counts: with A - 0.4*B at about one count per channel, round-half-to-even
+# turns most of the 0.4s into zeros, and 29% of f*B was simply never
+# subtracted (Multiply by 0.4 lost 29% the same way), while the propagated
+# variance -- which describes the UNROUNDED result -- no longer matched the
+# numbers it was attached to. TV's own SpcAdd/SpcSub are plain floating
+# += and -= with no rounding (tv-1.9.13/lib/tv/vsSpectra.c). The results
+# are float64 now, exactly like a matrix cut already was; the one place an
+# integer is unavoidable is a file format that can only hold integers, and
+# those writers round at write time (spk_io.save_spk,
+# histogram_io.save_histogram).
 
 
-def _checked_int64(rounded):
-    """A validated-positive-finite UI factor can still overflow here:
-    e.g. a factor like 1e20 is finite and > 0, so it passes the dialog's
-    own validation, but still overflows for any spectrum with
-    non-trivial counts. See int64_cast.checked_round_to_int64 for why
-    this needs numpy's own cast machinery rather than a hand-written
-    magnitude check."""
-    return checked_round_to_int64(
-        rounded, lambda: ValueError("Result is out of range -- try a smaller factor.")
-    )
+def _checked_finite(result):
+    """The float64 result, or ValueError when a channel came out non-finite.
+
+    float64 has no int64-style wrap-around, but a validated-positive-finite
+    UI factor can still be large enough (e.g. 1e308) to overflow to
+    infinity, and an inf channel would poison every later sum, fit and
+    plot. Raised as ValueError so the existing "Could not multiply/add/
+    subtract" warnings in main_window still catch it."""
+    result = np.asarray(result, dtype=np.float64)
+    with np.errstate(invalid="ignore"):
+        if not np.all(np.isfinite(result)):
+            raise ValueError("Result is out of range -- try a smaller factor.")
+    return result
 
 
 def multiply(data, factor):
-    """Every channel's count scaled by `factor` and rounded to the
-    nearest integer (numpy's round-half-to-even). `factor` is assumed
-    already validated (> 0) by the caller."""
-    return _checked_int64(np.round(data * factor))
+    """Every channel's count scaled by `factor`, kept as float64 (no
+    rounding since 7.1.0 -- see the note at the top of this module).
+    `factor` is assumed already validated (> 0) by the caller."""
+    with np.errstate(over="ignore", invalid="ignore"):
+        return _checked_finite(np.asarray(data, dtype=np.float64) * float(factor))
 
 
 def rebin(data, factor):
@@ -53,11 +69,15 @@ def reference_value(data, channel=None, region=None):
         hi = min(len(data) - 1, int(round(hi)))
         if lo > hi:
             return 0
-        return int(data[lo:hi + 1].sum())
+        return data[lo:hi + 1].sum().item()
     index = int(round(channel))
     if index < 0 or index >= len(data):
         return 0
-    return int(data[index])
+    # .item() keeps an integer spectrum's value an int and a float one's a
+    # float. This used to be int(...), which TRUNCATED a float spectrum's
+    # reference (a matrix cut, or any Add/Subtract/Multiply result since
+    # 7.1.0) toward zero and so skewed every Normalize factor built on it.
+    return data[index].item()
 
 
 def normalize_factors(values):
@@ -80,18 +100,27 @@ def normalize_factors(values):
 
 
 def add(data_a, data_b, factor):
-    """result[i] = A[i] + factor * B[i], rounded to nearest integer
-    (matches multiply()'s rounding convention). A and B are assumed
-    already validated as equal length by the caller. Unlike multiply()/
-    rebin(), negative results are NOT clamped -- matches TV's own
-    SpcAdd, which never clamps (tv-1.9.13/lib/tv/vsSpectra.c)."""
-    return _checked_int64(np.round(data_a + factor * data_b))
+    """result[i] = A[i] + factor * B[i], as float64 with no rounding
+    (since 7.1.0, matching TV's own unrounded SpcAdd). A and B are assumed
+    already validated as equal length by the caller. Unlike rebin(),
+    negative results are NOT clamped -- matches TV's own SpcAdd, which
+    never clamps (tv-1.9.13/lib/tv/vsSpectra.c). The variance of the
+    result is combined_variance(), exactly: var(A) + factor**2 * var(B)."""
+    with np.errstate(over="ignore", invalid="ignore"):
+        return _checked_finite(
+            np.asarray(data_a, dtype=np.float64)
+            + float(factor) * np.asarray(data_b, dtype=np.float64)
+        )
 
 
 def subtract(data_a, data_b, factor):
-    """result[i] = A[i] - factor * B[i], rounded to nearest integer.
+    """result[i] = A[i] - factor * B[i], as float64 with no rounding.
     Same assumptions and TV-parity notes as add() above."""
-    return _checked_int64(np.round(data_a - factor * data_b))
+    with np.errstate(over="ignore", invalid="ignore"):
+        return _checked_finite(
+            np.asarray(data_a, dtype=np.float64)
+            - float(factor) * np.asarray(data_b, dtype=np.float64)
+        )
 
 
 def scaled_variance(variance, factor, data):

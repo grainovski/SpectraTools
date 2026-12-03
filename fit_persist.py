@@ -45,6 +45,13 @@ _RESULT_FIELDS = (
     "fixed_params", "visible", "timestamp",
     "gross_area", "gross_area_err", "net_area", "net_area_err",
     "reduced_chi2", "fit_background",
+    # 7.1.0, added without a schema change: a file without them was fitted
+    # without Model weights (the default below), but whether its channels
+    # were weighted by their counts or by a propagated variance (a cut, an
+    # Add/Subtract result) was not recorded, so weighting reads
+    # "unrecorded" rather than claiming one. An older build reading a newer
+    # file simply ignores both.
+    "model_weights", "weighting",
 )
 
 
@@ -144,8 +151,12 @@ def _from_record_v1(record):
             values[name] = value
         elif name == "fixed_params":
             values[name] = dict(value or {})
-        elif name in ("link_widths", "visible", "fit_background"):
-            values[name] = bool(value) if value is not None else (name != "fit_background")
+        elif name in ("link_widths", "visible", "fit_background", "model_weights"):
+            values[name] = (bool(value) if value is not None
+                            else name not in ("fit_background", "model_weights"))
+        elif name == "weighting":
+            values[name] = (value if value in ("counts", "model", "variance")
+                            else "unrecorded")
         elif name == "timestamp":
             values[name] = value
         elif name == "reduced_chi2":
@@ -234,4 +245,5 @@ def refit(result, x, y, variance=None):
         variance=variance,
         fit_background=result.fit_background,
         enable_step=result.step_fraction is not None,
+        model_weights=bool(getattr(result, "model_weights", False)),
     )

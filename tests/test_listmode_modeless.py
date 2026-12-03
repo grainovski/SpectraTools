@@ -149,6 +149,7 @@ def window(qapp, monkeypatch):
     yield w
     w._listmode_running = False
     monkeypatch.setattr(dialog_utils, "_busy_depth", 0)
+    monkeypatch.setattr(dialog_utils, "_sort_job_depth", 0)
     w.close()
     w.deleteLater()
 
@@ -172,6 +173,7 @@ def test_the_flag_is_cleared_after_a_sort(window, monkeypatch):
 
 def test_quitting_waits_for_a_running_sort_job(window, monkeypatch):
     monkeypatch.setattr(dialog_utils, "_busy_depth", 1)
+    monkeypatch.setattr(dialog_utils, "_sort_job_depth", 1)
     window._listmode_running = True
     event = QCloseEvent()
     window.closeEvent(event)
@@ -187,6 +189,18 @@ def test_another_job_without_a_sort_does_not_stop_quitting(window, monkeypatch):
     window.closeEvent(event)
     assert event.isAccepted()
     assert window.shown == []
+
+
+def test_another_job_with_a_sort_open_asks_instead_of_refusing(window, monkeypatch):
+    # 7.1.0: a matrix panel's Rebin... (not a sort job) while a sort is
+    # open no longer reads "A list-mode sort is still running": the usual
+    # question is asked, and the panel copes with closing mid-job.
+    monkeypatch.setattr(dialog_utils, "_busy_depth", 1)
+    window._listmode_running = True
+    event = QCloseEvent()
+    window.closeEvent(event)            # the fixture answers No
+    assert not event.isAccepted()
+    assert window.shown == [("question", "A list-mode sort is open. Cancel it and quit?")]
 
 
 def test_quitting_with_an_open_sort_asks_first(window):

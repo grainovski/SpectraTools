@@ -162,3 +162,55 @@ def test_an_unreadable_file_raises_a_parse_error(tmp_path):
     with pytest.raises(ParseError) as err:
         load_json_matrix(missing)
     assert "Could not read" in str(err.value)
+
+
+# --- the boolean scan of a sparse file's "v" (7.1.0) ----------------------
+
+
+def _old_bool_scan(values):
+    return any(v is True or v is False for v in values)
+
+
+def _new_bool_scan(values):
+    return bool in set(map(type, values))       # json_matrix_io's expression
+
+
+def test_type_set_bool_scan_matches_the_identity_scan():
+    """Identity over randomised JSON-parsed lists, with the must-fail
+    control that `True in values` is NOT the same test (1 == True and
+    0 == False, so it would refuse ordinary counts of 0 and 1)."""
+    import random
+
+    rng = random.Random(20261203)
+    pool = [0, 1, -1, 2, 2.5, 0.0, 1.0, -0.0, 1e300, True, False]
+    checked = mismatches = control = 0
+    for _ in range(20000):
+        values = json.loads(json.dumps(
+            [rng.choice(pool) for _ in range(rng.randint(0, 12))]))
+        checked += 1
+        mismatches += _new_bool_scan(values) != _old_bool_scan(values)
+        control += (True in values or False in values) != _old_bool_scan(values)
+    assert checked == 20000
+    assert mismatches == 0
+    assert control > 0
+
+
+@pytest.mark.parametrize("v", [[1, True, 2], [False, 3], [True], [0, 1, 1.0, False]])
+def test_a_sparse_file_with_booleans_keeps_its_exact_error(tmp_path, v):
+    """true/false mixed into "v" (numpy would read them as 1/0): the same
+    ParseError and message as before the scan was rewritten."""
+    path = _write(tmp_path, {"format": "sparse", "shape": [2, 2],
+                             "x": [0] * len(v),
+                             "y": [0] * len(v), "v": v})
+    with pytest.raises(ParseError) as err:
+        load_json_matrix(path)
+    assert str(err.value) == (
+        f"JSON matrix holds entries that are not plain numbers: {path}")
+
+
+def test_a_sparse_file_of_zeros_and_ones_still_loads(tmp_path):
+    """The case `True in v` would get wrong: counts of 1 (and 1.0) load."""
+    path = _write(tmp_path, {"format": "sparse", "shape": [2, 2],
+                             "x": [0, 1, 1], "y": [0, 0, 1], "v": [1, 1.0, 1]})
+    m = load_json_matrix(path)
+    assert m.sum() == 3

@@ -1282,12 +1282,14 @@ def test_integrate_region_rejects_empty_fit_region():
         )
 
 
-def test_integrate_region_background_uncertainty_scales_linearly_with_region_width():
-    """Deliberately verifies TV's own (statistically non-standard)
-    background-uncertainty formula is preserved exactly: background_area_err
-    squared scales linearly with the fit region's channel count, not
-    quadratically as strict error propagation for a scaled mean would
-    require -- a future "fix" of this would break this test on purpose."""
+def test_integrate_region_background_uncertainty_scales_quadratically_with_region_width():
+    """7.1.0 deliberately departs from TV here. TV scales the background
+    area's variance LINEARLY with the region width (n * var(density));
+    the background under the peak is one density times n, so the correct
+    variance is n**2 * var(density). This test used to pin TV's linear
+    form (sqrt(150) below); the pull test
+    test_integrate_region_net_area_pulls_have_unit_width is what showed
+    the linear form understating the net-area error (pull std 1.37)."""
     x = np.arange(20, dtype=float)
     y = np.full(20, 5.0)
     y[2] = 100.0
@@ -1298,9 +1300,45 @@ def test_integrate_region_background_uncertainty_scales_linearly_with_region_wid
     )
     # bg_chn=2, bg_count=200, bg_density=100, bg_density_var=200/(2*2)=50
     # n_region=3 channels (8,9,10) -> background_area=300,
-    # background_area_err^2 = 50*3 = 150 (linear, not 50*3^2=450)
+    # background_area_err^2 = 50*3^2 = 450 (TV's linear form gave 150)
     assert result.background_area == pytest.approx(300.0)
-    assert result.background_area_err == pytest.approx(np.sqrt(150.0))
+    assert result.background_area_err == pytest.approx(np.sqrt(450.0))
+    # net = gross (3 * 5 = 15 counts, variance 15) plus the background's
+    assert result.net_area_err == pytest.approx(np.sqrt(15.0 + 450.0))
+
+
+def _integration_pulls(nseeds, area=2000.0, sigma=3.0, bg=100.0, half=15, bgw=10, linear=False):
+    """Net-area pulls of integrate_region on a flat background with a known
+    peak, the audit's h_integrate_pulls harness. `linear=True` rebuilds the
+    error with TV's old n * var(density) term -- the must-fail control."""
+    from scipy.special import ndtr
+    x = np.arange(400, dtype=float)
+    edges = np.arange(401) - 0.5
+    n = 2 * half + 1
+    truth = area * (ndtr((half + 0.5) / sigma) - ndtr(-(half + 0.5) / sigma))
+    pulls = []
+    for seed in range(nseeds):
+        rng = np.random.default_rng(seed)
+        y = rng.poisson(bg + area * np.diff(ndtr((edges - 200) / sigma))).astype(float)
+        r = integrate_region(
+            x, y, (200 - half - bgw, 200 - half - 1), (200 + half + 1, 200 + half + bgw),
+            (200 - half, 200 + half),
+        )
+        err = r.net_area_err
+        if linear:
+            density_var = r.background_area_err ** 2 / (n * n)
+            err = np.sqrt(r.gross_area_err ** 2 + n * density_var)
+        pulls.append((r.net_area - truth) / err)
+    return np.array(pulls)
+
+
+def test_integrate_region_net_area_pulls_have_unit_width():
+    pulls = _integration_pulls(600)
+    assert abs(pulls.mean()) < 0.12, pulls.mean()
+    assert 0.92 < pulls.std() < 1.08, pulls.std()
+    # Must-fail control: TV's linear background term on the same seeds.
+    control = _integration_pulls(600, linear=True)
+    assert control.std() > 1.2, control.std()
 
 
 def test_integrate_region_background_moment_uncertainty_reuses_net_second_moment():

@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -57,6 +58,34 @@ def sort_later_singles(session, paths, progress):
         out[path] = singles
     progress(len(paths), len(paths))
     return out
+
+
+def sort_and_measure(session, gain, paths, cached, sensitivity, cutoff, progress):
+    """({path: Singles} newly sorted, {path: FileShift}) for the later
+    files at `paths`: the singles not in `cached` are sorted (step 1's
+    flags and channels), then every file is measured against `gain`.
+    Runs on a worker (7.1.0: measuring took ~12 s per file at the lowest
+    sensitivity, on the GUI thread, with nothing on screen); it only
+    reads the session, and the caller stores both results on the GUI
+    thread. `progress(done, total)` counts files sorted plus files
+    measured."""
+    to_sort = [p for p in paths if p not in cached]
+    total = len(to_sort) + len(paths)
+    sorted_ = {}
+    if to_sort:
+        sorted_ = sort_later_singles(session, to_sort,
+                                     lambda done, _n: progress(done, total))
+    singles = dict(cached)
+    singles.update(sorted_)
+    measured = {}
+    for k, path in enumerate(paths):
+        progress(len(to_sort) + k, total)
+        measured[path] = gain_shift.measure_file(
+            path, singles[path], gain, x_channel=session.x_channel,
+            y_channel=session.y_channel, nchan=int(session.nchan),
+            sensitivity=sensitivity, cutoff=cutoff)
+    progress(total, total)
+    return sorted_, measured
 
 
 class GainShiftDialog(QDialog):
@@ -113,7 +142,7 @@ class GainShiftDialog(QDialog):
         self.remeasure_button.setToolTip(
             "Measure every later file again with step 3's current sensitivity "
             "and low-channel cutoff (the singles are not sorted again).")
-        self.remeasure_button.clicked.connect(lambda: self.measure(all_files=True))
+        self.remeasure_button.clicked.connect(self._on_remeasure_clicked)
         self.remove_button = QPushButton("Remove file from the sort")
         self.remove_button.clicked.connect(self._on_remove_clicked)
         self.close_button = QPushButton("Close")
@@ -148,24 +177,30 @@ class GainShiftDialog(QDialog):
         if gain is None:
             self.status.setText("There is no gain match to measure against.")
             return False
-        to_sort = [p for p in paths if p not in s.shift_singles]
-        if to_sort:
-            sorted_, error = run_with_progress(
-                self, "Gain-Shift Tracking",
-                f"Sorting the singles of {len(to_sort)} later file(s)...",
-                lambda progress: sort_later_singles(s, to_sort, progress))
-            if error:
-                self.status.setText(f"The later files could not be read: {error}")
-                self.refresh()
-                return False
-            s.shift_singles.update(sorted_)
+        paths = list(paths)
+        cached = dict(s.shift_singles)
+        n_sort = sum(1 for p in paths if p not in cached)
+        label = (f"Sorting the singles of {n_sort} later file(s) and measuring "
+                 f"{len(paths)}..." if n_sort else
+                 f"Measuring the gain shift of {len(paths)} later file(s)...")
         sensitivity = float(self.step.sensitivity.value())
         cutoff = float(self.step.cutoff.value())
-        for path in paths:
-            s.gain_shifts[path] = gain_shift.measure_file(
-                path, s.shift_singles[path], gain, x_channel=s.x_channel,
-                y_channel=s.y_channel, nchan=int(s.nchan),
-                sensitivity=sensitivity, cutoff=cutoff)
+        # Sorting AND measuring on the worker (7.1.0); the results are
+        # stored here, on the GUI thread, once it is done.
+        # Before the review window is shown (measure_missing runs ahead of
+        # exec) the progress dialog belongs to step 3, which is on screen.
+        parent = self if self.isVisible() else self.step
+        result, error = run_with_progress(
+            parent, "Gain-Shift Tracking", label,
+            lambda progress: sort_and_measure(s, gain, paths, cached,
+                                              sensitivity, cutoff, progress))
+        if error:
+            self.status.setText(f"The later files could not be read or measured: {error}")
+            self.refresh()
+            return False
+        sorted_, measured = result
+        s.shift_singles.update(sorted_)
+        s.gain_shifts.update(measured)
         self.status.setText(f"{len(paths)} file(s) measured.")
         self.refresh()
         return True
@@ -189,10 +224,21 @@ class GainShiftDialog(QDialog):
             shift.use = item.checkState() == Qt.CheckState.Checked
         self.refresh()
 
+    def _on_remeasure_clicked(self):
+        # Guarded (7.1.0): an exception escaping a slot only reaches the
+        # console, and the button looks as if it did nothing.
+        try:
+            self.measure(all_files=True)
+        except Exception as exc:   # noqa: BLE001 -- shown to the user
+            _warn(self, "Could not measure the later files", exc)
+
     def _on_remove_clicked(self):
-        rows = {i.row() for i in self.table.selectedIndexes()}
-        if rows:
-            self.remove_file(min(rows))
+        try:
+            rows = {i.row() for i in self.table.selectedIndexes()}
+            if rows:
+                self.remove_file(min(rows))
+        except Exception as exc:   # noqa: BLE001 -- shown to the user
+            _warn(self, "Could not remove the file", exc)
 
     def remove_file(self, row):
         """Drop later file `row` from the sort, at once."""
@@ -286,6 +332,12 @@ class GainShiftDialog(QDialog):
                 axes.legend(fontsize=7)
         self.figure.tight_layout()
         self.canvas.draw_idle()
+
+
+def _warn(parent, what, exc):
+    """A slot's unexpected failure, shown rather than lost."""
+    QMessageBox.warning(parent, "Gain-Shift Tracking",
+                        f"{what}:\n\n{type(exc).__name__}: {exc}")
 
 
 def _shifts_text(axis):

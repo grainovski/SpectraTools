@@ -268,7 +268,12 @@ spectrum without needing to right-click a specific row.</p>
 <h3>3. Saving a spectrum</h3>
 <p><b>File &gt; Save Spectrum...</b> (<kbd>Ctrl+S</kbd>) saves the active
 spectrum, prompting you to choose one of three formats (.txt/.spe/.spk);
-<b>.n42</b> and <b>.lzs</b> are read-only and aren't offered here.</p>
+<b>.n42</b> and <b>.lzs</b> are read-only and aren't offered here. A
+spectrum with fractional counts (a scaled, added or subtracted spectrum,
+or a matrix cut) is saved to .txt and .spk rounded to the nearest whole
+count, because those formats hold whole counts only (until 7.1.0 the
+fraction was cut off instead); .spe keeps the values as they are, and they
+are rounded when the file is loaded again.</p>
 
 <h3>4. Calibrating the energy axis</h3>
 <p><b>Operations &gt; Calibration...</b> (<kbd>Ctrl+L</kbd>) opens a
@@ -314,7 +319,10 @@ Spectra</b> (<kbd>Ctrl+N</kbd>) needs a reference point marked first --
 hold <kbd>R</kbd> and click once for a single channel, or twice for a
 region -- then scales every <i>visible</i> spectrum (at least two must
 be visible) so they all read the same value there, useful for visually
-comparing spectra taken with different live times.</p>
+comparing spectra taken with different live times. Multiply keeps the
+scaled counts exactly, fractions included (since 7.1.0; earlier versions
+rounded every channel to a whole count, which at a few counts per channel
+lost or added a noticeable share of the total).</p>
 
 <h3>6. Add and Subtract Spectra</h3>
 <p><b>Add Spectra...</b> (<kbd>Ctrl+A</kbd>) and <b>Subtract
@@ -325,7 +333,11 @@ scaled by the factor -- added alongside the originals, which are left
 untouched. Both spectra must have the same number of channels; picking a
 mismatched pair shows an error naming both channel counts instead of
 proceeding. Subtracting can produce negative channel counts in the
-result -- this is expected, not an error.</p>
+result -- this is expected, not an error. The result is not rounded
+(since 7.1.0): a background scaled by 0.4 and subtracted at one count per
+channel used to leave about 29% of it in the spectrum, because rounding
+turned most of the small scaled values into zero. Each channel's
+uncertainty is propagated as Var(A) + factor&sup2;&middot;Var(B).</p>
 
 <h3>7. Performing a fit</h3>
 <p>This is the core workflow, and it's entirely mouse-plus-keyboard on
@@ -362,7 +374,19 @@ fitted as background, so it is not counted in the peak&rsquo;s volume.
 rather than subtracting it first -- peak uncertainties grow when it is
 on, because they then include how well the background itself is known,
 and two extra rows (Background level and Background slope) appear in the
-panel. See the Knowledge Database page for when each is worth using.</p>
+panel. <b>Model weights</b> (since 7.1.0, off by default) changes how the
+channels are weighted. By default each channel's error is the square root
+of its own counts, as in TV; on a weak peak that pulls the fitted area
+low by a few percent, because channels that fluctuated down get more
+weight than those that fluctuated up. With Model weights ticked the fit is
+repeated with each channel's error taken from the fitted curve instead,
+until the result stops changing, which removes that bias. A spectrum whose
+propagated variance differs from its counts (a background-subtracted cut,
+a cut of a random-subtracted sort, an Add/Subtract or Multiply result)
+keeps that variance either way. The text report and the saved fit records
+say which weighting each fit used, and Fit Results notes it when Model
+weights was on.
+See the Knowledge Database page for when each is worth using.</p>
 <p><b>The three go together.</b> Ticking <b>Left tail</b>, <b>Step</b>
 and <b>Fit background</b> at once is the full peak shape, and on a
 strong peak it is the only combination that brings the reduced
@@ -870,6 +894,13 @@ forward. Only one sort can be open at a time: starting another says so and
 brings the open step forward. Quitting SpectraTools asks before cancelling
 an open sort; while a sort job is still running it refuses to quit and says
 so (the job cannot be stopped half-way) -- quit again when it has finished.
+One job runs at a time (since 7.1.0): while one of these progress bars is
+up -- the sort's own, opening a matrix, a matrix panel's Rebin or
+Symmetrize -- starting another job, a new sort, or the sort's
+<b>Next</b>/<b>Back</b> says <b>Another job is still running</b> and waits
+for you to try again. Before 7.1.0 the second job could hold the first
+one's window on screen, and the main window with it, until the second had
+finished.
 Every plot of the sort can be zoomed (since 7.0.4): the singles (step 2),
 the gain-match plot, <b>Show spectra...</b> and <b>Show fit...</b> (step 3),
 the gain-shift review and the time-difference plot (step 4) each have the
@@ -979,7 +1010,11 @@ energy and peaks of the same energy are paired; a Na-22 file (511 and
 searches and fits both spectra and fills the table: CH1 and CH0
 centroids, the energy (with a source), both FWHMs and the residual, with
 a <b>Use</b> box per pair. A pairing that is ambiguous is refused with
-the reason, not guessed.
+the reason, not guessed. Fits too weak to mean anything (area under five
+times its error, or under 1% of the strongest peak's) are set aside
+before the lines are identified (since 7.1.0): with narrow, germanium-like
+lines, one-channel noise spikes in the sparse high-energy tail used to
+outnumber the real peaks and get the real ones rejected.
 <p>Under <b>Fit</b>, pairs whose CH0 centroid is below the <b>Low-channel
 cutoff</b> (default 300 channels) start unticked: the threshold edge and
 noise sit there, and their position is not set by the gain. Changing the
@@ -1035,7 +1070,13 @@ is the scale the first file is then taken to share. Peaks below the low-channel 
 shows, per file, how far each line moved in CH0 and CH1 (positive: the
 line sits lower in that file than in the first), the two straight lines
 and the status, and a plot shows the shift at each line against the file
-number. Untick <b>Use</b> to sort a file uncorrected. A file whose lines
+number. Sorting and measuring run behind a progress bar, file by file,
+so the program stays responsive (since 7.1.0); an unexpected error in
+<b>Measure and review...</b>, <b>Measure all again</b> or <b>Remove
+file</b> is reported, in the review window's status line or in a message
+box, rather than ignored. Step 5 reuses the
+singles sorted here instead of reading those files for them again.
+Untick <b>Use</b> to sort a file uncorrected. A file whose lines
 cannot be found or paired is shown as failed and is sorted uncorrected;
 <b>Remove file from the sort</b> leaves it out instead. Step 5 then sorts
 each corrected file with its CH0 put through its own line, and its CH1
@@ -2551,7 +2592,14 @@ moment formulas, applied to that flat density, give its centroid,
 FWHM, and skewness too. The <b>net</b> layer is gross minus background
 at every step -- net area, and a centroid/FWHM/skewness computed from
 the background-subtracted counts -- with the two layers' uncertainties
-combined accordingly.</p>
+combined accordingly. The background area is the pooled density times the
+<i>n</i> channels of the fit region, so its variance is
+<i>n</i>&sup2;&middot;Var(density): the whole region inherits the density's
+uncertainty at once (since 7.1.0). TV, and SpectraTools before 7.1.0, used
+<i>n</i>&middot;Var(density), which made the net-area error too small --
+the more so the shorter the background regions are compared with the fit
+region (by about a quarter for a 31-channel peak with 20 background
+channels).</p>
 
 <h2>Calibration</h2>
 <figure>

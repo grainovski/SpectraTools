@@ -333,6 +333,16 @@ class FitResult:
     # decided it.
     background_covariance: tuple = ()
     fit_background: bool = False
+    # The "Model weights" option as requested (mirrors the checkbox, like
+    # fit_background), and the weighting the fit ACTUALLY used:
+    #   "counts"   -- sqrt(max(N, 1)) per channel, TV's weighting (default)
+    #   "model"    -- sqrt(max(model, 1)), iterated (model_weights=True)
+    #   "variance" -- sqrt(max(variance, 1)) from a propagated variance
+    # They differ when Model weights is ticked on a derived spectrum (a
+    # matrix cut, an Add/Subtract/Multiply result) whose variance is not
+    # its own counts: that variance is kept, so weighting says "variance".
+    model_weights: bool = False
+    weighting: str = "counts"
 
     def background_level_error(self, at):
         """Standard error of this fit's background line at position(s)
@@ -824,8 +834,24 @@ def fit_peaks(
     x, y, left_bg_region, right_bg_region, fit_region, peak_positions,
     link_widths=True, enable_left_tail=False, fixed_params=None,
     initial_guess_overrides=None, variance=None, fit_background=False,
-    enable_step=False,
+    enable_step=False, model_weights=False,
 ):
+    """Fits `peak_positions` in `fit_region` on top of the two-region
+    background. See the comments below for each option.
+
+    `model_weights` (off by default, which is TV's weighting exactly):
+    after the ordinary fit, weight each channel by sqrt(max(model, 1)) --
+    the fitted model's own expectation -- instead of sqrt(max(counts, 1)),
+    refit, and repeat until no parameter moves by more than 1e-4 of its
+    own size (or of its uncertainty, for a parameter near zero), or
+    MODEL_WEIGHT_MAX_ITERATIONS refits. Weighting by the observed counts
+    (Neyman's chi-square) gives every downward fluctuation too much weight
+    and pulls weak-peak areas low -- measured 3-6% low, area pulls -0.45
+    to -0.65 sigma, on peaks of a few hundred counts (audit 7.0.4,
+    c_peakfit_pulls); weighting by the model removes that bias. A spectrum
+    with a propagated variance keeps that variance as its weights, unless
+    the variance is just its own counts, in which case it is treated as
+    the Poisson spectrum it is."""
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     fixed_params = dict(fixed_params) if fixed_params else {}
@@ -873,6 +899,7 @@ def fit_peaks(
     # weight and dominate the fit on its own.
     if variance is None:
         y_err = np.sqrt(np.maximum(y_fit, 1.0))
+        weighting = "counts"
     else:
         variance = np.asarray(variance, dtype=float)
         if variance.shape != y.shape:
@@ -880,6 +907,16 @@ def fit_peaks(
                 f"variance has length {variance.size}, expected {y.size} to match the spectrum"
             )
         y_err = np.sqrt(np.maximum(variance[mask], 1.0))
+        weighting = "variance"
+    # Model weights replace the COUNTS as the variance estimate, so they
+    # apply where the counts are the variance: no variance supplied, or one
+    # that is exactly the (non-negative) counts. A genuinely propagated
+    # variance (pos + f**2 * bg, f**2 * N, ...) is information the model
+    # of the counts does not carry, and replacing it would misweight the
+    # fit in a different way -- so it is kept, and `weighting` says so.
+    use_model_weights = bool(model_weights) and (
+        variance is None or _variance_is_counts(variance, y)
+    )
 
     # After the variance has been validated above, so a wrong-length array
     # is reported as a FitError rather than mis-indexing in here.
@@ -929,6 +966,14 @@ def fit_peaks(
     )
 
     if not free_names:
+        if use_model_weights:
+            # Nothing is fitted, so there is nothing to iterate -- but the
+            # chi-square below is still scored with the requested weights.
+            expected = model_named(x_fit) + (
+                0.0 if fit_background else slope * x_fit + intercept
+            )
+            y_err = np.sqrt(np.maximum(expected, 1.0))
+            weighting = "model"
         # Every parameter is fixed -- nothing to optimize. Evaluate
         # directly at the fixed values instead of calling curve_fit
         # with an empty parameter vector. No fit was performed, so
@@ -952,19 +997,49 @@ def fit_peaks(
         model = lambda xx, pp: model_named(xx, *pp)
         damping = _build_param_damping(free_names, fixed_params, link_widths)
 
-        try:
-            popt, pcov = _marquardt_fit(
-                model, x_fit, target, y_err, p0, damping, fit_region_bounds=fit_region,
-            )
-        except np.linalg.LinAlgError as exc:
-            raise FitError(f"Fit did not converge: {exc}") from exc
+        def solve(errors, start):
+            try:
+                popt, pcov = _marquardt_fit(
+                    model, x_fit, target, errors, start, damping,
+                    fit_region_bounds=fit_region,
+                )
+            except np.linalg.LinAlgError as exc:
+                raise FitError(f"Fit did not converge: {exc}") from exc
 
-        if not np.all(np.isfinite(popt)):
-            # The VALUES themselves are unusable -- there is no fit to
-            # report at all. Distinct from an unusable covariance, which
-            # is handled below by reporting the fit with undetermined
-            # uncertainties rather than discarding it.
-            raise FitError("Fit did not converge: the fit produced non-finite parameter values")
+            if not np.all(np.isfinite(popt)):
+                # The VALUES themselves are unusable -- there is no fit to
+                # report at all. Distinct from an unusable covariance, which
+                # is handled below by reporting the fit with undetermined
+                # uncertainties rather than discarding it.
+                raise FitError("Fit did not converge: the fit produced non-finite parameter values")
+            return popt, pcov
+
+        popt, pcov = solve(y_err, p0)
+
+        if use_model_weights:
+            # Iteratively reweighted: the first fit (counts weights, exactly
+            # as TV) supplies a model; its expectation per channel becomes
+            # the variance; refit from where the last fit ended. The model
+            # of the COUNTS includes the background either way -- fitted
+            # (target is then the raw counts), or the fixed two-point line
+            # that was subtracted from the target.
+            background_line = 0.0 if fit_background else slope * x_fit + intercept
+            for _ in range(MODEL_WEIGHT_MAX_ITERATIONS):
+                expected = model(x_fit, popt) + background_line
+                y_err = np.sqrt(np.maximum(expected, 1.0))
+                new_popt, pcov = solve(y_err, popt)
+                # Relative to the parameter's own size, or to its
+                # uncertainty when that is larger (a slope or step fraction
+                # near zero has no meaningful "relative" change).
+                scale = np.maximum(
+                    np.abs(popt),
+                    np.nan_to_num(_uncertainties_from(pcov, len(new_popt)), nan=0.0),
+                )
+                change = np.abs(new_popt - popt)
+                popt = new_popt
+                if np.all(change <= MODEL_WEIGHT_TOLERANCE * np.where(scale > 0, scale, 1.0)):
+                    break
+            weighting = "model"
 
         # A covariance diagonal holds variances, so a negative or
         # non-finite entry means that parameter is not determined by
@@ -1221,7 +1296,24 @@ def fit_peaks(
         background_anchors=bg_anchors,
         background_covariance=background_covariance,
         fit_background=fit_background,
+        model_weights=bool(model_weights),
+        weighting=weighting,
     )
+
+
+#: Model-weights iteration limits (see fit_peaks): stop once no parameter
+#: moves by more than this fraction of its own size, or after this many
+#: refits on top of the first, counts-weighted, fit.
+MODEL_WEIGHT_TOLERANCE = 1e-4
+MODEL_WEIGHT_MAX_ITERATIONS = 5
+
+
+def _variance_is_counts(variance, y):
+    """True when a supplied variance is exactly the spectrum's own
+    non-negative counts -- a Poisson spectrum that happens to carry its
+    variance explicitly -- so model weights may stand in for it."""
+    y = np.asarray(y, dtype=float)
+    return bool(np.all(y >= 0.0) and np.array_equal(np.asarray(variance, dtype=float), y))
 
 
 def parameter_names(n_peaks, link_widths, enable_left_tail, fit_background=False,
@@ -1277,11 +1369,12 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
     Several arithmetic choices below look unusual (asymmetric plain-sum
     vs abs(sum) normalization between layers/moments; the background's
     own FWHM uncertainty term specifically -- not its skewness term --
-    reusing the *net* distribution's 2nd moment rather than its own;
-    the background-sum uncertainty
-    scaling linearly rather than quadratically with region width) --
+    reusing the *net* distribution's 2nd moment rather than its own) --
     these are deliberate, source-verified TV-parity choices, not bugs,
-    per the design spec. Independently validated (hand-computed moments,
+    per the design spec. One TV choice is NOT kept since 7.1.0: TV scales
+    the background-area variance LINEARLY with the region width (n times
+    the density variance); this port uses the correct n**2 -- see the
+    comment at background_area_var below. Independently validated (hand-computed moments,
     flat-background/analytic-peak sanity checks, and a dedicated
     cross-check proving the moment-reuse quirk is real) before this
     function was written -- see the design spec's Testing section.
@@ -1399,7 +1492,16 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
         bg_density_var = 0.0
 
     background_area = bg_density * n
-    background_area_var = bg_density_var * n  # linear, not squared (TV quirk, kept)
+    # Deliberately departs from TV since 7.1.0. The background under the
+    # peak is ONE density estimate times n channels, so its variance is
+    # n**2 * var(density) -- every channel's background is the same number,
+    # fully correlated, not n independent ones. TV writes n * var(density)
+    # (vsFitInt.c), which understates the net-area error whenever the
+    # background matters: on a flat background with a known peak area the
+    # net-area pulls had a standard deviation of 1.37 with TV's form and
+    # 1.00 with this one (audit 7.0.4, h_integrate_pulls). Only the AREA
+    # changes; the moment errors below keep TV's per-channel `db` terms.
+    background_area_var = bg_density_var * n * n
     background_area_err = math.sqrt(background_area_var)
 
     net_sum = gross_sum - background_area

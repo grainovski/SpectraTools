@@ -90,6 +90,20 @@ COMPRESSION_AREA_FRACTION = 0.9
 #: that had destroyed the resolution look like the one that found most.
 UNDERSAMPLED_FWHM = 2.0
 
+#: A fit is dropped before the width trend and the runaway vote when its
+#: area is under MIN_AREA_SIGNIFICANCE of its own error, or under
+#: MIN_AREA_FRACTION of the strongest fit's area. At full resolution an
+#: HPGe-width (6 channel) spectrum's low-count tail throws up one-channel
+#: noise spikes of 10-20 counts that outnumber the real lines; left in,
+#: they drag the robust width trend (auto_calibrate._settle) down to a
+#: couple of channels and the real 511 keV fit is thrown out as a
+#: runaway. On the 7.0.4 audit's synthetic Na-22 sweep (60 seeds) this
+#: filter cut the step-3 refusals from 15/60 to 1/60 and the later files
+#: refused from 9/45 to 4/59, with none measured wrong. Automatic energy
+#: calibration does not pass through here and is unchanged.
+MIN_AREA_SIGNIFICANCE = 5.0
+MIN_AREA_FRACTION = 0.01
+
 #: The straight line that pairs the peaks only finds pairs within
 #: INLIER_FWHM of it, and a scintillator pair's relative gain can curve
 #: by more than that across 16k channels (a synthetic 3e-6 quadratic
@@ -164,13 +178,52 @@ def _peaks_at(counts, factor, sensitivity):
     found = peak_search.search(y, sensitivity)
     if not found:
         return []
-    outcome = auto_calibrate.fit_found_peaks(np.arange(y.size, dtype=float), y, found)
     k = float(factor)
     return [GainPeak(centroid=k * p.position + (k - 1.0) / 2.0,
                      centroid_err=k * p.position_err,
                      fwhm=k * p.fwhm, area=p.area, area_err=p.area_err,
                      compression=factor)
-            for _index, p in outcome.peaks]
+            for p in _fit_significant(np.arange(y.size, dtype=float), y, found)]
+
+
+def _significant(fitted, min_significance=MIN_AREA_SIGNIFICANCE,
+                 min_fraction=MIN_AREA_FRACTION):
+    """The (seed, FitResult) pairs whose peak is worth a vote: area at
+    least `min_significance` times its error and at least `min_fraction`
+    of the strongest positive area. A fit with no usable area error (zero
+    or not finite) is judged on the fraction alone; one with no positive
+    area is left for _settle to count as a runaway."""
+    areas = [result.peaks[0].area for _seed, result in fitted]
+    positive = [a for a in areas if math.isfinite(a) and a > 0.0]
+    top = max(positive) if positive else 0.0
+    kept = []
+    for (seed, result), area in zip(fitted, areas):
+        one = result.peaks[0]
+        if math.isfinite(area) and area > 0.0:
+            err = one.area_err
+            if math.isfinite(err) and err > 0.0 and area < min_significance * err:
+                continue
+            if area < min_fraction * top:
+                continue
+        kept.append((seed, result))
+    return kept
+
+
+def _fit_significant(x, y, found):
+    """auto_calibrate.fit_found_peaks with one step added: insignificant
+    fits (see _significant) are dropped BEFORE the width trend and the
+    runaway / duplicate vote of auto_calibrate._settle, so noise spikes
+    cannot outvote the real lines. Broad features are set aside exactly
+    as there. Returns the kept PeakResults in channel order."""
+    peaks_to_fit, _broad = peak_search.reject_broad(found)
+    fitted = []
+    for peak in sorted(peaks_to_fit, key=lambda p: p.channel):
+        result, reason = auto_calibrate._fit_one(x, y, peak, found, None)
+        if reason == "skipped" or result is None or not result.peaks:
+            continue
+        fitted.append((peak, result))
+    results, _runaway, _duplicate = auto_calibrate._settle(_significant(fitted))
+    return [one for result in results for one in result.peaks]
 
 
 def find_peaks(spectrum, sensitivity=peak_search.DEFAULT_SENSITIVITY,

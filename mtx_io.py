@@ -3,7 +3,9 @@ import struct
 import numpy as np
 
 from histogram_io import ParseError
-from lc_codec import DIM_MAX, INT32_MAX, INT32_MIN, decode_row, encode_row
+from lc_codec import (
+    DIM_MAX, INT32_MAX, INT32_MIN, decode_row, deltas_fit_int32, encode_row_fast,
+)
 
 MAGIC_LC = 0x80FFFF10
 _HEADER_FORMAT = "<11I"
@@ -257,8 +259,11 @@ def save_mtx(path, matrix, progress=None):
 
     `progress`, if given, is called as progress(rows_done, rows_total)
     every 256 rows and once at the end, the same contract as load_mtx's:
-    compressing is pure Python per tag (about 30 s for 10**7 scattered
-    cells at 16384 x 16384), so a GUI caller wants real progress.
+    compressing is pure Python per tag, so a GUI caller wants real
+    progress. Measured 2026-12-03 (NUCLINO-IV, Python 3.13, median of 3,
+    lc_codec.encode_row_fast): 12.9 s for 8.0 * 10**6 scattered cells at
+    16384 x 16384 (so about 16 s for 10**7), 5.7 s for 2.4 * 10**6, and
+    5.5 s for the dense 8192 x 8192 gg.mtx fixture.
     """
     sparse = isinstance(matrix, tuple)
     if sparse:
@@ -273,7 +278,10 @@ def save_mtx(path, matrix, progress=None):
         lines, columns, indices, vals = coalesce_sparse(shape, flat_indices, vals_in)
         _check_dims(lines, columns)
         if vals.size:
-            _check_int32(int(vals.min()), int(vals.max()))
+            lo, hi = int(vals.min()), int(vals.max())
+            _check_int32(lo, hi)
+        else:
+            lo = hi = 0
         rows_of = indices // columns
         cols_of = indices - rows_of * columns
         # Row r's entries are the slice row_start[r]:row_start[r + 1]
@@ -288,7 +296,12 @@ def save_mtx(path, matrix, progress=None):
         lines, columns = dense.shape
         _check_dims(lines, columns)
         _require_integer_dtype(dense)
-        _check_int32(int(dense.min()), int(dense.max()))
+        lo, hi = int(dense.min()), int(dense.max())
+        _check_int32(lo, hi)
+    # One range check for the whole matrix instead of one per row: when no
+    # delta can leave int32, encode_row_fast skips the wrap (same bytes).
+    # The sparse rows' zeros are covered -- deltas_fit_int32 counts 0 in.
+    in_range = deltas_fit_int32(lo, hi)
 
     table = np.zeros((lines, 2), dtype="<u4")
     pos = _HEADER_SIZE + lines * _POSLEN_SIZE
@@ -307,14 +320,14 @@ def save_mtx(path, matrix, progress=None):
                 a, b = row_start[row], row_start[row + 1]
                 if a == b:
                     if zero_row is None:
-                        zero_row = encode_row([0] * columns, wrap32=True)
+                        zero_row = encode_row_fast([0] * columns, wrap32=True)
                     encoded = zero_row
                 else:
                     row_buf[cols_of[a:b]] = vals[a:b]
-                    encoded = encode_row(row_buf, wrap32=True)
+                    encoded = encode_row_fast(row_buf, wrap32=True, in_range=in_range)
                     row_buf[cols_of[a:b]] = 0
             else:
-                encoded = encode_row(dense[row], wrap32=True)
+                encoded = encode_row_fast(dense[row], wrap32=True, in_range=in_range)
             if pos + len(encoded) > 0xFFFFFFFF:
                 raise ValueError(
                     "the compressed matrix exceeds 4 GiB, beyond the 32-bit "

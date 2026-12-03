@@ -569,7 +569,12 @@ def _sparse_from_document(document, path):
         raise ParseError(
             f"Sparse JSON matrix holds a coordinate outside its {ny} x {nx} shape: {path}"
         )
-    if vs.size and vs.dtype.kind not in "iuf" or any(v is True or v is False for v in document["v"]):
+    # bool among the element types: the dtype check misses true/false
+    # mixed with numbers (numpy promotes them to 1/0). Same answer as
+    # any(v is True or v is False ...) -- bool cannot be subclassed -- at
+    # about a third of the cost (0.09 vs 0.24 s for 3*10**6 values).
+    # Not `True in v`: 1 == True, so that would refuse every count of 1.
+    if vs.size and vs.dtype.kind not in "iuf" or bool in set(map(type, document["v"])):
         raise ParseError(f"JSON matrix holds entries that are not plain numbers: {path}")
     flat = ys.astype(np.int64) * nx + xs.astype(np.int64)
     _ny, _nx, idx, vals = coalesce_sparse((ny, nx), flat, vs.astype(np.float64))
@@ -696,7 +701,9 @@ def _dense_from_document(document, path):
     # quietly promotes true/false to 1/0 alongside the integers. Only the
     # parsed values can tell, so scan them -- about 45 ms for a 1024x1024
     # matrix, and the load runs off the GUI thread.
-    if any(v is True or v is False for row in document["data"] for v in row):
+    # bool among the element types: same answer as the old per-value
+    # `v is True or v is False` scan (bool cannot be subclassed), cheaper.
+    if any(bool in set(map(type, row)) for row in document["data"]):
         raise ParseError(
             f"JSON matrix holds entries that are not plain numbers: {path}"
         )

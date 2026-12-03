@@ -41,6 +41,7 @@ from calibration_plot_dialog import CalibrationPlotDialog
 from dialog_utils import close_previous
 from calibration_view import (
     CalibrationViewMixin,
+    SpectrumViewMixin,
     wheel_zoom_factor,
     zoomed_limits,
 )
@@ -65,7 +66,7 @@ from peak_fit import FitError, channel_indices
 from settings import Settings
 from spe_io import save_spe
 from spectrum import (
-    LoadedSpectrum, active_spectrum, next_color, pan_button_is_active, panned_xlim,
+    LoadedSpectrum, active_spectrum, next_color, pan_button_is_active,
 )
 from spectrum_operations import (
     add, combined_variance, multiply, normalize_factors, rebin, rebinned_variance,
@@ -418,7 +419,7 @@ class _MatrixLoadWorker(QThread):
         self.loaded.emit(matrix)
 
 
-class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
+class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("SpectraTools")
@@ -536,10 +537,12 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         # -- runs on a worker thread that cannot be stopped and goes on
         # writing files, so quitting waits for it. (Other jobs, e.g. a
         # matrix panel's Rebin..., have always been abandoned on close:
-        # their panel closes and the result is dropped.)
-        from dialog_utils import busy_depth
+        # their panel closes and the result is dropped. So only the sort's
+        # own jobs count here, 7.1.0: with a sort open and another job
+        # running, the question below is asked as when nothing runs.)
+        from dialog_utils import sort_job_depth
 
-        if self._listmode_running and busy_depth() > 0:
+        if self._listmode_running and sort_job_depth() > 0:
             QMessageBox.information(
                 self, "SpectraTools",
                 "A list-mode sort is still running. Quit when it has "
@@ -1459,6 +1462,8 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
             self._load_files(paths)
 
     def _open_matrix_dialog(self):
+        from dialog_utils import ANOTHER_JOB_RUNNING
+
         path, _ = QFileDialog.getOpenFileName(
             self, "Open Matrix", self.settings.last_folder(),
             "Matrix files (*.mtx *.json);;TV matrix (*.mtx);;"
@@ -1471,6 +1476,8 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
                 # Never hand MatrixPanel matrix=None from here: it would
                 # decode the file again, on the GUI thread, as a .mtx.
                 error = f"{os.path.basename(path)} could not be read as a matrix."
+            if error == ANOTHER_JOB_RUNNING:
+                return              # refused, and already said so (run_busy)
             if error is not None:
                 QMessageBox.warning(self, "Could not open matrix", error)
                 return
@@ -2120,6 +2127,13 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
                 self, TITLE, "A list-mode sort is already open. Finish or "
                 "cancel it before starting another.")
             return None
+        # Nor while another window's job runs (a matrix panel's Rebin...,
+        # 7.1.0): the sort's steps would wait inside that job's local loop,
+        # which could not return -- its progress dialog stayed and its
+        # result was held back -- until the sort had ended.
+        from dialog_utils import refuse_if_busy
+        if refuse_if_busy(self, TITLE):
+            return None
         session = ListModeSession()
         # What tagged sends added (the gain-matched singles, 7.0.1), shared
         # by every session of this window: the tag names the run and the
@@ -2252,14 +2266,16 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         get a panel back immediately, and threading it would turn a
         simple call into an event-loop dependency.
         """
-        from dialog_utils import run_busy
+        from dialog_utils import ANOTHER_JOB_RUNNING, run_busy
 
         worker = _MatrixLoadWorker(path, self)
         # Waits for the worker to finish, then deleteLater's it and the
         # dialog: parented to this window, they would otherwise pile up for
         # every matrix opened. The outcome is read from the worker, set on
         # its own thread, not from its queued signals.
-        run_busy(self, "Open Matrix", "Reading matrix...", worker)
+        if not run_busy(self, "Open Matrix", "Reading matrix...", worker):
+            # Another job is running (7.1.0); the user has been told.
+            return (None, ANOTHER_JOB_RUNNING, None) + ((None, None) if with_variance else ())
         matrix, error = worker.matrix, worker.error
         axes, variance, meta = worker.axes, worker.variance, worker.meta
         worker.matrix = worker.variance = None
@@ -2498,40 +2514,6 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         # Record the panned view so Home/Back/Forward know about it, the
         # same way the zoom actions do.
         self.nav_toolbar.push_current()
-
-    def _pan_to(self, event):
-        """Drags the view with the cursor. Returns True if it panned.
-
-        Works from the PIXEL delta between motion events, not from the
-        data coordinate the drag started at: xlim changes as the drag
-        proceeds, so event.xdata is expressed in a frame that has already
-        moved, and differencing against the original press point drifts.
-        An incremental pixel delta converted through the current span is
-        stable however far the drag goes.
-        """
-        if self._pan_last_px is None or event.x is None:
-            return False
-        visible = [s for s in self.spectra if s.visible]
-        if not visible:
-            return False
-        width_px = self.axes.bbox.width
-        if not width_px:
-            return False
-        xlim = self.axes.get_xlim()
-        # Content follows the cursor: dragging right moves the view left.
-        delta = -(event.x - self._pan_last_px) * (xlim[1] - xlim[0]) / width_px
-        self._pan_last_px = event.x
-        new_xlim = panned_xlim(xlim, delta, *self._full_display_limits(visible))
-        if new_xlim == xlim:
-            return True
-        self.axes.set_xlim(new_xlim)
-        # The X span is deliberately preserved while Y re-fits whatever
-        # is now on screen -- the whole point of the gesture is to walk
-        # along a spectrum at one zoom level without small peaks being
-        # flattened by a tall one that has scrolled off.
-        self._autoscale_y(new_xlim)
-        self.canvas.draw_idle()
-        return True
 
     def _on_mouse_move(self, event):
         if self._pan_to(event):
@@ -2997,15 +2979,6 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         """The detector channel of the spectrum's last bin."""
         return to_channel(axis_of(spectrum), len(spectrum.data) - 1)
 
-    def _full_display_limits(self, visible):
-        """(first, last) display coordinate spanning every visible
-        spectrum, each on its own channel axis. In the orientation the
-        calibration gives -- a negative-b calibration makes it descending,
-        exactly as channel_to_display(0)/(max) did before axes existed."""
-        raw_lo = min(to_channel(axis_of(s), 0.0) for s in visible)
-        raw_hi = max(to_channel(axis_of(s), float(len(s.data) - 1)) for s in visible)
-        return (self.raw_to_display(raw_lo), self.raw_to_display(raw_hi))
-
     def _remap_marks(self, old_axis, new_axis):
         """Re-express the in-progress fit marks from bins on `old_axis`
         to bins on `new_axis`, keeping them on the same detector channels."""
@@ -3021,47 +2994,7 @@ class MainWindow(CalibrationViewMixin, GoToMixin, QMainWindow):
         state.peak_positions = [move(p) for p in state.peak_positions]
         self.fit_controller._redraw_progress()
 
-    def _show_full_spectrum(self):
-        visible = [s for s in self.spectra if s.visible]
-        if not visible:
-            return
-        full_xlim = self._full_display_limits(visible)
-        self.axes.set_xlim(full_xlim)
-        self._autoscale_y(full_xlim)
-        self.canvas.draw()
-        self.nav_toolbar.push_current()
-
-    def _autoscale_y(self, xlim):
-        visible = [s for s in self.spectra if s.visible]
-        if not visible:
-            return
-        raw_a = self.display_to_raw(xlim[0])
-        raw_b = self.display_to_raw(xlim[1])
-        slices = []
-        for spectrum in visible:
-            # Each spectrum's own bins under the view -- see _on_mouse_move.
-            axis = axis_of(spectrum)
-            channel_lo, channel_hi = sorted((to_index(axis, raw_a), to_index(axis, raw_b)))
-            lo_bound = max(0, int(np.floor(channel_lo)))
-            hi_bound = int(np.ceil(channel_hi)) + 1
-            lo = min(lo_bound, len(spectrum.data))
-            hi = min(hi_bound, len(spectrum.data))
-            if lo < hi:
-                slices.append(spectrum.data[lo:hi])
-        if not slices:
-            return
-        combined = np.concatenate(slices)
-        y_min = float(np.min(combined))
-        y_max = float(np.max(combined))
-        if self.log_scale_action.isChecked():
-            # A log-scaled axis silently ignores set_ylim() with a
-            # non-positive bound, so a plain "y_min - margin" (common
-            # here since spectra often have zero-count channels) would
-            # leave the Y-axis un-rescaled. Floor to a small positive
-            # value and use a multiplicative margin instead.
-            y_min = max(y_min, 1.0)
-            y_max = max(y_max, y_min * 1.1)
-            self.axes.set_ylim(y_min / 1.1, y_max * 1.1)
-        else:
-            margin = (y_max - y_min) * 0.05 or 1.0
-            self.axes.set_ylim(y_min - margin, y_max + margin)
+    # Show Full Spectrum (Ctrl+0). It, _pan_to, _autoscale_y and
+    # _full_display_limits come from calibration_view.SpectrumViewMixin,
+    # shared with the matrix panel's projection view (7.1.0).
+    _show_full_spectrum = SpectrumViewMixin._show_full_view

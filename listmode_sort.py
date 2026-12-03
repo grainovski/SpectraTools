@@ -111,27 +111,57 @@ class Singles(dict):
         self.excluded = int(excluded)
 
 
+def detector_channels(x_channel, y_channel):
+    """The channels whose singles a sort keeps: X's and Y's, sorted and
+    without repeats -- the one place that rule is written (7.1.0)."""
+    return tuple(sorted({int(x_channel), int(y_channel)}))
+
+
+class SinglesAccumulator:
+    """sort_singles one chunk at a time: add(chunk) for each, then
+    singles(). Lets one read of a file feed the singles and the pairing
+    (listmode_operation.sort_singles_and_pairs, 7.1.0)."""
+
+    def __init__(self, channels=(0, 1), nchan=NCHAN, exclude_flags=0):
+        if nchan < 1:
+            raise SortError("The number of channels must be at least 1.")
+        self.channels = tuple(int(c) for c in channels)
+        self.nchan = int(nchan)
+        self.exclude_flags = exclude_flags
+        self.hists = {c: np.zeros(self.nchan, dtype=np.int64) for c in self.channels}
+        self.overflow = {c: 0 for c in self.channels}
+        self.excluded = 0
+
+    def add(self, chunk):
+        n_all = len(np.asarray(chunk.channel))
+        channel, _t, energy = _chunk_arrays(chunk, self.exclude_flags)
+        self.excluded += n_all - len(channel)
+        nchan = self.nchan
+        for c in self.channels:
+            e = energy[channel == c]
+            inside = (e >= 0) & (e < nchan)
+            self.overflow[c] += int(np.count_nonzero(~inside))
+            self.hists[c] += np.bincount(e[inside], minlength=nchan)
+
+    def feed(self, chunks):
+        """Pass `chunks` through unchanged, adding each on the way."""
+        for chunk in chunks:
+            self.add(chunk)
+            yield chunk
+
+    def singles(self):
+        return Singles(self.hists, overflow=self.overflow, excluded=self.excluded)
+
+
 def sort_singles(chunks, channels=(0, 1), nchan=NCHAN, exclude_flags=0):
     """Singles spectra of `channels` at `nchan` bins (bin = ADC value).
 
     Events on channels not listed are ignored. Returns a `Singles` dict.
     """
-    if nchan < 1:
-        raise SortError("The number of channels must be at least 1.")
-    channels = tuple(int(c) for c in channels)
-    hists = {c: np.zeros(nchan, dtype=np.int64) for c in channels}
-    overflow = {c: 0 for c in channels}
-    excluded = 0
+    acc = SinglesAccumulator(channels, nchan, exclude_flags)
     for chunk in chunks:
-        n_all = len(np.asarray(chunk.channel))
-        channel, _t, energy = _chunk_arrays(chunk, exclude_flags)
-        excluded += n_all - len(channel)
-        for c in channels:
-            e = energy[channel == c]
-            inside = (e >= 0) & (e < nchan)
-            overflow[c] += int(np.count_nonzero(~inside))
-            hists[c] += np.bincount(e[inside], minlength=nchan)
-    return Singles(hists, overflow=overflow, excluded=excluded)
+        acc.add(chunk)
+    return acc.singles()
 
 
 # ----------------------------------------------------------------------

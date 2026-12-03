@@ -20,13 +20,17 @@ keeps its own.
 
 Requires of its host: `_calibration`, `_calibration_active`, and an
 `_apply_calibration_change(calibration, active)` method.
+
+`SpectrumViewMixin` (7.1.0) does the same for Show Full, the drag-pan and
+the Y autoscale, which were also written once per window.
 """
 
+import numpy as np
 from PySide6.QtWidgets import QDialog
 
 from calibration_dialog import CalibrationDialog
 from channel_axis import axis_of, to_channel, to_index
-from spectrum import active_spectrum
+from spectrum import active_spectrum, panned_xlim
 
 
 class CalibrationViewMixin:
@@ -125,6 +129,118 @@ def zoomed_limits(xlim, factor, center, display_lo, display_hi):
     if new_hi <= new_lo:
         new_hi = min(display_hi, new_lo + 1)
     return (new_lo, new_hi) if ascending else (new_hi, new_lo)
+
+
+class SpectrumViewMixin:
+    """Show Full, the drag-pan and the Y autoscale of a spectrum view.
+
+    The main window and a matrix panel's projection view each kept their
+    own copy of these until 7.1.0. The copies were logically the same:
+    the panel's one spectrum (its projection) is always active and
+    visible and on its own ChannelAxis, which is exactly the main
+    window's case of one visible spectrum; the main window's code, which
+    spans every visible spectrum, each on its own axis, is the one kept.
+    tests/test_shared_view_limits.py pins the limits both copies gave.
+
+    Requires of its host: `spectra` (each with `data`, `visible` and
+    optionally `axis`), `axes`, `canvas`, `nav_toolbar`,
+    `log_scale_action`, `_pan_last_px` (the drag's last pixel x, None when
+    no drag is on), and CalibrationViewMixin's raw_to_display /
+    display_to_raw.
+    """
+
+    def _visible_spectra(self):
+        return [s for s in self.spectra if s.visible]
+
+    def _full_display_limits(self, visible):
+        """(first, last) display coordinate spanning every visible
+        spectrum, each on its own channel axis. In the orientation the
+        calibration gives -- a negative-b calibration makes it descending,
+        exactly as channel_to_display(0)/(max) did before axes existed."""
+        raw_lo = min(to_channel(axis_of(s), 0.0) for s in visible)
+        raw_hi = max(to_channel(axis_of(s), float(len(s.data) - 1)) for s in visible)
+        return (self.raw_to_display(raw_lo), self.raw_to_display(raw_hi))
+
+    def _show_full_view(self):
+        """Show Full Spectrum (main window) / Show Full View (panel)."""
+        visible = self._visible_spectra()
+        if not visible:
+            return
+        full_xlim = self._full_display_limits(visible)
+        self.axes.set_xlim(full_xlim)
+        self._autoscale_y(full_xlim)
+        self.canvas.draw()
+        self.nav_toolbar.push_current()
+
+    def _pan_to(self, event):
+        """Drags the view with the cursor. Returns True if it panned.
+
+        Works from the PIXEL delta between motion events, not from the
+        data coordinate the drag started at: xlim changes as the drag
+        proceeds, so event.xdata is expressed in a frame that has already
+        moved, and differencing against the original press point drifts.
+        An incremental pixel delta converted through the current span is
+        stable however far the drag goes.
+        """
+        if self._pan_last_px is None or event.x is None:
+            return False
+        visible = self._visible_spectra()
+        if not visible:
+            return False
+        width_px = self.axes.bbox.width
+        if not width_px:
+            return False
+        xlim = self.axes.get_xlim()
+        # Content follows the cursor: dragging right moves the view left.
+        delta = -(event.x - self._pan_last_px) * (xlim[1] - xlim[0]) / width_px
+        self._pan_last_px = event.x
+        new_xlim = panned_xlim(xlim, delta, *self._full_display_limits(visible))
+        if new_xlim == xlim:
+            return True
+        self.axes.set_xlim(new_xlim)
+        # The X span is deliberately preserved while Y re-fits whatever
+        # is now on screen -- the whole point of the gesture is to walk
+        # along a spectrum at one zoom level without small peaks being
+        # flattened by a tall one that has scrolled off.
+        self._autoscale_y(new_xlim)
+        self.canvas.draw_idle()
+        return True
+
+    def _autoscale_y(self, xlim):
+        """Fit Y to what the visible spectra hold between xlim's ends."""
+        visible = self._visible_spectra()
+        if not visible:
+            return
+        raw_a = self.display_to_raw(xlim[0])
+        raw_b = self.display_to_raw(xlim[1])
+        slices = []
+        for spectrum in visible:
+            # Each spectrum's own bins under the view, on its own axis.
+            axis = axis_of(spectrum)
+            channel_lo, channel_hi = sorted((to_index(axis, raw_a), to_index(axis, raw_b)))
+            lo_bound = max(0, int(np.floor(channel_lo)))
+            hi_bound = int(np.ceil(channel_hi)) + 1
+            lo = min(lo_bound, len(spectrum.data))
+            hi = min(hi_bound, len(spectrum.data))
+            if lo < hi:
+                slices.append(spectrum.data[lo:hi])
+        if not slices:
+            return
+        combined = np.concatenate(slices)
+        y_min = float(np.min(combined))
+        y_max = float(np.max(combined))
+        if self.log_scale_action.isChecked():
+            # A log-scaled axis silently ignores set_ylim() with a
+            # non-positive bound, so a plain "y_min - margin" (common
+            # here since spectra often have zero-count channels) would
+            # leave the Y-axis un-rescaled. Floor to a small positive
+            # value and use a multiplicative margin instead.
+            y_min = max(y_min, 1.0)
+            y_max = max(y_max, y_min * 1.1)
+            self.axes.set_ylim(y_min / 1.1, y_max * 1.1)
+        else:
+            margin = (y_max - y_min) * 0.05 or 1.0
+            self.axes.set_ylim(y_min - margin, y_max + margin)
 
 
 #: How much one wheel notch changes the visible width. Deliberately

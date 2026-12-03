@@ -81,7 +81,16 @@ def save_spe(path: str, data) -> None:
 
     payload_size = idim1 * 4
     values = [float(v) for v in data]
-    record2_payload = struct.pack(f"<{idim1}f", *values)
+    # .spe holds float32, so a float spectrum (a matrix cut, or an
+    # Add/Subtract/Multiply result since 7.1.0) is stored as it is, without
+    # rounding. A channel beyond float32's range would make struct.pack
+    # raise OverflowError, which Save Spectrum does not catch -- reachable
+    # since 7.1.0, because Multiply is no longer capped at int64. Reported
+    # as ValueError, which it turns into "Could not save in this format".
+    try:
+        record2_payload = struct.pack(f"<{idim1}f", *values)
+    except OverflowError as exc:
+        raise ValueError("A channel value is out of range for a .spe file.") from exc
     record2 = (
         struct.pack("<i", payload_size) + record2_payload + struct.pack("<i", payload_size)
     )

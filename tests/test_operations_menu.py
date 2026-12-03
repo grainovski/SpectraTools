@@ -193,9 +193,12 @@ def test_apply_multiply_leaves_other_spectra_untouched(qapp):
 
 
 def test_apply_multiply_shows_a_warning_instead_of_crashing_on_overflow(qapp, monkeypatch):
-    # A factor like 1e20 is finite and > 0, so it passes the dialog's
+    # A factor like 1e308 is finite and > 0, so it passes the dialog's
     # own validation (see Task 4's Multiply-by-Factor tests above) --
-    # but still overflows int64 one layer down, in spectrum_operations.
+    # but still overflows one layer down, in spectrum_operations. Since
+    # 7.1.0 the results are float64 rather than rounded int64, so 1e20
+    # (this test's old factor) is a legitimate large result now; only a
+    # channel past float64's range, which would come back as inf, is not.
     main_window = MainWindow()
     spectrum = _make_active_spectrum(main_window)
     original = spectrum.data.copy()
@@ -205,7 +208,7 @@ def test_apply_multiply_shows_a_warning_instead_of_crashing_on_overflow(qapp, mo
         lambda *a, **k: warnings.append(a) or None,
     )
 
-    main_window._apply_multiply(spectrum, 1e20)  # must not raise
+    main_window._apply_multiply(spectrum, 1e308)  # must not raise
 
     assert len(warnings) == 1
     assert list(spectrum.data) == list(original)  # left untouched, not corrupted
@@ -770,7 +773,7 @@ def test_apply_add_shows_a_warning_instead_of_crashing_on_overflow(qapp, monkeyp
         lambda *a, **k: warnings.append(a) or None,
     )
 
-    main_window._apply_add(spectrum_a, spectrum_b, 1e20)  # must not raise
+    main_window._apply_add(spectrum_a, spectrum_b, 1e308)  # must not raise
 
     assert len(warnings) == 1
     # No garbage spectrum was added to the list on failure.
@@ -835,7 +838,7 @@ def test_apply_subtract_shows_a_warning_instead_of_crashing_on_overflow(qapp, mo
         lambda *a, **k: warnings.append(a) or None,
     )
 
-    main_window._apply_subtract(spectrum_a, spectrum_b, 1e20)  # must not raise
+    main_window._apply_subtract(spectrum_a, spectrum_b, 1e308)  # must not raise
 
     assert len(warnings) == 1
     assert len(main_window.spectra) == spectrum_count_before

@@ -32,13 +32,15 @@ from mtx_io import load_mtx
 from peak_fit import channel_indices
 from calibration_view import (
     CalibrationViewMixin,
+    SpectrumViewMixin,
     wheel_zoom_factor,
     zoomed_limits,
 )
 from channel_axis import to_channel
+from dialog_utils import ANOTHER_JOB_RUNNING
 from goto_view import GoToMixin
 from spectrum import (
-    LoadedSpectrum, next_color, pan_button_is_active, panned_xlim,
+    LoadedSpectrum, next_color, pan_button_is_active,
 )
 from theme import refresh_builtin_toolbar_icons, style_axes, style_nav_toolbar_palette
 from value_format import count_text
@@ -310,7 +312,7 @@ class _SymmetrizeWorker(QThread):
             self.succeeded.emit(self.result)
 
 
-class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
+class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow):
     """A separate top-level window for TV-style matrix gate/cut
     analysis. Loads a matrix and computes both its X and Y
     projections up front (this app has the whole matrix in memory,
@@ -775,61 +777,9 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
             parts.append(f"{label}: -")
         self.statusBar().showMessage("  |  ".join(parts))
 
-    def _pan_to(self, event):
-        """See main_window._pan_to for why this works from the pixel
-        delta between motion events rather than from the data coordinate
-        the drag started at."""
-        if self._pan_last_px is None or event.x is None:
-            return
-        width_px = self.axes.bbox.width
-        if not width_px:
-            return
-        spectrum = self.spectra[0]
-        xlim = self.axes.get_xlim()
-        delta = -(event.x - self._pan_last_px) * (xlim[1] - xlim[0]) / width_px
-        self._pan_last_px = event.x
-        new_xlim = panned_xlim(
-            xlim, delta,
-            self.channel_to_display(0),
-            self.channel_to_display(len(spectrum.data) - 1),
-        )
-        if new_xlim == xlim:
-            return
-        self.axes.set_xlim(new_xlim)
-        self._autoscale_y(new_xlim)
-        self.canvas.draw_idle()
-
-    def _show_full_view(self):
-        spectrum = self.spectra[0]
-        max_channel = len(spectrum.data) - 1
-        full_xlim = (self.channel_to_display(0), self.channel_to_display(max_channel))
-        self.axes.set_xlim(full_xlim)
-        self._autoscale_y(full_xlim)
-        self.canvas.draw()
-        self.nav_toolbar.push_current()
-
-    def _autoscale_y(self, xlim):
-        spectrum = self.spectra[0]
-        channel_lo = self.display_to_channel(xlim[0])
-        channel_hi = self.display_to_channel(xlim[1])
-        channel_lo, channel_hi = min(channel_lo, channel_hi), max(channel_lo, channel_hi)
-        lo_bound = max(0, int(np.floor(channel_lo)))
-        hi_bound = min(int(np.ceil(channel_hi)) + 1, len(spectrum.data))
-        if lo_bound >= hi_bound:
-            return
-        window = spectrum.data[lo_bound:hi_bound]
-        y_min = float(np.min(window))
-        y_max = float(np.max(window))
-        if self.log_scale_action.isChecked():
-            # Same floor as main_window._autoscale_y: a log-scaled axis
-            # silently ignores set_ylim() with a non-positive bound, and a
-            # projection routinely holds zero-count channels.
-            y_min = max(y_min, 1.0)
-            y_max = max(y_max, y_min * 1.1)
-            self.axes.set_ylim(y_min / 1.1, y_max * 1.1)
-        else:
-            margin = (y_max - y_min) * 0.05 or 1.0
-            self.axes.set_ylim(y_min - margin, y_max + margin)
+    # _pan_to, _show_full_view and _autoscale_y: calibration_view.
+    # SpectrumViewMixin, shared with the main window (7.1.0). The
+    # projection is this panel's one spectrum, always active and visible.
 
     def _on_log_scale_toggled(self, checked):
         self._plot_data(preserve_view=True)
@@ -1035,6 +985,8 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
             QMessageBox.information(self, "Cannot symmetrize", VARIANCE_NEEDS_IDENTITY)
             return
         result, error = self._run_symmetrize(*mapping)
+        if error == ANOTHER_JOB_RUNNING:
+            return              # refused, and already said so (run_busy)
         if self._closed:
             # Closed while folding (closing the main window closes every
             # panel): open nothing, and finish the deferred delete.
@@ -1061,9 +1013,13 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
         try:
             # Deletes the worker and the dialog afterwards: the worker holds
             # the folded matrix (2 GiB at 16384 x 16384) until it is read.
-            run_busy(self, "Symmetrize Matrix", "Symmetrizing...", worker)
+            ran = run_busy(self, "Symmetrize Matrix", "Symmetrizing...", worker)
         finally:
             self._busy = False
+        if not ran:
+            # Another job is running (7.1.0); the user has been told.
+            worker.result = None
+            return None, ANOTHER_JOB_RUNNING
         result, error = worker.result, worker.error
         worker.result = None
         if error is None and result is None:
@@ -1163,12 +1119,16 @@ class MatrixPanel(CalibrationViewMixin, GoToMixin, QMainWindow):
             source = (self.matrix, self.variance)
             self._busy = True
             try:
+                # Not a list-mode sort job: quitting abandons it (sort_job).
                 result, error = run_with_progress(
                     self, "Rebin Matrix", "Rebinning the matrix…",
-                    lambda progress: self._rebin_arrays(fx, fy, progress, source))
+                    lambda progress: self._rebin_arrays(fx, fy, progress, source),
+                    sort_job=False)
             finally:
                 self._busy = False
                 del source
+            if error == ANOTHER_JOB_RUNNING:
+                return None     # refused, and already said so (run_busy)
             if self._closed:
                 # Closed while rebinning (closing the main window closes
                 # every panel): open nothing, and finish the deferred delete.

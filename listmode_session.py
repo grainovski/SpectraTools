@@ -393,11 +393,30 @@ class StepDialog(QDialog):
         return self.result()
 
     # Buttons -------------------------------------------------------------
+    def _another_job_running(self):
+        """True, having told the user so, when a job is running in
+        another window (dialog_utils.refuse_if_busy). Back and Next end
+        this step's wait, and the next step's wait would start inside that
+        job's: local loops return last-in first-out, so the step would
+        vanish with nothing in its place until the other job ended. Cancel
+        (and the window's close button, and the main window closing the
+        step) is not refused: it starts nothing, and the sort ends as soon
+        as the other job has.
+
+        This step's OWN jobs cannot be running here: their progress
+        dialog is modal to this step, so its buttons take no clicks."""
+        from dialog_utils import refuse_if_busy
+        return refuse_if_busy(self, self.windowTitle())
+
     def _on_back(self):
+        if self._another_job_running():
+            return
         self.step_result = BACK
         self.done(QDialog.DialogCode.Rejected)
 
     def _on_next(self):
+        if self._another_job_running():
+            return
         try:
             if not self.next_pressed():
                 return
@@ -448,9 +467,17 @@ class _Worker(QThread):
             self._fn = None
 
 
-def run_with_progress(parent, title, label, fn):
+def run_with_progress(parent, title, label, fn, sort_job=True):
     """Run ``fn(progress)`` on a worker thread behind a modal progress
     dialog and return ``(result, error_message)``; exactly one is None.
+
+    While another job is running nothing is run (dialog_utils.run_busy
+    has told the user) and the error is dialog_utils.ANOTHER_JOB_RUNNING,
+    which callers report like any other failure.
+
+    ``sort_job`` (True for the list-mode sort's own jobs) counts the job
+    in dialog_utils.sort_job_depth(), which the main window will not quit
+    in the middle of; a matrix panel's Rebin... passes False.
 
     ``fn`` receives ``progress(done, total)``, which it may call from the
     worker thread as often as it likes (it only emits a signal). With no
@@ -460,10 +487,16 @@ def run_with_progress(parent, title, label, fn):
     Escape or the dialog's close button end the wait early
     (dialog_utils.run_busy).
     """
-    from dialog_utils import run_busy
+    from contextlib import nullcontext
+
+    from dialog_utils import ANOTHER_JOB_RUNNING, counting_sort_job, run_busy
 
     worker = _Worker(fn, parent)
-    run_busy(parent, title, label, worker)
+    with counting_sort_job() if sort_job else nullcontext():
+        ran = run_busy(parent, title, label, worker)
+    if not ran:
+        worker._fn = None
+        return None, ANOTHER_JOB_RUNNING
     result, error = worker.result, worker.error
     worker.result = None   # the worker is deleteLater'd; drop its payload now
     return result, error

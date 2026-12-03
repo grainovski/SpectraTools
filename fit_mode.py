@@ -443,6 +443,18 @@ def _integration_tooltip(main_window, result):
     return "\n".join(lines)
 
 
+def _weighting_tooltip_line(result):
+    """The Fit Results tooltip's line about how the fit was weighted, or
+    None for TV's default counts weighting (said nothing about before
+    7.1.0, and still the default, so it adds no line)."""
+    weighting = getattr(result, "weighting", "counts")
+    if weighting == "model":
+        return "model weights (errors from the fitted curve, iterated)"
+    if getattr(result, "model_weights", False) and weighting == "variance":
+        return "model weights not applied: the spectrum's propagated errors were used"
+    return None
+
+
 def _export_writer_for(path, chosen_filter):
     """Which writer an Export should use.
 
@@ -1111,6 +1123,16 @@ class FitModeController(QObject):
             "subtracting it first. Peak uncertainties grow, because they then "
             "include how well the background itself is known"
         )
+        mw.model_weights_action = QCheckBox("Model weights")
+        mw.model_weights_action.setToolTip(
+            "Weight each channel by the fitted curve instead of by its own "
+            "counts: fit once, recompute every channel's error from the fit, "
+            "and refit until the result stops changing. Removes the low bias "
+            "that counts weighting gives the areas of weak peaks (a few "
+            "percent on peaks of a few hundred counts). Off by default -- "
+            "the default is TV's weighting, sqrt(counts). A matrix cut or "
+            "other derived spectrum keeps its own propagated errors either way"
+        )
 
         self.parameters_table = QTableWidget(0, 3)
         self.parameters_table.setHorizontalHeaderLabels(["Parameter", "Value", "Fix"])
@@ -1121,6 +1143,7 @@ class FitModeController(QObject):
         layout.addWidget(mw.left_tail_action)
         layout.addWidget(mw.step_action)
         layout.addWidget(mw.fit_background_action)
+        layout.addWidget(mw.model_weights_action)
         layout.addWidget(self.parameters_table)
 
         self.parameters_dock = QDockWidget("Fit Parameters", mw)
@@ -1350,6 +1373,9 @@ class FitModeController(QObject):
             ]
             if not result.link_widths:
                 shared_tooltip_lines.append("independent widths")
+            weighting_line = _weighting_tooltip_line(result)
+            if weighting_line:
+                shared_tooltip_lines.append(weighting_line)
             if result.step_fraction is not None:
                 shared_tooltip_lines.append(
                     f"step: {result.step_fraction * 100:.3g}% of peak height"
@@ -1506,6 +1532,13 @@ class FitModeController(QObject):
         # previous fit used -- so a refit from that panel silently ran in
         # the other background mode.
         self.main_window.fit_background_action.setChecked(result.fit_background)
+        # And the weighting option, so a refit from the restored panel uses
+        # the weighting this result was fitted with. getattr: a result
+        # restored from a pre-7.1.0 fit file has no such attribute set
+        # beyond the dataclass default, which is TV's weighting.
+        self.main_window.model_weights_action.setChecked(
+            bool(getattr(result, "model_weights", False))
+        )
 
         names = parameter_names(
             len(result.peaks), result.link_widths, result.tail_fraction is not None,
@@ -1573,6 +1606,7 @@ class FitModeController(QObject):
         enable_left_tail = self.main_window.left_tail_action.isChecked()
         enable_step = self.main_window.step_action.isChecked()
         fit_background = self.main_window.fit_background_action.isChecked()
+        model_weights = self.main_window.model_weights_action.isChecked()
         try:
             # A Fix checkbox (or an edited value) from a since-changed
             # row set (e.g. independent widths or left tail toggled
@@ -1604,6 +1638,7 @@ class FitModeController(QObject):
                 variance=getattr(active, "variance", None),
                 fit_background=fit_background,
                 enable_step=enable_step,
+                model_weights=model_weights,
             )
         except FitError as exc:
             self._show_status_message(f"Fit failed: {exc}", 5000)
