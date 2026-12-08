@@ -7,15 +7,43 @@ pulls weak-peak areas low (audit 7.0.4, c_peakfit_pulls: area pulls -0.45
 to -0.65 sigma on peaks of a few hundred counts). Model weights refit with
 sqrt(max(model, 1)) until the parameters stop moving. TV's weighting stays
 the default, and with the option off the results must be byte-identical
-to the pre-7.1.0 function -- GOLDEN below was recorded from that function
-(git HEAD bf682fa, before any 7.1.0 change) on CASES.
+to the pre-7.1.0 function.
+
+That function is kept, byte for byte, as tests/fixtures/peak_fit_pre_7_1_0.py
+(`git show bf682fa:peak_fit.py`, before any 7.1.0 change) and run LIVE on
+CASES beside the current one. Until 2026-12 the test compared against
+digits recorded once on NUCLINO-IV, and those are a property of the CPU:
+on RIGHOME-II (i5-14600K, no AVX-512) the pre-7.1 function ITSELF gives
+other last digits in 5 of the 8 cases, so the recorded strings failed
+there although the current code reproduced the old function exactly.
+Comparing the two functions on the same machine asks the actual question
+on every machine.
 """
+
+import hashlib
+import importlib.util
+from pathlib import Path
 
 import numpy as np
 import pytest
 from scipy.special import ndtr
 
 from peak_fit import FitError, fit_peaks
+
+PRE_7_1_PATH = Path(__file__).parent / "fixtures" / "peak_fit_pre_7_1_0.py"
+#: sha256 of the fixture with LF line endings (a Windows checkout may give
+#: it CRLF). Its git blob is that of bf682fa:peak_fit.py, 75f34920.
+PRE_7_1_SHA256 = "126e10fc436089b7b08e97f60206926928839ffc249aabf1ffc80acaf8b62c71"
+
+
+def _load_pre_7_1():
+    spec = importlib.util.spec_from_file_location("peak_fit_pre_7_1_0", PRE_7_1_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+pre_7_1 = _load_pre_7_1()
 
 N = 400
 X = np.arange(N, dtype=float)
@@ -57,9 +85,10 @@ def make_case(case):
     return X, y, args, kwargs
 
 
-#: _fingerprint() of the pre-7.1.0 fit_peaks on CASES (every peak's values
-#: and errors, chi^2, net error, background line, tail and step).
-GOLDEN = [
+#: _fingerprint() of the pre-7.1.0 fit_peaks on CASES as recorded on
+#: NUCLINO-IV. NOT asserted (the digits depend on the CPU, see the module
+#: docstring); kept as the record of what that machine gave.
+GOLDEN_NUCLINO_IV = [
     '[(200.31613468207647, 0.08935354812686358, 6.97572600534732, 0.1853276015775174, 1981.2546752866333, 53.183252169732235, 2332.7960517187767, 53.78657785360849), 0.9384232156293386, 53.183252169732235, -0.0011695906432747291, 50.629239766081845, None, None]',
     '[(199.95093342555325, 0.1418912947257744, 5.0762065158020295, 0.29804706886113624, 307.1072471629174, 19.723223556633155, 323.22722321463226, 19.900318563207243), 1.7913976049841687, 19.723223556633155, -0.0593148460501241, 15.035653837885054, None, None]',
     '[(195.02378530057533, 0.10014630207241233, 5.406219629796612, 0.2096056137108639, 1529.1346344875021, 55.09211289409362, 1694.2268805758538, 55.29806509649319), (202.9693313630395, 0.186698086566618, 5.753804253705196, 0.40171409938484676, 760.0283896794734, 47.94812121654157, 937.0288699333024, 48.219758456365), 1.2057197076427468, 54.1346725289555, 0.02830188679245283, 25.017924528301887, None, None]',
@@ -80,13 +109,28 @@ def _fingerprint(result):
     )
 
 
+def _pre_7_1_fingerprint(case):
+    x, y, args, kwargs = make_case(case)
+    return _fingerprint(pre_7_1.fit_peaks(x, y, *args, **kwargs))
+
+
+def test_the_pre_7_1_fixture_is_the_unedited_bf682fa_function():
+    # The reference is only worth something if nobody has touched it.
+    text = PRE_7_1_PATH.read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(text).hexdigest() == PRE_7_1_SHA256
+    # And it really is the pre-7.1.0 function (no Model weights yet).
+    assert not hasattr(pre_7_1, "MODEL_WEIGHT_MAX_ITERATIONS")
+    assert "model_weights" not in pre_7_1.fit_peaks.__code__.co_varnames
+
+
 @pytest.mark.parametrize("index", range(len(CASES)))
 def test_default_weighting_is_byte_identical_to_the_pre_7_1_function(index):
     x, y, args, kwargs = make_case(CASES[index])
+    reference = _pre_7_1_fingerprint(CASES[index])
     default = fit_peaks(x, y, *args, **kwargs)
     off = fit_peaks(x, y, *args, model_weights=False, **kwargs)
-    assert _fingerprint(default) == GOLDEN[index]
-    assert _fingerprint(off) == GOLDEN[index]
+    assert _fingerprint(default) == reference
+    assert _fingerprint(off) == reference
     assert default.model_weights is False and off.model_weights is False
     assert default.weighting == ("variance" if "variance" in kwargs else "counts")
 
@@ -96,17 +140,18 @@ def test_model_weights_change_the_answer_where_the_counts_are_the_variance():
     # with the option ON must NOT reproduce the golden numbers, or the
     # identity test could be passing on a fingerprint that sees nothing.
     changed = 0
-    for index, case in enumerate(CASES):
+    for case in CASES:
         x, y, args, kwargs = make_case(case)
+        reference = _pre_7_1_fingerprint(case)
         result = fit_peaks(x, y, *args, model_weights=True, **kwargs)
         if "variance" in kwargs:
             # A propagated variance that is not the counts is kept as is.
-            assert _fingerprint(result) == GOLDEN[index]
+            assert _fingerprint(result) == reference
             assert result.weighting == "variance"
             assert result.model_weights is True
         else:
             assert result.weighting == "model"
-            changed += _fingerprint(result) != GOLDEN[index]
+            changed += _fingerprint(result) != reference
     assert changed == len(CASES) - 1
 
 
