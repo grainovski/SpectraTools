@@ -12,13 +12,17 @@ The synthetic layout is Co-56 at 0.45 keV/channel, offset 0, with energy
 = 0.45 * ch + QUADRATIC * ch**2.
 """
 
+import os
+
 import numpy as np
 import pytest
 
 import auto_calibrate
 import peak_search
 from auto_calibrate import match
+from peak_fit import channel_indices
 from sou_io import load_sou
+from spe_io import load_spe
 from synthetic_calibration import (
     source_file,
     spectrum_from_source,
@@ -31,13 +35,17 @@ GAIN = 0.45
 #: The strongest curvature at which the straight match is still sound on
 #: every seed: a q scan over seeds 1-20 (5e-7 to 1.1e-6) found 20/20
 #: accepted with no wrong straight pair up to 8e-7, and wrong straight
-#: pairs from 8.5e-7 up (the 3253/3273 keV doublet; see the xfail test
+#: pairs from 8.5e-7 up (the 3253/3273 keV doublet; see the doublet test
 #: below). Measured at 8e-7: the top line, 3548 keV, sits 0.24 to 0.77
 #: FWHM off the straight line match() accepts, and the extension adds
 #: 3 to 5 pairs per seed, 86 over the sweep.
 QUADRATIC = 8e-7
-#: Where the straight match itself goes wrong (pre-existing, out of scope).
+#: Where the straight match itself goes wrong: it pairs the 3273 keV peak
+#: with 3253.50 keV. The quadratic's re-check (auto_calibrate._recheck)
+#: drops that pair; see the doublet test below.
 STRONG_QUADRATIC = 1.6e-6
+
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
 
 def _peaks(sou, quadratic, seed=1):
@@ -93,16 +101,75 @@ def test_the_extension_never_adds_a_wrong_pair():
     assert added_total >= 20
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "pre-existing: the straight-line matcher pairs the 3272 keV peak with "
-    "3253.50 keV under strong curvature (q=1.6e-6)"))
-def test_the_straight_match_under_strong_curvature():
+# --- the quadratic re-checks the straight pairs (match, extend=True) -----
+
+
+def test_the_quadratic_corrects_the_doublet_under_strong_curvature():
+    """Seed 1 at q = 1.6e-6: the straight line puts the 3273 keV peak
+    3.3 keV from 3253.50 and pairs them; the real 3253.50 peak, ~21 keV
+    off the line, stays unpaired. A quadratic through the other pairs
+    contradicts that pair, so it is dropped and both peaks are paired
+    again on the right lines."""
     peaks = _peaks("co56.sou", STRONG_QUADRATIC, seed=1)
-    straight, _extended = _both_ways(peaks, load_sou(source_file("co56.sou")))
-    assert straight.ok, straight.reason
+    straight, extended = _both_ways(peaks, load_sou(source_file("co56.sou")))
     positions = [p.position for p in peaks]
-    assert wrong_assignments(straight.pairs, positions, OFFSET, GAIN,
+    # the must-fail control: the straight match alone has the mispair
+    assert straight.ok, straight.reason
+    wrong = wrong_assignments(straight.pairs, positions, OFFSET, GAIN,
+                              quadratic=STRONG_QUADRATIC)
+    assert [e for k, e in straight.pairs if k in wrong] == [3253.503]
+    assert straight.dropped == 0
+    assert extended.ok, extended.reason
+    assert extended.dropped >= 1
+    assert wrong_assignments(extended.pairs, positions, OFFSET, GAIN,
                              quadratic=STRONG_QUADRATIC) == []
+    energies = [e for _k, e in extended.pairs]
+    assert 3253.503 in energies
+    assert 3273.079 in energies
+
+
+def test_no_wrong_pair_across_curvatures():
+    lines = load_sou(source_file("co56.sou"))
+    accepted = dropped = added = 0
+    wrong = []
+    for quadratic in (8e-7, 1.0e-6, 1.2e-6, 1.4e-6, 1.6e-6):
+        for seed in range(1, 21):
+            peaks = _peaks("co56.sou", quadratic, seed=seed)
+            _straight, result = _both_ways(peaks, lines)
+            if not result.ok:
+                continue
+            accepted += 1
+            dropped += result.dropped
+            added += result.extended
+            positions = [p.position for p in peaks]
+            bad = wrong_assignments(result.pairs, positions, OFFSET, GAIN,
+                                    quadratic=quadratic)
+            if bad:
+                wrong.append((quadratic, seed, bad))
+    counts = f"accepted {accepted}/100, dropped {dropped}, extended {added}"
+    assert wrong == [], counts
+    # a sweep that accepts nothing proves nothing
+    assert accepted >= 90, counts
+
+
+def test_a_straight_layout_drops_nothing():
+    for name in ("eu152.sou", "co56.sou"):
+        lines = load_sou(source_file(name))
+        for seed in range(1, 21):
+            _straight, result = _both_ways(_peaks(name, 0.0, seed=seed), lines)
+            assert result.dropped == 0, (name, seed)
+
+
+def test_germanium_drops_nothing():
+    counts = np.asarray(load_spe(os.path.join(FIXTURES, "eu152_real.spe")), dtype=float)
+    lines = load_sou(source_file("eu152.sou"))
+    outcome = auto_calibrate.calibrate(channel_indices(len(counts)), counts, lines)
+    assert outcome.match.ok, outcome.match.reason
+    assert outcome.match.dropped == 0
+    straight, _extended = _both_ways(outcome.peaks, lines)
+    assert outcome.match.pairs == straight.pairs
+    assert outcome.match.suspect == straight.suspect
+    assert outcome.match.efficiency_scatter == straight.efficiency_scatter
 
 
 @pytest.mark.parametrize("channel", ["ch0", "ch1"])
@@ -114,7 +181,84 @@ def test_the_labr_run_gains_nothing_and_loses_nothing(channel):
     straight, extended = _both_ways(outcome.peaks, lines)
     assert extended.extended == 0
     assert outcome.match.extended == 0
+    assert extended.dropped == 0
+    assert outcome.match.dropped == 0
     assert extended.pairs == straight.pairs == outcome.match.pairs
+
+
+def test_the_summary_counts_the_dropped_pairs():
+    fits = auto_calibrate.AutoFitOutcome([], [], 0, 0, 0, 0)
+    pairs = [(k, 100.0 * (k + 1)) for k in range(6)]
+    one = auto_calibrate.AutoCalibration(
+        [], fits, auto_calibrate.MatchResult(pairs=pairs, dropped=1))
+    assert ("1 straight-line pair dropped as contradicted by the quadratic"
+            in one.summary(0, "co56.sou"))
+    two = auto_calibrate.AutoCalibration(
+        [], fits, auto_calibrate.MatchResult(pairs=pairs, dropped=2))
+    assert ("2 straight-line pairs dropped as contradicted by the quadratic"
+            in two.summary(0, "co56.sou"))
+    none = auto_calibrate.AutoCalibration(
+        [], fits, auto_calibrate.MatchResult(pairs=pairs))
+    assert "dropped as contradicted" not in none.summary(0, "co56.sou")
+
+
+# --- _recheck, on hand-built arrays ---------------------------------------
+
+
+def _clean(c):
+    return 0.5 * c + 1e-5 * c * c
+
+
+def _recheck_with(pair_channels, offsets):
+    """auto_calibrate._recheck on pairs at `pair_channels`, each `offsets`
+    tolerances off the clean quadratic (expected width 10 channels)."""
+    channels = np.asarray(pair_channels, dtype=float)
+    expected = np.full(channels.size, 10.0)
+    slope = 0.5 + 2e-5 * channels
+    tolerance = auto_calibrate.INLIER_FWHM * expected * slope
+    pairs = [(k, float(_clean(c) + o * t))
+             for k, (c, o, t) in enumerate(zip(channels, offsets, tolerance))]
+    return auto_calibrate._recheck(pairs, channels, expected,
+                                   auto_calibrate.INLIER_FWHM), pairs
+
+
+EIGHT = (500.0, 1000.0, 1500.0, 2000.0, 2500.0, 3000.0, 3500.0, 4000.0)
+
+
+def test_a_pair_three_tolerances_off_the_quadratic_is_dropped():
+    dropped, pairs = _recheck_with(EIGHT, [0, 0, 0, 3.0, 0, 0, 0, 0])
+    assert dropped == [pairs[3]]
+
+
+def test_pairs_on_the_quadratic_drop_nothing():
+    dropped, _pairs = _recheck_with(EIGHT, [0] * 8)
+    assert dropped == []
+
+
+def test_a_pair_beyond_the_reach_is_kept():
+    # the others span 500-2250; the reach (RECHECK_REACH) is that span
+    # again, up to 4000, so 4500 is out of it and the pair there is not
+    # judged however far off it is
+    others = (500.0, 750.0, 1000.0, 1250.0, 1500.0, 1750.0, 2000.0, 2250.0)
+    dropped, _pairs = _recheck_with(others + (4500.0,), [0] * 8 + [3.0])
+    assert dropped == []
+    # the within-reach control: the same miss at 3500 is judged and dropped
+    dropped, pairs = _recheck_with(others + (3500.0,), [0] * 8 + [3.0])
+    assert dropped == [pairs[8]]
+
+
+def test_a_quadratic_contradicting_more_than_a_quarter_is_not_trusted():
+    # twelve pairs allow three drops; four far off means drop nothing
+    twelve = tuple(500.0 * (k + 1) for k in range(12))
+    offsets = [0.0] * 12
+    for k, sign in zip((1, 4, 7, 10), (1, -1, 1, -1)):
+        offsets[k] = 10.0 * sign
+    dropped, _pairs = _recheck_with(twelve, offsets)
+    assert dropped == []
+    # the must-fail control: three far off are within the bound, and dropped
+    offsets[10] = 0.0
+    dropped, pairs = _recheck_with(twelve, offsets)
+    assert sorted(dropped) == sorted([pairs[1], pairs[4], pairs[7]])
 
 
 def test_a_straight_spectrum_is_unchanged():

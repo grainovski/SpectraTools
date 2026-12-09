@@ -180,6 +180,19 @@ EXTEND_ROUNDS = 5
 #: round, as a fraction of that range: a quadratic is not extrapolated far.
 EXTEND_REACH = 0.25
 
+#: How far beyond the other pairs' channel range the quadratic's re-check
+#: of the straight pairs (_recheck) may judge a pair, as a fraction of
+#: that range. Far wider than EXTEND_REACH on purpose: the pair a
+#: straight line gets wrong under curvature is typically the OUTERMOST
+#: one (on a synthetic Co-56 layout, 3253.50 keV on the 3273 keV peak, a
+#: whole span above the rest at 0.25 x span it was never judged, stayed
+#: in every other pair's quadratic and bent it, and correct pairs were
+#: dropped instead), so the re-check must judge the top of the pairing.
+#: A long extrapolation here can only cost a dropped pair, never add one
+#: -- the extension has its own guards and keeps EXTEND_REACH -- and
+#: dropping is capped at a quarter of the pairs.
+RECHECK_REACH = 1.0
+
 
 class MatchResult:
     """What the search concluded.
@@ -192,16 +205,18 @@ class MatchResult:
     the others define; `efficiency_scatter` is that curve's residual rms
     in dex, or None when there were too few points to fit one.
     `extended` counts the pairs (at the end of `pairs`) that the
-    quadratic extension added beyond the straight line; `gain`, `offset`
-    and `rms` stay those of the straight line.
+    quadratic extension added beyond the straight line; `dropped` counts
+    the straight-line pairs the quadratic's re-check removed (_recheck)
+    before it. `gain`, `offset` and `rms` stay those of the straight line.
     """
 
     __slots__ = ("pairs", "gain", "offset", "rms", "reason", "considered",
-                 "unusable", "suspect", "efficiency_scatter", "extended")
+                 "unusable", "suspect", "efficiency_scatter", "extended",
+                 "dropped")
 
     def __init__(self, pairs=(), gain=0.0, offset=0.0, rms=float("inf"),
                  reason=None, considered=0, unusable=0, suspect=(),
-                 efficiency_scatter=None, extended=0):
+                 efficiency_scatter=None, extended=0, dropped=0):
         self.pairs = list(pairs)
         self.gain = gain
         self.offset = offset
@@ -212,6 +227,7 @@ class MatchResult:
         self.suspect = list(suspect)
         self.efficiency_scatter = efficiency_scatter
         self.extended = extended
+        self.dropped = dropped
 
     @property
     def ok(self):
@@ -378,6 +394,57 @@ def _extend(pairs, channels, expected, usable, energies, inlier_fwhm):
     return added_all
 
 
+def _recheck(pairs, channels, expected, inlier_fwhm):
+    """The straight-line pairs a quadratic through the others clearly
+    contradicts -- to be dropped, as [(peak index, energy)].
+
+    Under strong curvature the straight line can put one line of a close
+    doublet on the other's peak: the pair sits inside the straight
+    line's window and passes every check, while the quadratic through
+    the rest predicts a different line there. Each pair is judged by the
+    quadratic through all the OTHER remaining pairs, its miss measured in
+    `inlier_fwhm` of its expected width (converted to keV by that
+    quadratic's slope); the worst is dropped while it misses by more than
+    one such tolerance, and the rest are judged again without it.
+
+    Only a pair within RECHECK_REACH of the others' channel range, where
+    their quadratic is still rising, can be judged; any other is kept.
+    It stops once MIN_INLIERS + MIN_CONFIRMATIONS pairs remain. A
+    quadratic that contradicts more than a quarter of the pairs (at least
+    one allowed) is not trusted at all: then nothing is dropped.
+    """
+    remaining = list(pairs)
+    dropped = []
+    limit = max(1, len(pairs) // 4)
+    while len(remaining) > MIN_INLIERS + MIN_CONFIRMATIONS:
+        worst, worst_ratio = None, 1.0
+        for i, (k, energy) in enumerate(remaining):
+            others = remaining[:i] + remaining[i + 1:]
+            x = channels[[o for o, _e in others]]
+            y = np.asarray([e for _o, e in others], dtype=float)
+            coefficients = np.polynomial.polynomial.polyfit(x, y, 2)
+            lo, hi = float(x.min()), float(x.max())
+            reach = RECHECK_REACH * (hi - lo)
+            channel = float(channels[k])
+            if not lo - reach <= channel <= hi + reach:
+                continue
+            slope = coefficients[1] + 2.0 * coefficients[2] * channel
+            if not slope > 0.0:
+                continue
+            miss = abs(float(np.polynomial.polynomial.polyval(channel, coefficients))
+                       - energy)
+            ratio = miss / (inlier_fwhm * expected[k] * slope)
+            if ratio > worst_ratio:
+                worst, worst_ratio = (k, energy), ratio
+        if worst is None:
+            break
+        if len(dropped) + 1 > limit:
+            return []
+        dropped.append(worst)
+        remaining.remove(worst)
+    return dropped
+
+
 def match(peak_channels, peak_fwhms, peak_weights, line_energies,
           line_intensities=None, inlier_fwhm=INLIER_FWHM, extend=True):
     """Assign source lines to peaks with no prior calibration.
@@ -395,9 +462,15 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
     `extend`: once the straight-line pairing has passed every check, pair
     the lines a quadratic through it reaches unambiguously (_extend) --
     a LaBr3 detector's high lines can sit outside the straight line's
-    window. It runs only on an accepted result and only adds pairs, so
-    it never turns a refusal into an acceptance or the reverse; the
-    efficiency gate judges the straight-line pairs alone. The suspect
+    window. Before it, the quadratic re-checks the straight-line pairs
+    and drops one it clearly contradicts (_recheck; counted in
+    `dropped`), so that its peak can be paired again -- under strong
+    curvature a straight line can put one line of a close doublet on the
+    other's peak. Both run only on an accepted result, and the acceptance
+    is not re-run, so they never turn a refusal into an acceptance or the
+    reverse; the efficiency gate judges the straight-line pairs alone.
+    After a drop the straight-line efficiency curve is taken over the
+    straight pairs that remain. The suspect
     flagging that follows keeps the straight-line pairs' verdict from the
     straight-line efficiency curve alone, exactly as without the
     extension, so a wrong added pair cannot make a correct straight pair
@@ -560,6 +633,16 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
     # Accepted. Only now may the pairing grow, so nothing added here can
     # have decided the acceptance.
     if extend:
+        # The quadratic first re-checks the straight pairs and drops one it
+        # clearly contradicts, so that its peak (and line) are free for
+        # _extend to pair again. The acceptance above was decided on the
+        # original pairing and is not re-run; the straight pairs'
+        # efficiency verdict is taken over the pairs that remain.
+        dropped = _recheck(best.pairs, channels, expected, inlier_fwhm)
+        if dropped:
+            best.pairs = [pair for pair in best.pairs if pair not in dropped]
+            best.dropped = len(dropped)
+            best_scatter, best_residuals = scatter_of(best)
         added = _extend(best.pairs, channels, expected, usable, energies, inlier_fwhm)
         if added:
             straight_count = len(best.pairs)
@@ -809,6 +892,9 @@ class AutoCalibration:
             if self.match.extended:
                 text += (f", {self.match.extended} of them reached by a quadratic "
                          f"beyond the straight line")
+            if self.match.dropped:
+                text += (f", {_plural(self.match.dropped, 'straight-line pair')} "
+                         f"dropped as contradicted by the quadratic")
         else:
             text += f"none identified: {self.match.reason}"
         # Set aside is not the same as unidentified, and a user counting
