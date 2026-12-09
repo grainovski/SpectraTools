@@ -31,7 +31,7 @@ check it cannot do. Every release ships a `SHA256SUMS.txt` listing the
 exact checksum of each file. In PowerShell, in the folder you downloaded to:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\SpectraTools-v7.2.0-Setup.exe
+Get-FileHash -Algorithm SHA256 .\SpectraTools-v7.2.1-Setup.exe
 ```
 
 Compare the printed hash with the line for that file in `SHA256SUMS.txt`.
@@ -61,8 +61,8 @@ To skip that question — when scripting an install, say — pass the mode on
 the command line instead:
 
 ```powershell
-.\SpectraTools-v7.2.0-Setup.exe /CURRENTUSER    # just me, no admin prompt
-.\SpectraTools-v7.2.0-Setup.exe /ALLUSERS       # everyone, needs admin
+.\SpectraTools-v7.2.1-Setup.exe /CURRENTUSER    # just me, no admin prompt
+.\SpectraTools-v7.2.1-Setup.exe /ALLUSERS       # everyone, needs admin
 ```
 
 ### Upgrading from 4.2.0 or earlier: uninstall the old version first

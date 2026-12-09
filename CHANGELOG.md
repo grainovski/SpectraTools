@@ -4,6 +4,31 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [7.2.1] - 2026-12-09
+
+### Fixed
+
+- **Automatic calibration no longer keeps a straight-line pair the
+  quadratic clearly contradicts.** On a strongly curved spectrum the
+  straight line could pair a peak with a neighbouring line a few keV
+  away -- the 3273 keV Co-56 peak with the 3253.5 keV line -- and every
+  straight-line check agreed, because the pairing was consistent with
+  the line. Once the identification is accepted, each straight-line pair
+  is now judged against a quadratic through the other pairs; a pair it
+  misses by more than half an expected peak width is dropped, and the
+  quadratic step can pair the peak again. Of several contradicted pairs
+  the one whose removal leaves the rest most consistent goes first, at
+  least six pairs always remain, and if more than a quarter are
+  contradicted the quadratic is not trusted and nothing is dropped. The
+  status line says how many pairs were dropped. Germanium spectra and
+  gain matching are unchanged.
+
+### Changed
+
+- Gain matching and the automatic calibration's compressed peak search
+  share one implementation of block-summing and the compressed-to-full
+  channel conversion. Results are unchanged.
+
 ## [7.2.0] - 2026-12-09
 
 ### Added

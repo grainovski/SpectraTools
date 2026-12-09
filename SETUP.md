@@ -22,7 +22,7 @@ cd SpectraTools
 ```
 
 That brings the application, the tests, the packaging scripts, the docs, and
-all 53 tags (`v1.0.0` … `v7.2.0`). The repository is the source of truth for
+all 54 tags (`v1.0.0` … `v7.2.1`). The repository is the source of truth for
 everything under version control.
 
 **`master` is not always the released state.** Work is sometimes committed
@@ -90,14 +90,12 @@ Verify:
 .venv/Scripts/python.exe -m pytest -q
 ```
 
-Expect **2613 collected, 0 failed** (as of 7.2.0; one of them is an
-expected failure, reported as **xfailed**: it pins a known limit of the
-straight-line matcher under strong curvature). A smaller
+Expect **2631 collected, 0 failed** (as of 7.2.1). A smaller
 number that still passes is the failure to watch for: a missing optional
 dependency makes pytest skip whole files rather than error, so read the
 count, not the colour.
 
-Two of the 2613 may report as **skipped** rather than passed, and that is
+Two of the 2631 may report as **skipped** rather than passed, and that is
 normal. The decode-speed guard and its control compare `lc_codec.decode_row`
 against a frozen copy of the pre-optimization decoder in the same process
 and assert a ratio, which cancels machine speed. It cannot cancel machine
@@ -109,7 +107,7 @@ resolve the question, not that the decoder regressed.
 
 Nineteen more skip, each naming what is missing, when the untracked
 CoMPASS run `Na22_261126_ANI_STEF_180/` (the full 600 s two-detector
-Na-22 run) is not at the repository root -- 2593 passed. The tests read its
+Na-22 run) is not at the repository root -- 2612 passed. The tests read its
 files under their original names (`RAW/SDataR_…`, `FILTERED/SDataF_…`,
 `UNFILTERED/SData_…`, `…_info.txt`), so a renamed file skips the tests that
 read it: renaming only the RAW file skips 3. The committed 30 s fixture
@@ -132,7 +130,7 @@ while iterating.
 `tests/test_view_kept_on_add.py` skip without `uproot` (`pytest.importorskip`), so a
 virtualenv predating v4.0.0 — when `uproot` was added to `requirements.txt`
 — silently collects 110 fewer tests and still reports all-passed. If the count
-comes out 110 short (2503 rather than 2613), that is this, and the fix is to re-run the install step above. Note
+comes out 110 short (2521 rather than 2631), that is this, and the fix is to re-run the install step above. Note
 the Windows build needs `uproot` too: `build.ps1` passes
 `--collect-all awkward_cpp`, which fails outright without it.
 
