@@ -176,6 +176,10 @@ EXCLUDED_MATCH_KEV = 0.3
 #: each round can only reach a little further than the last.
 EXTEND_ROUNDS = 5
 
+#: How far beyond the paired channel range the extension may reach in one
+#: round, as a fraction of that range: a quadratic is not extrapolated far.
+EXTEND_REACH = 0.25
+
 
 class MatchResult:
     """What the search concluded.
@@ -327,7 +331,10 @@ def _extend(pairs, channels, expected, usable, energies, inlier_fwhm):
     `inlier_fwhm` of the peak's expected width (converted to keV by the
     quadratic's slope there), the runner-up free line is more than twice
     as far, and no other free peak lands nearer that line (mutual).
-    Anything less is left unpaired, not guessed.
+    Only peaks within EXTEND_REACH of the paired channel range are
+    considered, and none where the quadratic is not rising (past its
+    turning point a falling curve would map a high channel onto a lower
+    energy). Anything less is left unpaired, not guessed.
     """
     paired = list(pairs)
     added_all = []
@@ -337,16 +344,21 @@ def _extend(pairs, channels, expected, usable, energies, inlier_fwhm):
         coefficients = np.polynomial.polynomial.polyfit(x, y, 2)
         taken_peaks = {k for k, _e in paired}
         taken_lines = {e for _k, e in paired}
+        lo, hi = float(x.min()), float(x.max())
+        reach = EXTEND_REACH * (hi - lo)
         free_peaks = [k for k in range(channels.size)
-                      if usable[k] and k not in taken_peaks]
+                      if usable[k] and k not in taken_peaks
+                      and lo - reach <= channels[k] <= hi + reach]
         free_lines = np.asarray([e for e in energies.tolist() if e not in taken_lines],
                                 dtype=float)
         if not free_peaks or free_lines.size == 0:
             break
         predicted = np.polynomial.polynomial.polyval(channels[free_peaks], coefficients)
-        slope = np.abs(coefficients[1] + 2.0 * coefficients[2] * channels[free_peaks])
+        slope = coefficients[1] + 2.0 * coefficients[2] * channels[free_peaks]
         added = []
         for i, k in enumerate(free_peaks):
+            if not slope[i] > 0.0:
+                continue
             d = np.abs(free_lines - predicted[i])
             order = np.argsort(d)
             nearest = float(d[order[0]])

@@ -124,3 +124,40 @@ def test_a_straight_spectrum_is_unchanged():
     assert extended.extended == 0
     assert extended.pairs == straight.pairs
     assert extended.suspect == straight.suspect
+
+
+# --- the extension's guards, on hand-built arrays ------------------------
+
+
+def _extend_with(pair_channels, curve, free_channel, other_lines=()):
+    """auto_calibrate._extend on four pairs placed exactly on `curve`
+    (energy as a function of channel) and one free peak at
+    `free_channel` whose prediction lands exactly on an isolated line."""
+    channels = np.asarray(list(pair_channels) + [free_channel], dtype=float)
+    pairs = [(k, float(curve(c))) for k, c in enumerate(pair_channels)]
+    target = float(curve(free_channel))
+    energies = np.asarray(sorted([e for _k, e in pairs] + [target] + list(other_lines)),
+                          dtype=float)
+    expected = np.full(channels.size, 10.0)
+    usable = np.ones(channels.size, dtype=bool)
+    return auto_calibrate._extend(pairs, channels, expected, usable, energies,
+                                  auto_calibrate.INLIER_FWHM), target
+
+
+def test_no_pair_is_made_past_the_turning_point():
+    # vertex at channel 1500, inside the paired range 1000-1900; channel
+    # 2100 is past it, where the curve falls (slope -1.2 keV/ch), within
+    # EXTEND_REACH of the paired range
+    def falling(c):
+        return 1000.0 - (c - 1500.0) ** 2 / 1000.0
+    added, _target = _extend_with((1000.0, 1300.0, 1600.0, 1900.0), falling, 2100.0)
+    assert added == []
+
+
+def test_no_pair_is_made_far_beyond_the_paired_range():
+    def rising(c):
+        return 0.5 * c + 1e-5 * c * c
+    far, _target = _extend_with((1000.0, 1300.0, 1700.0, 2000.0), rising, 4000.0)
+    assert far == []
+    near, target = _extend_with((1000.0, 1300.0, 1700.0, 2000.0), rising, 2200.0)
+    assert near == [(4, pytest.approx(target))]
