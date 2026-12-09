@@ -63,6 +63,7 @@ class AutoCalibrateDialog(QDialog):
         self.setWindowTitle("Automatic Calibration")
         self.outcome = None
         self._counts = np.asarray(counts, dtype=float)
+        self._candidate_cache = {}
         self._variance = variance
         self._settings = settings
         #: Lines of the loaded .sou file, or None before one is loaded.
@@ -146,9 +147,19 @@ class AutoCalibrateDialog(QDialog):
     # --- sensitivity ------------------------------------------------------
 
     def _on_sensitivity_changed(self, value):
-        self._found_count = len(peak_search.search(self._counts, float(value)))
+        value = float(value)
+        if value not in self._candidate_cache:
+            # best_compression costs a few tenths of a second, so a value
+            # already seen is not searched again.
+            self._candidate_cache[value] = auto_calibrate.find_candidates(
+                self._counts, value)
+        found, factor = self._candidate_cache[value]
+        self._found_count = len(found)
         noun = "peak" if self._found_count == 1 else "peaks"
-        self.peaks_label.setText(f"{self._found_count} {noun} found")
+        text = f"{self._found_count} {noun} found"
+        if factor > 1:
+            text += f" (searched at {factor}x compression)"
+        self.peaks_label.setText(text)
 
     # --- source loading ---------------------------------------------------
 

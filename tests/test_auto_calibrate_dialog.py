@@ -68,6 +68,32 @@ def test_the_count_follows_the_sensitivity(qapp, counts):
     assert dialog.peaks_label.text().startswith(f"{after} peak")
 
 
+def test_the_live_count_is_the_one_run_finds_on_a_labr_spectrum(qapp):
+    """Wide LaBr3 peaks are searched at a compression; the preview must
+    count what Run will find, not the full-resolution search's 8."""
+    from test_labr_eu152_source import spectrum
+
+    labr = np.asarray(spectrum("ch0"), dtype=float)
+    dialog = AutoCalibrateDialog(None, labr)
+    found, factor = auto_calibrate.find_candidates(labr, dialog.sensitivity.value())
+    assert factor > 1
+    assert len(found) > len(peak_search.search(labr, dialog.sensitivity.value()))
+    assert dialog.found_count() == len(found)
+    assert f"{len(found)} peaks found" in dialog.peaks_label.text()
+    assert f"{factor}x" in dialog.peaks_label.text()
+    # a repeated value is served from the cache
+    calls = []
+    real = auto_calibrate.find_candidates
+    auto_calibrate.find_candidates = lambda *a: calls.append(a) or real(*a)
+    try:
+        dialog.sensitivity.setValue(dialog.sensitivity.value() + 1.0)
+        dialog.sensitivity.setValue(dialog.sensitivity.value() - 1.0)
+    finally:
+        auto_calibrate.find_candidates = real
+    assert len(calls) == 1
+    assert dialog.found_count() == len(found)
+
+
 def test_the_sensitivity_range_brackets_the_default(qapp, counts):
     dialog = AutoCalibrateDialog(None, counts)
     assert dialog.sensitivity.minimum() == MIN_SENSITIVITY == 2.0

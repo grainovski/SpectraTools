@@ -397,8 +397,13 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
     a LaBr3 detector's high lines can sit outside the straight line's
     window. It runs only on an accepted result and only adds pairs, so
     it never turns a refusal into an acceptance or the reverse; the
-    efficiency gate judges the straight-line pairs alone, and the added
-    pairs take part only in the suspect flagging that follows.
+    efficiency gate judges the straight-line pairs alone. The suspect
+    flagging that follows keeps the straight-line pairs' verdict from the
+    straight-line efficiency curve alone, exactly as without the
+    extension, so a wrong added pair cannot make a correct straight pair
+    suspect; the added pairs are judged too, against the curve through
+    all the pairs, and only they may be flagged by that pass.
+    `efficiency_scatter` is the straight-line kept-curve value.
     gain_match passes False: its own _extend does this on the gain map.
     """
     channels = np.asarray(peak_channels, dtype=float)
@@ -557,14 +562,23 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
     if extend:
         added = _extend(best.pairs, channels, expected, usable, energies, inlier_fwhm)
         if added:
+            straight_count = len(best.pairs)
             best.pairs = best.pairs + added
             best.extended = len(added)
-            best_scatter, best_residuals = scatter_of(best)
+            all_scatter, all_residuals = scatter_of(best)
 
     if best_scatter is not None:
         limit = max(EFFICIENCY_SUSPECT_SIGMA * best_scatter, EFFICIENCY_SUSPECT_FLOOR)
-        best.suspect = [pair for pair, r in zip(best.pairs, best_residuals)
+        straight = best.pairs[:len(best_residuals)]
+        best.suspect = [pair for pair, r in zip(straight, best_residuals)
                         if np.isfinite(r) and abs(r) > limit]
+        if best.extended and all_scatter is not None:
+            # the added pairs, judged against the curve through all
+            all_limit = max(EFFICIENCY_SUSPECT_SIGMA * all_scatter,
+                            EFFICIENCY_SUSPECT_FLOOR)
+            best.suspect += [pair for pair, r in zip(best.pairs[straight_count:],
+                                                     all_residuals[straight_count:])
+                             if np.isfinite(r) and abs(r) > all_limit]
         # Report the scatter of the curve that SURVIVES, not the one the
         # doubted points distorted. A suspect point is already kept out
         # of the calibration fit and out of the export -- it opens
@@ -582,7 +596,8 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
         # enough to stop a known-bad point inflating the number, and
         # chasing the sequence risks trimming a spectrum down to whatever
         # happens to be self-consistent.
-        kept = [pair for pair in best.pairs if pair not in best.suspect]
+        kept = [pair for pair in best.pairs[:len(best_residuals)]
+                if pair not in best.suspect]
         kept_scatter, _kept_residuals = scatter_of_pairs(kept)
         best.efficiency_scatter = (
             best_scatter if kept_scatter is None else kept_scatter
@@ -894,7 +909,8 @@ class RefitOutcome:
     other than the peak it was seeded on -- too wide, displaced, or with
     no positive area -- which is dropped rather than exported as a
     measurement of that line, and `excluded` when the user unticked it
-    in the calibration dialog.
+    in the calibration dialog. `compression` is the factor the peaks
+    were searched at (1 when none; see find_candidates).
     """
 
     __slots__ = ("results", "pairs", "outside", "invisible", "alongside",

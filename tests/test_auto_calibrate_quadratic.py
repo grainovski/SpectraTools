@@ -161,3 +161,30 @@ def test_no_pair_is_made_far_beyond_the_paired_range():
     assert far == []
     near, target = _extend_with((1000.0, 1300.0, 1700.0, 2000.0), rising, 2200.0)
     assert near == [(4, pytest.approx(target))]
+
+
+def test_an_added_pair_off_the_efficiency_curve_is_flagged_without_touching_the_straight_pairs(
+        monkeypatch):
+    """Straight pairs keep the verdict of the straight-line curve alone;
+    a badly wrong ADDED pair is itself flagged suspect."""
+    energies = [100.0 + 100.0 * k for k in range(12) if k != 5] + [650.0]
+    intensities = [1.0] * 12
+    efficiency = [1000.0 * (e / 100.0) ** -0.8 for e in energies]
+    channels = [e / 0.5 for e in energies]
+    # a peak far off where the straight line puts 650 keV, so only the
+    # (patched) extension pairs it
+    channels[-1] = 3000.0
+    areas = list(efficiency)
+    areas[-1] *= 1e-3  # the added line's peak: three decades off the curve
+    widths = [6.0] * 12
+    base = match(channels, widths, areas, energies, intensities, extend=False)
+    assert base.ok, base.reason
+    assert (11, 650.0) not in base.pairs
+    added = [(11, 650.0)]
+    monkeypatch.setattr(auto_calibrate, "_extend", lambda *a, **k: added)
+    result = match(channels, widths, areas, energies, intensities, extend=True)
+    assert result.ok, result.reason
+    assert result.extended == 1
+    assert result.pairs[-1] == (11, 650.0)
+    assert result.suspect == base.suspect + added
+    assert result.efficiency_scatter == base.efficiency_scatter

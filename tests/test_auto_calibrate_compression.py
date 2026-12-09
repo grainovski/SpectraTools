@@ -106,8 +106,9 @@ def test_the_menu_route_reaches_the_high_lines(qapp, tmp_path, monkeypatch):
     # the stored assignments, so this proves the refit path too.
     assert "refitted for CalEnEff" in window.statusBar().currentMessage()
     # 1408.01 keV is not asserted here: the review dialog's weighted
-    # straight line puts it ~50 channels off its peak (the quadratic of
-    # Task 3 is meant to cure that), outside the refit's 0.5 FWHM reach.
+    # straight line puts it ~50 channels off its peak, outside the refit's
+    # 0.5 FWHM reach. Under a non-linear detector the cure is ticking the
+    # review's Quadratic box (test_a_quadratic_review_refits_the_1408_kev_line).
     energies = [e for _c, e in active.energy_assignments.pairs]
     for wanted in (778.70, 964.05):
         assert any(abs(e - wanted) < 0.1 for e in energies), wanted
