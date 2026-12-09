@@ -230,6 +230,26 @@ def search(counts, sensitivity=DEFAULT_SENSITIVITY):
     return found
 
 
+def search_compressed(counts, factor, sensitivity=DEFAULT_SENSITIVITY):
+    """`search` on `counts` summed in blocks of `factor` (a shorter tail
+    is dropped), with every peak converted to full-resolution channels:
+    channel = k*c + (k-1)/2, fwhm *= k; prominence and height are divided
+    by k (counts per original channel). factor 1 is `search` itself."""
+    if factor == 1:
+        return search(counts, sensitivity)
+    counts = np.asarray(counts, dtype=float)
+    k = int(factor)
+    n = (counts.size // k) * k
+    summed = counts[:n].reshape(-1, k).sum(axis=1)
+    return [FoundPeak(channel=k * p.channel + (k - 1) / 2.0,
+                      fwhm=p.fwhm * k,
+                      prominence=p.prominence / k,
+                      significance=p.significance,
+                      height=p.height / k,
+                      broad=p.broad)
+            for p in search(summed, sensitivity)]
+
+
 # ------------------------------------------------------------- widths
 
 

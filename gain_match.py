@@ -245,6 +245,21 @@ def find_peaks(spectrum, sensitivity=peak_search.DEFAULT_SENSITIVITY,
     counts = np.asarray(spectrum, dtype=float)
     if counts.ndim != 1:
         raise GainMatchError("A singles spectrum must be one-dimensional.")
+    return _choose(counts, sensitivity, compression)[1]
+
+
+def best_compression(spectrum, sensitivity=peak_search.DEFAULT_SENSITIVITY):
+    """The compression factor find_peaks(spectrum, sensitivity) would
+    choose (1 when it finds nothing)."""
+    counts = np.asarray(spectrum, dtype=float)
+    if counts.ndim != 1:
+        raise GainMatchError("A singles spectrum must be one-dimensional.")
+    return _choose(counts, sensitivity)[0]
+
+
+def _choose(counts, sensitivity, compression=None):
+    """The (factor, peaks) find_peaks settles on; the one place the
+    compression rule lives."""
     factors = COMPRESSIONS if compression is None else (int(compression),)
     if any(f < 1 for f in factors):
         raise GainMatchError("The compression factor must be at least 1.")
@@ -256,11 +271,12 @@ def find_peaks(spectrum, sensitivity=peak_search.DEFAULT_SENSITIVITY,
     if best <= 0:
         # Nothing well sampled anywhere: the least compressed answer is
         # the one that has thrown away the least, so it is given as is.
-        return sorted(candidates[0][1], key=lambda p: p.centroid)
-    for (_factor, peaks), total in zip(candidates, totals):
+        factor, peaks = candidates[0]
+        return factor, sorted(peaks, key=lambda p: p.centroid)
+    for (factor, peaks), total in zip(candidates, totals):
         if total >= COMPRESSION_AREA_FRACTION * best:
-            return sorted(peaks, key=lambda p: p.centroid)
-    return []  # unreachable: the best factor always qualifies
+            return factor, sorted(peaks, key=lambda p: p.centroid)
+    return 1, []  # unreachable: the best factor always qualifies
 
 
 # ---------------------------------------------------------------- pairing
