@@ -111,3 +111,22 @@ def test_the_menu_route_reaches_the_high_lines(qapp, tmp_path, monkeypatch):
     energies = [e for _c, e in active.energy_assignments.pairs]
     for wanted in (778.70, 964.05):
         assert any(abs(e - wanted) < 0.1 for e in energies), wanted
+
+
+def test_a_quadratic_review_refits_the_1408_kev_line(qapp, tmp_path, monkeypatch):
+    from main_window import MainWindow
+
+    path = tmp_path / "labr.txt"
+    path.write_text("\n".join(str(int(v)) for v in spectrum("ch0")), encoding="utf-8")
+    window = MainWindow()
+    window._load_files([str(path)])
+    active = window.spectra[0]
+    auto_dialog, _assign = _run_and_accept(
+        window, monkeypatch, LABR_SOU,
+        before_accept=lambda dialog: dialog.quadratic_checkbox.setChecked(True))
+    outcome = auto_dialog.outcome
+    assert outcome is not None and outcome.match.ok, outcome and outcome.match.reason
+    assert "refitted for CalEnEff" in window.statusBar().currentMessage()
+    energies = [e for _c, e in active.energy_assignments.pairs]
+    assert any(abs(e - 1408.01) < 0.1 for e in energies), (
+        energies, window.statusBar().currentMessage())
