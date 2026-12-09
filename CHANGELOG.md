@@ -4,6 +4,38 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [7.2.0] - 2026-12-09
+
+### Added
+
+- **`152Eu_LaBr.sou`, an Eu-152 source file for LaBr<sub>3</sub> and other
+  wide-peak detectors.** It has the Sm K X-ray line at 41 keV -- the
+  strongest peak in a LaBr<sub>3</sub> Eu-152 spectrum, and missing from
+  `eu152.sou` -- lines too close to separate merged into one, and lines
+  weaker than 5% of 121.78 keV left out. With `eu152.sou`, gain matching
+  "by source" found no consistent gain on a LaBr<sub>3</sub> run and
+  automatic calibration refused it; with this file both identify the
+  lines. Twelve bundled source files now.
+
+### Changed
+
+- **Automatic calibration finds wide peaks.** The peak search only reports
+  peaks up to 60 channels wide, so on a 16k-channel LaBr<sub>3</sub>
+  spectrum it found nothing above about 450 keV. The search now runs at
+  the compression the gain match would choose (1, 2, 4 or 8) and every
+  fit is still made at full resolution. The status line says when it
+  compressed; the dialog's live peak count searches the same way.
+  Germanium spectra are searched at full resolution as before.
+- **Lines a straight line misses are paired under a quadratic.** Once the
+  straight-line identification has passed every check, further lines are
+  paired along a quadratic through the pairs -- only where the choice is
+  unambiguous, and never past the curve's turning point or far beyond the
+  paired range. Germanium results are unchanged; gain matching does not
+  use it.
+- On a non-linear detector, tick **Quadratic** in the review: with a
+  straight line the refit on OK puts 1408 keV about 50 channels off its
+  peak on a LaBr<sub>3</sub> run and leaves it out.
+
 ## [7.1.2] - 2026-12-03
 
 ### Fixed
