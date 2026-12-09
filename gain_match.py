@@ -159,10 +159,7 @@ class GainPeak:
 def _compress(counts, factor):
     """Sum `factor` adjacent channels; a tail shorter than `factor` is
     dropped (at most 7 channels of 16384, at the very top)."""
-    if factor == 1:
-        return counts
-    n = (counts.size // factor) * factor
-    return counts[:n].reshape(-1, factor).sum(axis=1)
+    return peak_search.compress(counts, factor)
 
 
 def _peaks_at(counts, factor, sensitivity):
@@ -174,12 +171,12 @@ def _peaks_at(counts, factor, sensitivity):
     therefore k*x + (k - 1)/2 in full ones. Widths and errors scale by k;
     areas are counts and do not scale.
     """
-    y = _compress(counts, factor)
+    y = peak_search.compress(counts, factor)
     found = peak_search.search(y, sensitivity)
     if not found:
         return []
     k = float(factor)
-    return [GainPeak(centroid=k * p.position + (k - 1.0) / 2.0,
+    return [GainPeak(centroid=peak_search.full_channel(p.position, k),
                      centroid_err=k * p.position_err,
                      fwhm=k * p.fwhm, area=p.area, area_err=p.area_err,
                      compression=factor)

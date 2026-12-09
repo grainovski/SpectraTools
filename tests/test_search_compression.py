@@ -60,3 +60,65 @@ def test_odd_and_short_spectra_search_without_error():
         assert isinstance(found, list)
         limit = (len(part) // 4) * 4 - 1
         assert all(0 <= p.channel <= limit for p in found)
+
+
+def test_compress_sums_blocks_and_drops_the_short_tail():
+    assert list(peak_search.compress(np.arange(10), 4)) == [6, 22]
+
+
+def test_compress_factor_one_returns_the_input_and_below_one_raises():
+    y = np.arange(5)
+    assert peak_search.compress(y, 1) is y
+    for bad in (0, -2):
+        try:
+            peak_search.compress(y, bad)
+        except ValueError:
+            continue
+        raise AssertionError("factor %d did not raise" % bad)
+
+
+def test_full_channel_is_the_block_centre():
+    assert peak_search.full_channel(3.0, 4) == 13.5
+    assert peak_search.full_channel(7.25, 1) == 7.25
+
+
+def _reference_peaks(counts, factor, sensitivity):
+    """gain_match._peaks_at as it was before the helpers moved."""
+    if factor == 1:
+        y = counts
+    else:
+        n = (counts.size // factor) * factor
+        y = counts[:n].reshape(-1, factor).sum(axis=1)
+    found = peak_search.search(y, sensitivity)
+    if not found:
+        return []
+    k = float(factor)
+    return [gain_match.GainPeak(centroid=k * p.position + (k - 1.0) / 2.0,
+                                centroid_err=k * p.position_err,
+                                fwhm=k * p.fwhm, area=p.area,
+                                area_err=p.area_err, compression=factor)
+            for p in gain_match._fit_significant(
+                np.arange(y.size, dtype=float), y, found)]
+
+
+def _bit_identity_spectra():
+    spe = np.asarray(load_spe(os.path.join(FIXTURES, "eu152_real.spe")),
+                     dtype=float)
+    return [("ch0", _labr("ch0_espectrum.txt")),
+            ("ch1", _labr("ch1_espectrum.txt")), ("spe", spe)]
+
+
+def test_gain_match_peaks_are_bit_identical_to_the_pre_helper_formula():
+    for name, raw in _bit_identity_spectra():
+        counts = np.asarray(raw, dtype=float)
+        for factor in gain_match.COMPRESSIONS:
+            want = _reference_peaks(counts, factor,
+                                    peak_search.DEFAULT_SENSITIVITY)
+            got = gain_match._peaks_at(counts, factor,
+                                       peak_search.DEFAULT_SENSITIVITY)
+            assert got == want, (name, factor)
+        chosen = gain_match.find_peaks(counts)
+        assert chosen == sorted(
+            _reference_peaks(counts, chosen[0].compression,
+                             peak_search.DEFAULT_SENSITIVITY)
+            if chosen else [], key=lambda p: p.centroid)

@@ -230,6 +230,29 @@ def search(counts, sensitivity=DEFAULT_SENSITIVITY):
     return found
 
 
+def compress(counts, factor):
+    """`counts` summed in blocks of `factor` channels; a tail shorter than
+    `factor` is dropped. factor 1 returns `counts` itself, below 1 raises
+    ValueError. The one block-summing rule (search_compressed and
+    gain_match share it)."""
+    k = int(factor)
+    if k < 1:
+        raise ValueError("compression factor must be at least 1")
+    if k == 1:
+        return counts
+    counts = np.asarray(counts)
+    n = (counts.size // k) * k
+    return counts[:n].reshape(-1, k).sum(axis=1)
+
+
+def full_channel(channel, factor):
+    """The full-resolution channel at the centre of compressed `channel`:
+    block j holds channels j*k ... j*k + k - 1, so k*c + (k - 1)/2. The
+    one place the conversion is written."""
+    k = factor
+    return k * channel + (k - 1) / 2.0
+
+
 def search_compressed(counts, factor, sensitivity=DEFAULT_SENSITIVITY):
     """`search` on `counts` summed in blocks of `factor` (a shorter tail
     is dropped), with every peak converted to full-resolution channels:
@@ -240,10 +263,8 @@ def search_compressed(counts, factor, sensitivity=DEFAULT_SENSITIVITY):
         raise ValueError("compression factor must be at least 1")
     if k == 1:
         return search(counts, sensitivity)
-    counts = np.asarray(counts, dtype=float)
-    n = (counts.size // k) * k
-    summed = counts[:n].reshape(-1, k).sum(axis=1)
-    return [FoundPeak(channel=k * p.channel + (k - 1) / 2.0,
+    summed = compress(np.asarray(counts, dtype=float), k)
+    return [FoundPeak(channel=full_channel(p.channel, k),
                       fwhm=p.fwhm * k,
                       prominence=p.prominence / k,
                       significance=p.significance,
