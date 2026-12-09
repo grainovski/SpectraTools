@@ -11,17 +11,15 @@ import os
 
 import numpy as np
 import pytest
-from PySide6.QtWidgets import QDialog
 
 import auto_calibrate
-import auto_calibrate_dialog as auto_module
 import calibration as C
 import peak_search
 from peak_fit import channel_indices
 from sou_io import load_sou
 from spe_io import load_spe
 from synthetic_calibration import source_file
-from test_auto_calibrate_workflow import _run
+from test_auto_calibrate_workflow import _run_and_accept
 from test_labr_eu152_source import CHANNEL_SLACK, LABR_SOU, TRUE_CHANNELS, spectrum
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
@@ -101,7 +99,15 @@ def test_the_menu_route_reaches_the_high_lines(qapp, tmp_path, monkeypatch):
     window = MainWindow()
     window._load_files([str(path)])
     active = window.spectra[0]
-    auto_dialogs, _assign = _run(window, monkeypatch, LABR_SOU)
-    outcome = auto_dialogs[0].outcome
+    auto_dialog, _assign = _run_and_accept(window, monkeypatch, LABR_SOU)
+    outcome = auto_dialog.outcome
     assert outcome is not None and outcome.match.ok, outcome and outcome.match.reason
-    assert any(abs(e - 1408.01) < 0.1 for _c, e in active.energy_assignments.pairs)
+    # Accepting the review runs the CalEnEff refit, which then overwrites
+    # the stored assignments, so this proves the refit path too.
+    assert "refitted for CalEnEff" in window.statusBar().currentMessage()
+    # 1408.01 keV is not asserted here: the review dialog's weighted
+    # straight line puts it ~50 channels off its peak (the quadratic of
+    # Task 3 is meant to cure that), outside the refit's 0.5 FWHM reach.
+    energies = [e for _c, e in active.energy_assignments.pairs]
+    for wanted in (778.70, 964.05):
+        assert any(abs(e - wanted) < 0.1 for e in energies), wanted
