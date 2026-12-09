@@ -647,6 +647,30 @@ fitted, peaks skipped for want of a clear background on both sides, fits
 that strayed off the peak they started from, fits that repeated a peak
 another fit had already caught, and fits set aside for an implausible
 width or a negative area.</p>
+<p><b>Peaks too wide for a full-resolution search.</b> The peak search
+only reports peaks 1.2 to 60 channels wide, so a spectrum whose peaks are
+too wide for it at full resolution -- a scintillator such as LaBr<sub>3</sub>
+-- would show none. The search is therefore run on a compressed copy of
+the spectrum, at the compression the gain match would choose (1, 2, 4 or
+8: the smallest factor whose peaks hold at least 90% of the best total
+area; 1 is the plain full-resolution search). The peaks it finds are
+converted back to full-resolution channels and every fit is still made at
+full resolution. The status line says "peaks searched at 4x compression"
+(or whichever factor) when it is more than 1. The refit on OK searches
+the same way.</p>
+<p><b>Lines a straight line misses.</b> Once the straight-line pairing
+has passed every check, further lines are paired under a quadratic
+through the pairs, but only where the choice is unambiguous: the nearest
+line lies within half an expected peak width, the next line is more than
+twice as far, no other peak is nearer that line, the quadratic is still
+rising there, and the peak is no further beyond the paired channels than a
+quarter of their span. The status line counts them as "reached by a
+quadratic beyond the straight line". They are not exempt from the
+efficiency check, so one can still open unticked as suspect. On a
+detector that is not linear, lines at the top of the range are refitted
+on OK only if the <b>Quadratic</b> box is ticked: on a real LaBr<sub>3</sub>
+run a straight line puts 1408 keV about 50 channels off its peak. For
+that detector load <code>152Eu_LaBr.sou</code>.</p>
 <p>A peak fitted twice -- once by hand before the run, once by the
 automatic pass -- appears twice in the table, and the energy goes to the
 automatic copy. Running again appends a second set of fits;

@@ -2348,3 +2348,13 @@ def test_the_tv_lines_the_knowledge_database_cites_say_what_it_says():
     body = "\n".join(mark_lines[28:37])
     assert "NPVecX2(mp,i) - NPVecX1(mp,i)" in body
     assert "return (range + VecNum(mp));" in body
+
+
+def test_help_explains_wide_peaks_and_the_quadratic():
+    text = _rendered_text(build_howto_html())
+    start = text.index("calibration spectrum and make it")
+    section = text[start:text.index("Go To an energy or channel", start)]
+    assert "too wide" in section
+    assert "compression" in section
+    assert "quadratic" in section
+    assert "152Eu_LaBr.sou" in section
