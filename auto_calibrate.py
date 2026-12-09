@@ -169,6 +169,13 @@ REFIT_SEARCH_FWHM = 0.5
 #: lines of Eu-152 -- so it cannot reach a neighbouring line by mistake.
 EXCLUDED_MATCH_KEV = 0.3
 
+#: Rounds of the quadratic extension of an accepted pairing (match,
+#: extend=True): each round refits the quadratic through every pair so
+#: far and pairs what it now reaches unambiguously; it stops early when a
+#: round adds nothing. gain_match._extend's count, for the same reason --
+#: each round can only reach a little further than the last.
+EXTEND_ROUNDS = 5
+
 
 class MatchResult:
     """What the search concluded.
@@ -180,14 +187,17 @@ class MatchResult:
     the subset of `pairs` whose area does not sit on the efficiency curve
     the others define; `efficiency_scatter` is that curve's residual rms
     in dex, or None when there were too few points to fit one.
+    `extended` counts the pairs (at the end of `pairs`) that the
+    quadratic extension added beyond the straight line; `gain`, `offset`
+    and `rms` stay those of the straight line.
     """
 
     __slots__ = ("pairs", "gain", "offset", "rms", "reason", "considered",
-                 "unusable", "suspect", "efficiency_scatter")
+                 "unusable", "suspect", "efficiency_scatter", "extended")
 
     def __init__(self, pairs=(), gain=0.0, offset=0.0, rms=float("inf"),
                  reason=None, considered=0, unusable=0, suspect=(),
-                 efficiency_scatter=None):
+                 efficiency_scatter=None, extended=0):
         self.pairs = list(pairs)
         self.gain = gain
         self.offset = offset
@@ -197,6 +207,7 @@ class MatchResult:
         self.unusable = unusable
         self.suspect = list(suspect)
         self.efficiency_scatter = efficiency_scatter
+        self.extended = extended
 
     @property
     def ok(self):
@@ -306,8 +317,57 @@ def efficiency_scatter(energies, areas, intensities):
     return float(np.sqrt(np.mean(residuals[ok] ** 2))), residuals
 
 
+def _extend(pairs, channels, expected, usable, energies, inlier_fwhm):
+    """The pairs a quadratic through the accepted `pairs` reaches
+    unambiguously, in rounds (EXTEND_ROUNDS) -- only the new ones, as
+    [(peak index, energy)].
+
+    gain_match._extend's rules, in energy: a free peak (usable, unpaired)
+    takes its nearest free line only when the line lies within
+    `inlier_fwhm` of the peak's expected width (converted to keV by the
+    quadratic's slope there), the runner-up free line is more than twice
+    as far, and no other free peak lands nearer that line (mutual).
+    Anything less is left unpaired, not guessed.
+    """
+    paired = list(pairs)
+    added_all = []
+    for _round in range(EXTEND_ROUNDS):
+        x = channels[[k for k, _e in paired]]
+        y = np.asarray([e for _k, e in paired], dtype=float)
+        coefficients = np.polynomial.polynomial.polyfit(x, y, 2)
+        taken_peaks = {k for k, _e in paired}
+        taken_lines = {e for _k, e in paired}
+        free_peaks = [k for k in range(channels.size)
+                      if usable[k] and k not in taken_peaks]
+        free_lines = np.asarray([e for e in energies.tolist() if e not in taken_lines],
+                                dtype=float)
+        if not free_peaks or free_lines.size == 0:
+            break
+        predicted = np.polynomial.polynomial.polyval(channels[free_peaks], coefficients)
+        slope = np.abs(coefficients[1] + 2.0 * coefficients[2] * channels[free_peaks])
+        added = []
+        for i, k in enumerate(free_peaks):
+            d = np.abs(free_lines - predicted[i])
+            order = np.argsort(d)
+            nearest = float(d[order[0]])
+            if not nearest <= inlier_fwhm * expected[k] * slope[i]:
+                continue
+            if order.size > 1 and not d[order[1]] > 2.0 * nearest:
+                continue
+            line = float(free_lines[order[0]])
+            if free_peaks[int(np.argmin(np.abs(predicted - line)))] != k:
+                continue
+            added.append((int(k), line))
+        if not added:
+            break
+        added.sort()
+        paired.extend(added)
+        added_all.extend(added)
+    return added_all
+
+
 def match(peak_channels, peak_fwhms, peak_weights, line_energies,
-          line_intensities=None, inlier_fwhm=INLIER_FWHM):
+          line_intensities=None, inlier_fwhm=INLIER_FWHM, extend=True):
     """Assign source lines to peaks with no prior calibration.
 
     `peak_weights` ranks peaks for anchor selection and, being the fitted
@@ -319,6 +379,15 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
     Returns a MatchResult. Failure is reported, never guessed at: a
     calibration built on a wrong pairing looks entirely reasonable, since
     it passes through every point it was fitted to.
+
+    `extend`: once the straight-line pairing has passed every check, pair
+    the lines a quadratic through it reaches unambiguously (_extend) --
+    a LaBr3 detector's high lines can sit outside the straight line's
+    window. It runs only on an accepted result and only adds pairs, so
+    it never turns a refusal into an acceptance or the reverse; the
+    efficiency gate judges the straight-line pairs alone, and the added
+    pairs take part only in the suspect flagging that follows.
+    gain_match passes False: its own _extend does this on the gain map.
     """
     channels = np.asarray(peak_channels, dtype=float)
     fwhms = np.asarray(peak_fwhms, dtype=float)
@@ -463,14 +532,24 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
                         f"assign two peaks by hand to settle it"),
                 considered=considered, unusable=unusable)
 
+    if best_scatter is not None and best_scatter > EFFICIENCY_MAX_SCATTER:
+        return MatchResult(
+            reason=(f"the peak areas do not follow a detector efficiency curve "
+                    f"under this assignment (scatter a factor of "
+                    f"{10 ** best_scatter:.1f} about the curve); the lines are "
+                    f"probably paired wrongly"),
+            considered=considered, unusable=unusable)
+
+    # Accepted. Only now may the pairing grow, so nothing added here can
+    # have decided the acceptance.
+    if extend:
+        added = _extend(best.pairs, channels, expected, usable, energies, inlier_fwhm)
+        if added:
+            best.pairs = best.pairs + added
+            best.extended = len(added)
+            best_scatter, best_residuals = scatter_of(best)
+
     if best_scatter is not None:
-        if best_scatter > EFFICIENCY_MAX_SCATTER:
-            return MatchResult(
-                reason=(f"the peak areas do not follow a detector efficiency curve "
-                        f"under this assignment (scatter a factor of "
-                        f"{10 ** best_scatter:.1f} about the curve); the lines are "
-                        f"probably paired wrongly"),
-                considered=considered, unusable=unusable)
         limit = max(EFFICIENCY_SUSPECT_SIGMA * best_scatter, EFFICIENCY_SUSPECT_FLOOR)
         best.suspect = [pair for pair, r in zip(best.pairs, best_residuals)
                         if np.isfinite(r) and abs(r) > limit]
@@ -700,6 +779,9 @@ class AutoCalibration:
             if self.match.suspect:
                 text += (f", {len(self.match.suspect)} of them left out of the fit as "
                          f"suspect (area off the efficiency curve)")
+            if self.match.extended:
+                text += (f", {self.match.extended} of them reached by a quadratic "
+                         f"beyond the straight line")
         else:
             text += f"none identified: {self.match.reason}"
         # Set aside is not the same as unidentified, and a user counting

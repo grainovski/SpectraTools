@@ -44,10 +44,21 @@ def true_fwhm(channel):
     return 2.3548 * (SIGMA_AT_ZERO + SIGMA_PER_CHANNEL * channel)
 
 
+def line_channel(energy, offset, gain, quadratic=0.0):
+    """The channel a line of `energy` sits at under energy = offset +
+    gain * channel + quadratic * channel**2: the positive root, written
+    in the form that stays exact as `quadratic` goes to zero."""
+    if quadratic == 0.0:
+        return (energy - offset) / gain
+    above = energy - offset
+    return 2.0 * above / (gain + np.sqrt(gain * gain + 4.0 * quadratic * above))
+
+
 def spectrum_from_source(sou_path, offset, gain, channels=8192, seed=1,
-                         peak_counts=60000.0, continuum=2500.0):
+                         peak_counts=60000.0, continuum=2500.0, quadratic=0.0):
     """Poisson counts for a spectrum of the nuclide in `sou_path`, laid
-    out so that energy = offset + gain * channel.
+    out so that energy = offset + gain * channel + quadratic * channel**2
+    (`quadratic` 0, the default, is the straight layout).
 
     Lines that fall off the spectrum, or that would be too weak to see,
     are simply not drawn -- as in a real measurement.
@@ -56,7 +67,7 @@ def spectrum_from_source(sou_path, offset, gain, channels=8192, seed=1,
     x = np.arange(channels, dtype=float)
     clean = continuum * np.exp(-x / 1500.0) + 30.0
     for line in load_sou(sou_path):
-        centre = (line.energy - offset) / gain
+        centre = line_channel(line.energy, offset, gain, quadratic)
         if not (40 < centre < channels - 40):
             continue
         sigma = SIGMA_AT_ZERO + SIGMA_PER_CHANNEL * centre
@@ -67,13 +78,19 @@ def spectrum_from_source(sou_path, offset, gain, channels=8192, seed=1,
     return rng.poisson(clean).astype(float)
 
 
-def wrong_assignments(pairs, positions, offset, gain, tolerance_kev=3.0):
+def wrong_assignments(pairs, positions, offset, gain, tolerance_kev=3.0,
+                      quadratic=0.0):
     """Indices of the (peak index, energy) pairs whose energy is not the
-    line the peak at `positions[index]` truly is.
+    line the peak at `positions[index]` truly is, under the layout
+    spectrum_from_source drew with the same `quadratic`.
 
     Three keV: a correct assignment differs from the truth by the
     centroid's own noise, a fraction of a keV, while the failures this
     exists to count are ten to twenty keV off.
     """
+    if quadratic == 0.0:
+        return [k for k, energy in pairs
+                if abs((offset + gain * positions[k]) - energy) > tolerance_kev]
     return [k for k, energy in pairs
-            if abs((offset + gain * positions[k]) - energy) > tolerance_kev]
+            if abs((offset + gain * positions[k] + quadratic * positions[k] ** 2)
+                   - energy) > tolerance_kev]

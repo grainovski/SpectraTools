@@ -470,8 +470,11 @@ def _assign(channels, fwhms, weights, refs, ref_weights=None):
     most = max((len(c[2]) for c in candidates), default=0)
 
     if most >= auto_calibrate.MIN_INLIERS and channels.size >= auto_calibrate.MIN_INLIERS:
+        # extend=False: the quadratic growth of a confirmed pairing is
+        # pair_peaks' own _extend, on the gain map rather than in energy.
         result = auto_calibrate.match(channels, fwhms, weights, refs_sorted.tolist(),
-                                      None if rw_sorted is None else rw_sorted.tolist())
+                                      None if rw_sorted is None else rw_sorted.tolist(),
+                                      extend=False)
         if not result.ok:
             return _Assignment(reason=result.reason)
         return _Assignment(pairs=result.pairs,
