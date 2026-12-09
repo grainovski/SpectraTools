@@ -24,6 +24,10 @@ Task 9). The FIRST file is the reference: every setting here, and steps
 is added; one that cannot be sorted with the first -- another stream, a
 different timestamp tick, not time-sorted, or without one of the chosen
 channels -- is refused with its name and the reason.
+
+Under the Files table, the counting-rate panel (7.3.0,
+listmode_rate_panel) plots the file selected there -- the first file
+when none is -- from the events the Flags table keeps.
 """
 
 import os
@@ -32,12 +36,13 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
+    QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 import listmode_io
 from dialog_utils import start_flow
+from listmode_rate_panel import RatePanel
 from listmode_session import InputFile, StepDialog, progress_job, step_title
 
 FILE_FILTER = "CoMPASS list-mode data (*.root);;All files (*)"
@@ -188,6 +193,7 @@ class ListModeInputDialog(StepDialog):
         self.run_info = None
         self.path = None
         self.more = []              # InputFile of the 2nd, 3rd... file
+        self._shown_paths = []      # the Files table's paths, normalised
         self.setMinimumWidth(640)
 
         # File row: the first (reference) file.
@@ -233,6 +239,7 @@ class ListModeInputDialog(StepDialog):
                 col, QHeaderView.ResizeMode.ResizeToContents)
         self.files_table.setMinimumHeight(70)
         self.files_table.setMaximumHeight(130)
+        self.files_table.itemSelectionChanged.connect(self._on_file_selected)
         files_layout.addWidget(self.files_table, 1)
         file_buttons = QVBoxLayout()
         self.first_button = QPushButton("Make first")
@@ -249,6 +256,10 @@ class ListModeInputDialog(StepDialog):
         files_layout.addLayout(file_buttons)
         self.body.addWidget(files_box)
 
+        # Counting rate of the selected file (7.3.0).
+        self.rate_panel = RatePanel(self._theme)
+        self.body.addWidget(self.rate_panel)
+
         self.error_label = QLabel()
         self.error_label.setWordWrap(True)
         self.warning_label = QLabel()
@@ -262,24 +273,31 @@ class ListModeInputDialog(StepDialog):
         self.body.addWidget(self.error_label)
         self.body.addWidget(self.warning_label)
 
-        # What the file holds.
+        # What the file holds. Short fields share a row, so the box takes
+        # five rows rather than nine (7.3.0: room for the rate panel on a
+        # 1080-pixel screen); the long ones span the full width.
         info_box = QGroupBox("File")
-        form = QFormLayout(info_box)
+        grid = QGridLayout(info_box)
+        grid.setVerticalSpacing(4)
         self.info_labels = {}
-        for key, text in (("tree", "Tree / stream:"),
-                          ("entries", "Entries:"),
-                          ("channels", "Events per channel:"),
-                          ("granularity", "Timestamp granularity:"),
-                          ("sorted", "Time order:"),
-                          ("run", "Run:"),
-                          ("start", "Start:"),
-                          ("stop", "Stop:"),
-                          ("live", "Live time:")):
-            label = QLabel("—")
-            label.setTextInteractionFlags(
-                Qt.TextInteractionFlag.TextSelectableByMouse)
-            form.addRow(text, label)
-            self.info_labels[key] = label
+        rows = ((("tree", "Tree / stream:"), ("sorted", "Time order:")),
+                (("entries", "Entries:"),
+                 ("granularity", "Timestamp granularity:")),
+                (("channels", "Events per channel:"),),
+                (("run", "Run:"), ("start", "Start:"), ("stop", "Stop:")),
+                (("live", "Live time:"),))
+        for r, fields in enumerate(rows):
+            for k, (key, text) in enumerate(fields):
+                label = QLabel("—")
+                label.setTextInteractionFlags(
+                    Qt.TextInteractionFlag.TextSelectableByMouse)
+                grid.addWidget(QLabel(text), r, 2 * k)
+                # The last field of a row takes the rest of it.
+                span = 1 if k < len(fields) - 1 else 6 - 2 * k - 1
+                grid.addWidget(label, r, 2 * k + 1, 1, span)
+                self.info_labels[key] = label
+        for col in (1, 3, 5):
+            grid.setColumnStretch(col, 1)
         self.body.addWidget(info_box)
 
         # Flags.
@@ -302,6 +320,7 @@ class ListModeInputDialog(StepDialog):
                                     QHeaderView.ResizeMode.ResizeToContents)
         self.flags_table.setColumnHidden(COL_ALL, True)
         self.flags_table.setMinimumHeight(110)
+        self.flags_table.itemChanged.connect(self._on_flag_item_changed)
         flags_layout.addWidget(self.flags_table)
         self.body.addWidget(flags_box)
 
@@ -635,6 +654,46 @@ class ListModeInputDialog(StepDialog):
         rows = self.files_table.selectionModel().selectedRows()
         return rows[0].row() if rows else -1
 
+    def rate_file_index(self):
+        """Which file the counting-rate panel shows: the one selected in
+        the Files table, the first when none is; -1 with no file."""
+        n = len(self.files())
+        row = self._selected_row()
+        return row if 0 <= row < n else (0 if n else -1)
+
+    def _update_rate_panel(self):
+        """Redraw the counting-rate panel for the file rate_file_index,
+        the Flags ticks and the detectors chosen."""
+        files = self.files()
+        i = self.rate_file_index()
+        if i < 0:
+            self.rate_panel.set_data(None)
+            return
+        f = files[i]
+        path = self.path if i == 0 else f.path
+        self.rate_panel.set_data(
+            getattr(f.listmode, "rate", None), path=path,
+            run_id=None if f.run_info is None else f.run_info.run_id,
+            all_rates=[getattr(g.listmode, "rate", None) for g in files],
+            exclude=self.excluded_flag_values(),
+            x_channel=self.x_combo.currentData(),
+            y_channel=self.y_combo.currentData())
+
+    def _on_file_selected(self):
+        try:
+            self._update_rate_panel()
+        except Exception as exc:  # a slot must never swallow it
+            QMessageBox.warning(self, self.windowTitle(),
+                                f"{type(exc).__name__}: {exc}")
+
+    def _on_flag_item_changed(self, item):
+        try:
+            if item.column() == COL_EXCLUDE:
+                self._update_rate_panel()
+        except Exception as exc:  # a slot must never swallow it
+            QMessageBox.warning(self, self.windowTitle(),
+                                f"{type(exc).__name__}: {exc}")
+
     def _make_selected_first(self):
         try:
             self.make_first(self._selected_row())
@@ -768,6 +827,7 @@ class ListModeInputDialog(StepDialog):
         # Next stays enabled: apply_to_session says why it refuses,
         # which a greyed-out button would not.
         self._fill_channels()
+        self._update_rate_panel()
 
     def _update_warnings(self):
         lm = self.listmode
@@ -792,7 +852,32 @@ class ListModeInputDialog(StepDialog):
         self.warning_label.setVisible(bool(warnings))
 
     def _fill_files(self):
+        """Rebuild the Files table. The file selected stays selected
+        while it is still listed (wherever it moved); otherwise nothing
+        is, and the counting-rate panel shows the first file."""
         table = self.files_table
+        keep = self._shown_path(self._selected_row())
+        paths = [os.path.normcase(os.path.abspath(str(p)))
+                 for p in self.file_paths()]
+        table.blockSignals(True)
+        try:
+            self._fill_files_rows()
+            table.clearSelection()
+            if keep is not None and keep in paths:
+                table.selectRow(paths.index(keep))
+        finally:
+            table.blockSignals(False)
+
+    def _shown_path(self, row):
+        """The normalised path of the file at `row` when the table was
+        last filled (the list may have changed since); None for -1."""
+        shown = self._shown_paths
+        return shown[row] if 0 <= row < len(shown) else None
+
+    def _fill_files_rows(self):
+        table = self.files_table
+        self._shown_paths = [os.path.normcase(os.path.abspath(str(p)))
+                             for p in self.file_paths()]
         table.setRowCount(0)
         for i, f in enumerate(self.files()):
             path = self.path if i == 0 else f.path
@@ -819,6 +904,25 @@ class ListModeInputDialog(StepDialog):
         self.remove_button.setEnabled(table.rowCount() > 0)
 
     def _fill_flags(self, exclude):
+        table = self.flags_table
+        table.blockSignals(True)        # itemChanged: the rate panel
+        try:
+            self._fill_flags_rows(exclude)
+        finally:
+            table.blockSignals(False)
+        # No taller than its rows need (7.3.0): the empty space below a
+        # few rows went to the table, not to the rate panel or the Files.
+        table.setMaximumHeight(max(table.minimumHeight(), self._table_height(
+            table, max(table.rowCount(), 2))))
+
+    @staticmethod
+    def _table_height(table, rows):
+        """Height showing the header and `rows` rows without scrolling."""
+        header = table.horizontalHeader().sizeHint().height()
+        row = table.verticalHeader().defaultSectionSize()
+        return header + rows * row + 2 * table.frameWidth() + 2
+
+    def _fill_flags_rows(self, exclude):
         lm = self.listmode
         first_counts = {} if lm is None else lm.flag_counts
         counts = self._flag_counts_all()
@@ -891,6 +995,12 @@ class ListModeInputDialog(StepDialog):
         self.channel_label.setVisible(bool(text))
         # A further file may lack a channel just chosen.
         self._update_warnings()
+        # The ratio is CH(X)/CH(Y). Also a slot (the combos' index).
+        try:
+            self._update_rate_panel()
+        except Exception as exc:  # a slot must never swallow it
+            QMessageBox.warning(self, self.windowTitle(),
+                                f"{type(exc).__name__}: {exc}")
 
     def _snap_spin(self):
         g = self.granularity_ps()

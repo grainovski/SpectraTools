@@ -4,6 +4,35 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [7.3.0] - 2026-12-10
+
+### Added
+
+- **Counting-rate panel in Sort List-Mode γγ Data, step 1.** Under the
+  Files table, each channel's rate (events per second; CH0 red, CH1
+  blue) in the file selected there -- the first file when none is --
+  is plotted against the run's own clock, the raw timestamps, so a
+  CoMPASS subrun file sits where its clock continues the previous
+  file's. Only the events the Flags table keeps are counted, and the
+  plot redraws when an Exclude tick changes. The bin width is set in
+  whole seconds (1 to 3,600 s, 10 s by default) and the time axis in
+  seconds or minutes. The file's span, first to last timestamp, is
+  shaded, with a dashed line at its start labelled with its subrun
+  number (_1 for SData_<run>_1.root, _0 for a file without one). Each
+  bin is divided by the part of it inside that span, so the first and
+  last bins are not biased low. Beside the plot, CH(X)/CH(Y) -- the X
+  detector's kept events over the Y detector's -- with its Poisson
+  uncertainty, for the file and, with several files, for all of them
+  together. The counts are taken per second, Flags value and channel in
+  the pass that already reads each file, so nothing is read again.
+
+### Changed
+
+- Step 1's File box puts its short fields side by side (five rows
+  instead of nine), and the Flags table no longer grows taller than its
+  rows need, to make room for the counting-rate panel on a 1080-pixel
+  screen.
+
 ## [7.2.1] - 2026-12-09
 
 ### Fixed

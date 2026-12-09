@@ -996,7 +996,32 @@ in red with that reason, and Next is refused until the detectors or the
 list change. A file already in the list (the same file, however its path
 is written) is not added again: a note in red names it, and each file is
 sorted once. To sort the same data twice on purpose, copy the file under
-another name. The <b>File</b>
+another name. Under the Files table, the <b>Counting rate</b> plot shows
+each channel's rate (events per second; CH0 red, CH1 blue) in the file
+selected in the Files table, or in the first file when none is selected,
+against the run's own clock: the raw timestamps, so a CoMPASS subrun file
+(SData_&lt;run&gt;_1.root, _2, &hellip;), whose clock continues the
+previous file's, sits where it was measured. Only the events the
+<b>Flags</b> table keeps are counted, and the plot redraws when an
+Exclude tick changes. <b>Bin width</b> is in whole seconds (1 to 3,600 s,
+10 s by default); <b>Time in</b> shows the time axis in seconds or
+minutes. The file's span, from its first to its last timestamp, is
+shaded, and a dashed line at its start is labelled with its subrun
+number: _1 for SData_&lt;run&gt;_1.root, _0 for a file without one.
+(Without the run's info.txt, a trailing _<i>N</i> is taken as the subrun
+number only when it has at most three digits and no leading zero, so a
+run named after a date, such as Co60_021226, is not mistaken for subrun
+21226.) Each bin's count is divided by the part of the bin inside that
+span, so the partly covered first and last bins are not biased low.
+Beside the plot, CH<i>x</i>/CH<i>y</i> is the X detector's kept events
+over the Y detector's (the detectors chosen under <b>Pairing</b>), with
+the Poisson uncertainty <i>r</i>&middot;&radic;(1/<i>a</i> +
+1/<i>b</i>), for this file and, with several files, for all of them
+together; it reads &mdash; when the Y detector has no kept events. The
+counts are taken in the same pass that reads the file, so nothing is
+read again when the selection, a tick, the bin width or the unit
+changes. A file whose timestamps span more than 7 days shows no plot,
+only the ratios. The <b>File</b>
 box then shows what the first file holds: the tree and stream (RAW, UNFILTERED or
 FILTERED -- CoMPASS's tree name says which), the number of entries, events
 per channel, the timestamp granularity found in the file (10 ns unless

@@ -150,10 +150,12 @@ class ListModeFile:
         granularity_ps     gcd of the non-zero timestamps in the first
                            granularity_sample events; None if all were 0
         is_sorted          True if timestamps never decrease over the file
+        rate               RateHistogram of the events on the run clock
+                           (7.3.0), or None (no events, or not built)
     """
 
     def __init__(self, path, tree_name, n_entries, events_per_channel,
-                 flag_counts, granularity_ps, is_sorted):
+                 flag_counts, granularity_ps, is_sorted, rate=None):
         self.path = Path(path)
         self.tree_name = tree_name
         self.stream = STREAMS[tree_name]
@@ -162,11 +164,231 @@ class ListModeFile:
         self.flag_counts = flag_counts
         self.granularity_ps = granularity_ps
         self.is_sorted = is_sorted
+        self.rate = rate
 
     def __repr__(self):
         return (f"ListModeFile({str(self.path)!r}, tree={self.tree_name!r}, "
                 f"entries={self.n_entries}, granularity_ps="
                 f"{self.granularity_ps}, sorted={self.is_sorted})")
+
+
+# ------------------------------------------------------------ counting rate
+
+PS_PER_S = 1_000_000_000_000
+
+#: Longest run-clock span binned per second (7.3.0). Beyond it the 1 s
+#: histogram is not kept (RateHistogram.counts is None): a corrupt
+#: timestamp far in the future would otherwise make it huge.
+MAX_RATE_SPAN_S = 7 * 24 * 3600
+
+
+class RateHistogram(NamedTuple):
+    """Events per second on the run's own clock, per Flags value and
+    channel, built by open_listmode in its one pass (7.3.0).
+
+    Bin k of `counts` holds the events with origin_s + k <= t <
+    origin_s + k + 1 (t the timestamp in s), so the time axis is the
+    raw timestamps: a CoMPASS subrun file, whose clock continues the
+    previous file's, starts where that one ended.
+
+    Attributes:
+        origin_s     floor of the earliest timestamp, in whole seconds
+        t_first_s    earliest timestamp, s
+        t_last_s     latest timestamp, s
+        flag_values  the Flags values present, ascending
+        channels     the channels present, ascending
+        counts       int64 [len(flag_values), len(channels), n_bins], or
+                     None when the timestamps span more than
+                     MAX_RATE_SPAN_S
+        totals       int64 [len(flag_values), len(channels)], events per
+                     Flags value and channel (always kept)
+    """
+    origin_s: int
+    t_first_s: float
+    t_last_s: float
+    flag_values: tuple
+    channels: tuple
+    counts: object
+    totals: np.ndarray
+
+
+def _grow(array, shape, offsets=None):
+    """`array` copied into a zero array of `shape` (each axis at least as
+    long) at `offsets` (default all 0); `array` itself when the shape
+    already matches and nothing moves."""
+    offsets = offsets or (0,) * array.ndim
+    if tuple(array.shape) == tuple(shape) and not any(offsets):
+        return array
+    out = np.zeros(shape, dtype=array.dtype)
+    out[tuple(slice(o, o + n) for o, n in zip(offsets, array.shape))] = array
+    return out
+
+
+class _RateAccumulator:
+    """Builds a RateHistogram chunk by chunk (open_listmode's pass)."""
+
+    def __init__(self):
+        self.flags = []            # Flags values, in order of first sight
+        self.row = {}              # value -> row of counts / totals
+        self.totals = np.zeros((0, 0), dtype=np.int64)
+        self.counts = np.zeros((0, 0, 0), dtype=np.int64)
+        self.origin = None         # second of counts[..., 0]
+        self.t_min = None          # ps
+        self.t_max = None
+
+    def add(self, chunk, values, index, n_channels, chunk_sorted):
+        """Count `chunk`: `values` are its distinct Flags values
+        (ascending), `index` each event's position in `values` (None
+        when there is only one), n_channels - 1 its largest channel, and
+        `chunk_sorted` whether its timestamps never decrease (then the
+        second of each event is found by bisection, not division)."""
+        ts = chunk.timestamp
+        if not ts.size:
+            return
+        if chunk_sorted:
+            tmin, tmax = int(ts[0]), int(ts[-1])
+        else:
+            tmin, tmax = int(ts.min()), int(ts.max())
+        self.t_min = tmin if self.t_min is None else min(self.t_min, tmin)
+        self.t_max = tmax if self.t_max is None else max(self.t_max, tmax)
+        for v in values.tolist():
+            if v not in self.row:
+                self.row[v] = len(self.flags)
+                self.flags.append(v)
+        rows = np.array([self.row[v] for v in values.tolist()], dtype=np.int64)
+        k = values.size
+        nc = max(n_channels, self.totals.shape[1])
+        self.totals = _grow(self.totals, (len(self.flags), nc))
+        # Each event's (Flags value, channel) as one small integer.
+        if index is None:
+            key = chunk.channel.astype(np.intp)
+        else:
+            key = index * np.intp(n_channels)
+            key += chunk.channel
+        lo, hi = tmin // PS_PER_S, tmax // PS_PER_S
+        if self.t_max - self.t_min > MAX_RATE_SPAN_S * PS_PER_S:
+            self.counts = None
+        if self.counts is None:
+            totals = np.bincount(key, minlength=k * n_channels)
+            self.totals[rows, :n_channels] += totals.reshape(k, n_channels)
+            return
+        if self.origin is not None:
+            end = self.origin + self.counts.shape[2] - 1
+            lo_all, hi_all = min(lo, self.origin), max(hi, end)
+        else:
+            lo_all, hi_all = lo, hi
+        nb = hi - lo + 1
+        width = k * n_channels
+        if chunk_sorted and nb * 1000 <= ts.size:
+            # Time-sorted and dense (CoMPASS's usual case): each second
+            # is a slice, found by bisection, and counted on its own.
+            bounds = np.arange(lo + 1, hi + 1, dtype=np.int64) * PS_PER_S
+            edges = [0] + np.searchsorted(ts, bounds).tolist() + [ts.size]
+            per_second = np.empty((nb, width), dtype=np.int64)
+            for j in range(nb):
+                per_second[j] = np.bincount(key[edges[j]:edges[j + 1]],
+                                            minlength=width)
+            hist = per_second.T.reshape(k, n_channels, nb)
+        else:
+            second = ts // PS_PER_S
+            second -= lo
+            key *= np.intp(nb)
+            key += second
+            hist = np.bincount(key, minlength=width * nb).reshape(
+                k, n_channels, nb)
+        shift = 0 if self.origin is None else self.origin - lo_all
+        self.counts = _grow(self.counts,
+                            (len(self.flags), nc, hi_all - lo_all + 1),
+                            (0, 0, shift))
+        self.origin = lo_all
+        start = lo - lo_all
+        self.counts[rows, :n_channels, start:start + nb] += hist
+        self.totals[rows, :n_channels] += hist.sum(axis=2)
+
+    def result(self):
+        """The RateHistogram, or None when no event was seen."""
+        if self.t_min is None:
+            return None
+        order = np.argsort(self.flags)
+        present = np.flatnonzero(self.totals.sum(axis=0))
+        totals = self.totals[order][:, present]
+        counts = (None if self.counts is None
+                  else self.counts[order][:, present])
+        return RateHistogram(
+            origin_s=int(self.t_min // PS_PER_S),
+            t_first_s=self.t_min / PS_PER_S,
+            t_last_s=self.t_max / PS_PER_S,
+            flag_values=tuple(int(self.flags[i]) for i in order),
+            channels=tuple(int(c) for c in present),
+            counts=counts, totals=totals)
+
+
+class RateCurves(NamedTuple):
+    """What the counting-rate panel draws (rate_curves)."""
+    edges_s: np.ndarray      # bin edges on the run clock, s (n_bins + 1)
+    channels: tuple          # channel of each row
+    counts: np.ndarray       # int64 [len(channels), n_bins]
+    exposure_s: np.ndarray   # part of each bin inside [t_first, t_last], s
+    rates: np.ndarray        # counts / exposure, 1/s; NaN where exposure 0
+
+
+def _kept_rows(rate, exclude):
+    """Which Flags rows of `rate` survive the exclusion of `exclude`."""
+    exclude = {int(v) for v in exclude}
+    return np.array([v not in exclude for v in rate.flag_values], dtype=bool)
+
+
+def kept_counts(rate, exclude=()):
+    """{channel: events} of `rate` (RateHistogram) whose Flags value is
+    not in `exclude`; every channel present is a key."""
+    totals = rate.totals[_kept_rows(rate, exclude)].sum(axis=0)
+    return {c: int(n) for c, n in zip(rate.channels, totals)}
+
+
+def rate_curves(rate, exclude=(), bin_s=10):
+    """The counting rate of `rate` (RateHistogram) per channel, from the
+    events whose Flags value is not in `exclude`, in bins of `bin_s`
+    whole seconds starting at rate.origin_s.
+
+    The rate in a bin is its count divided by the part of the bin that
+    lies inside [t_first_s, t_last_s], not by the full width, so the
+    partly covered first and last bins are not biased low. Raises
+    ValueError when the per-second histogram was not kept
+    (rate.counts is None)."""
+    if rate.counts is None:
+        raise ValueError("no per-second histogram (the timestamps span "
+                         f"more than {MAX_RATE_SPAN_S // 86400} days)")
+    w = int(bin_s)
+    if w < 1:
+        raise ValueError(f"bin width must be at least 1 s, not {bin_s}")
+    per_s = rate.counts[_kept_rows(rate, exclude)].sum(axis=0)
+    n_ch, n1 = per_s.shape
+    n = -(-n1 // w)
+    padded = np.zeros((n_ch, n * w), dtype=np.int64)
+    padded[:, :n1] = per_s
+    counts = padded.reshape(n_ch, n, w).sum(axis=2)
+    edges = rate.origin_s + w * np.arange(n + 1, dtype=np.float64)
+    exposure = np.clip(np.minimum(edges[1:], rate.t_last_s)
+                       - np.maximum(edges[:-1], rate.t_first_s), 0.0, None)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rates = np.where(exposure > 0, counts / np.where(exposure > 0,
+                                                         exposure, 1.0),
+                         np.nan)
+    return RateCurves(edges, tuple(rate.channels), counts, exposure, rates)
+
+
+def _flag_index(values, flags):
+    """Each event's position in `values` (a chunk's distinct Flags
+    values, ascending), or None when there is only one value. A few
+    comparisons are much cheaper than a bisection per event."""
+    if values.size <= 1:
+        return None
+    if values.size > 8:
+        return np.searchsorted(values, flags)
+    index = (flags >= values[1]).astype(np.intp)
+    for v in values[2:]:
+        index += flags >= v
+    return index
 
 
 def _require_uproot(path):
@@ -338,7 +560,9 @@ def open_listmode(path, step_size=DEFAULT_STEP_SIZE,
     timestamps: CoMPASS writes coarse 10 ns ticks unless the fine timestamp
     is on, and the Δt spectrum must be binned at that tick or every other
     bin comes out empty. A sample is enough -- one off-grid value already
-    lowers the gcd -- and keeps the cost bounded.
+    lowers the gcd -- and keeps the cost bounded. The same pass counts
+    the events per second, Flags value and channel (ListModeFile.rate,
+    7.3.0) for step 1's counting-rate panel.
     """
     path = Path(path)
     handle, tree_name = _open_tree(path)
@@ -348,25 +572,32 @@ def open_listmode(path, step_size=DEFAULT_STEP_SIZE,
     last_ts = None
     gcd = 0
     sampled = 0
+    rate = _RateAccumulator()
     with handle:
         n_entries = int(handle[tree_name].num_entries)
         for chunk in _iterate(handle, tree_name, path, step_size):
             counts = np.bincount(chunk.channel)
+            n_channels = counts.size
             if counts.size > channel_counts.size:
                 counts[:channel_counts.size] += channel_counts
                 channel_counts = counts
             else:
                 channel_counts[:counts.size] += counts
             values, n = np.unique(chunk.flags, return_counts=True)
+            index = _flag_index(values, chunk.flags)
             for v, k in zip(values.tolist(), n.tolist()):
                 flag_counts[v] = flag_counts.get(v, 0) + k
             ts = chunk.timestamp
+            chunk_sorted = False
             if is_sorted and ts.size:
                 if last_ts is not None and ts[0] < last_ts:
                     is_sorted = False
                 elif np.any(ts[1:] < ts[:-1]):
                     is_sorted = False
+                else:
+                    chunk_sorted = True
                 last_ts = ts[-1]
+            rate.add(chunk, values, index, n_channels, chunk_sorted)
             if sampled < granularity_sample:
                 take = ts[:granularity_sample - sampled]
                 sampled += take.size
@@ -377,7 +608,8 @@ def open_listmode(path, step_size=DEFAULT_STEP_SIZE,
                           if k}
     return ListModeFile(
         path, tree_name, n_entries, events_per_channel,
-        dict(sorted(flag_counts.items())), gcd or None, is_sorted)
+        dict(sorted(flag_counts.items())), gcd or None, is_sorted,
+        rate=rate.result())
 
 
 # ------------------------------------------------------------------ run info
