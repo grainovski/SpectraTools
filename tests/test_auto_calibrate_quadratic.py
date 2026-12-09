@@ -264,17 +264,65 @@ def test_others_on_fewer_than_three_channels_judge_nothing():
 
 
 def test_a_quadratic_contradicting_more_than_a_quarter_is_not_trusted():
-    # twelve pairs allow three drops; four far off means drop nothing
+    # twelve pairs allow three drops; four off means drop nothing.
+    # Three tolerances off, not ten: three pairs ten tolerances off bend
+    # every leave-one-out quadratic so far that no single removal leaves
+    # the rest consistent, and the re-check (least-contradicted-rest
+    # first) gives up on the cap and drops none -- safe, but no control.
     twelve = tuple(500.0 * (k + 1) for k in range(12))
     offsets = [0.0] * 12
     for k, sign in zip((1, 4, 7, 10), (1, -1, 1, -1)):
-        offsets[k] = 10.0 * sign
+        offsets[k] = 3.0 * sign
     dropped, _pairs = _recheck_with(twelve, offsets)
     assert dropped == []
     # the must-fail control: three far off are within the bound, and dropped
     offsets[10] = 0.0
     dropped, pairs = _recheck_with(twelve, offsets)
     assert sorted(dropped) == sorted([pairs[1], pairs[4], pairs[7]])
+
+
+def test_a_wrong_interior_pair_is_dropped_not_the_top_pair_it_bends():
+    """A pair two tolerances off at 2500 bends the quadratic through the
+    others enough that the correct top pair at 5500, far from the rest,
+    misses THAT curve by more (2.2 tolerances) than the wrong one misses
+    its own. Worst-first dropped the top pair and then the wrong one;
+    removing the wrong one alone leaves every other pair on the curve,
+    so only it is dropped."""
+    channels = (500.0, 1000.0, 1500.0, 2000.0, 2500.0, 3000.0, 3500.0, 5500.0)
+    offsets = [0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0]
+    dropped, pairs = _recheck_with(channels, offsets)
+    assert dropped == [pairs[4]]
+    # the premise: the top pair is the worst on the first round
+    ratios = auto_calibrate._recheck_ratios(
+        pairs, np.asarray(channels), np.full(len(channels), 10.0),
+        auto_calibrate.INLIER_FWHM)
+    assert ratios[7] > ratios[4] > 1.0
+
+
+#: The other run of the real LaBr3 Eu-152 acquisition the labr_eu152
+#: fixtures come from (Eu152_112726, CH0, 20:01:24, raw energy spectrum,
+#: verbatim).
+LABR_RAW_CH0 = os.path.join(FIXTURES, "labr_eu152", "eu152_112726_ch0_raw.txt")
+
+
+def test_the_labr_run_keeps_1408_and_drops_the_misplaced_1100():
+    """The straight line pairs 1100.07 keV with a narrow fit on the
+    ~1087 keV component, 13 keV off. That pair bends the others'
+    quadratic so 1408.013 keV misses it by more than 1100 misses its
+    own; the re-check must drop 1100 alone and keep 1408."""
+    y = np.loadtxt(LABR_RAW_CH0)
+    outcome = auto_calibrate.calibrate(np.arange(y.size, dtype=float), y,
+                                       load_sou(LABR_SOU))
+    assert outcome.match.ok, outcome.match.reason
+    energies = [e for _k, e in outcome.match.pairs]
+    assert any(abs(e - 1408.013) < 1e-3 for e in energies), energies
+    assert not any(abs(e - 1100.07) < 0.01 for e in energies), energies
+    assert outcome.match.dropped == 1
+    # the must-fail control: the straight match alone has both
+    straight, _extended = _both_ways(outcome.peaks, load_sou(LABR_SOU))
+    straight_energies = [e for _k, e in straight.pairs]
+    assert any(abs(e - 1100.07) < 0.01 for e in straight_energies)
+    assert any(abs(e - 1408.013) < 1e-3 for e in straight_energies)
 
 
 def test_a_straight_spectrum_is_unchanged():
@@ -321,6 +369,21 @@ def test_no_pair_is_made_far_beyond_the_paired_range():
     assert far == []
     near, target = _extend_with((1000.0, 1300.0, 1700.0, 2000.0), rising, 2200.0)
     assert near == [(4, pytest.approx(target))]
+
+
+def test_a_dropped_pair_is_never_made_again():
+    def rising(c):
+        return 0.5 * c + 1e-5 * c * c
+    channels = np.asarray([1000.0, 1300.0, 1700.0, 2000.0, 2200.0])
+    pairs = [(k, float(rising(c))) for k, c in enumerate(channels[:4])]
+    target = float(rising(2200.0))
+    energies = np.asarray(sorted([e for _k, e in pairs] + [target]))
+    expected = np.full(channels.size, 10.0)
+    usable = np.ones(channels.size, dtype=bool)
+    args = (pairs, channels, expected, usable, energies, auto_calibrate.INLIER_FWHM)
+    # the must-fail control: without the drop the extension makes it
+    assert auto_calibrate._extend(*args) == [(4, pytest.approx(target))]
+    assert auto_calibrate._extend(*args, dropped=[(4, target)]) == []
 
 
 def test_an_added_pair_off_the_efficiency_curve_is_flagged_without_touching_the_straight_pairs(

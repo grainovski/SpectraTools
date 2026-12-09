@@ -77,6 +77,8 @@ def test_a_wide_curved_spectrum_compresses_and_extends():
     assert straight.ok, straight.reason
     assert len(straight.pairs) < len(outcome.match.pairs)
     assert straight.extended == 0
+    # (so long as the re-check drops nothing: on this layout it drops none)
+    assert outcome.match.dropped == 0
     assert len(outcome.match.pairs) - len(straight.pairs) == outcome.match.extended
     # and the top line really is off the straight line, by a real fraction
     # of its width, not a rounding error

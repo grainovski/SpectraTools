@@ -665,12 +665,17 @@ line lies within half an expected peak width, the next line is more than
 twice as far, no other peak is nearer that line, the quadratic is still
 rising there, and the peak is no further beyond the paired channels than a
 quarter of their span. The status line counts them as "reached by a
-quadratic beyond the straight line". The quadratic also re-checks the
-straight-line pairs and drops any it clearly contradicts (never more than
-a quarter of them; if it contradicts more, it is not trusted and drops
-none), so their peaks can be paired again; the status line says so
-("dropped as contradicted by the
-quadratic"). The added pairs are not exempt from the
+quadratic beyond the straight line". Before that, the quadratic
+re-checks the straight-line pairs. A pair is dropped when the quadratic
+through the other pairs misses it by more than half an expected peak
+width; it judges pairs up to one full span of the others beyond them,
+where that quadratic is still rising. It drops one pair at a time: of
+several contradicted pairs, the one whose removal leaves the rest most
+consistent. It never leaves fewer than six pairs, and never drops more
+than a quarter of them: if it contradicts more, it is not trusted and
+drops none. A dropped peak is paired again only if the quadratic step
+reaches it, and never with the line it was dropped from. The status line
+says so ("dropped as contradicted by the quadratic"). The added pairs are not exempt from the
 efficiency check, so one can still open unticked as suspect. On a
 detector that is not linear, lines at the top of the range are refitted
 on OK only if the <b>Quadratic</b> box is ticked: on a real LaBr<sub>3</sub>

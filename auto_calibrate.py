@@ -337,10 +337,15 @@ def efficiency_scatter(energies, areas, intensities):
     return float(np.sqrt(np.mean(residuals[ok] ** 2))), residuals
 
 
-def _extend(pairs, channels, expected, usable, energies, inlier_fwhm):
+def _extend(pairs, channels, expected, usable, energies, inlier_fwhm,
+            dropped=()):
     """The pairs a quadratic through the accepted `pairs` reaches
     unambiguously, in rounds (EXTEND_ROUNDS) -- only the new ones, as
     [(peak index, energy)].
+
+    `dropped`: the straight-line pairs _recheck dropped. None of them is
+    ever made again -- their peak and line are free, and each may be
+    paired otherwise, but never with each other.
 
     gain_match._extend's rules, in energy: a free peak (usable, unpaired)
     takes its nearest free line only when the line lies within
@@ -353,6 +358,7 @@ def _extend(pairs, channels, expected, usable, energies, inlier_fwhm):
     energy). Anything less is left unpaired, not guessed.
     """
     paired = list(pairs)
+    refused = set(dropped)
     added_all = []
     for _round in range(EXTEND_ROUNDS):
         x = channels[[k for k, _e in paired]]
@@ -385,6 +391,8 @@ def _extend(pairs, channels, expected, usable, energies, inlier_fwhm):
             line = float(free_lines[order[0]])
             if free_peaks[int(np.argmin(np.abs(predicted - line)))] != k:
                 continue
+            if (int(k), line) in refused:
+                continue  # a pair the re-check dropped is not made again
             added.append((int(k), line))
         if not added:
             break
@@ -392,6 +400,36 @@ def _extend(pairs, channels, expected, usable, energies, inlier_fwhm):
         paired.extend(added)
         added_all.extend(added)
     return added_all
+
+
+def _recheck_ratios(remaining, channels, expected, inlier_fwhm):
+    """How far the quadratic through the other `remaining` pairs misses
+    each pair, in `inlier_fwhm` of its expected width (converted to keV by
+    that quadratic's slope) -- one ratio per pair, None where the pair
+    cannot be judged (see _recheck)."""
+    ratios = []
+    for i, (k, energy) in enumerate(remaining):
+        others = remaining[:i] + remaining[i + 1:]
+        x = channels[[o for o, _e in others]]
+        if np.unique(x).size < 3:
+            ratios.append(None)  # no quadratic through fewer than three channels
+            continue
+        y = np.asarray([e for _o, e in others], dtype=float)
+        coefficients = np.polynomial.polynomial.polyfit(x, y, 2)
+        lo, hi = float(x.min()), float(x.max())
+        reach = RECHECK_REACH * (hi - lo)
+        channel = float(channels[k])
+        if not lo - reach <= channel <= hi + reach:
+            ratios.append(None)
+            continue
+        slope = coefficients[1] + 2.0 * coefficients[2] * channel
+        if not slope > 0.0:
+            ratios.append(None)
+            continue
+        miss = abs(float(np.polynomial.polynomial.polyval(channel, coefficients))
+                   - energy)
+        ratios.append(miss / (inlier_fwhm * expected[k] * slope))
+    return ratios
 
 
 def _recheck(pairs, channels, expected, inlier_fwhm):
@@ -404,8 +442,21 @@ def _recheck(pairs, channels, expected, inlier_fwhm):
     the rest predicts a different line there. Each pair is judged by the
     quadratic through all the OTHER remaining pairs, its miss measured in
     `inlier_fwhm` of its expected width (converted to keV by that
-    quadratic's slope); the worst is dropped while it misses by more than
-    one such tolerance, and the rest are judged again without it.
+    quadratic's slope); a pair is contradicted when it misses by more
+    than one such tolerance (_recheck_ratios).
+
+    Of the contradicted pairs, ONE is dropped per round, and the rest are
+    judged again without it: the one whose removal leaves the others
+    least contradicted -- fewest still missing by more than a tolerance,
+    then the smallest largest miss; a tie goes to the larger miss of its
+    own. Not simply the worst: a wrong pair bends the quadratic through
+    the others, so a correct pair far from the rest can miss THAT curve
+    by more than the wrong one misses its own. On a real LaBr3 Eu-152 run
+    1100.07 keV sat on the ~1087 keV component, 13 keV off; it bent the
+    others' quadratic so 1408.013 keV (on the straight line to 0.00 of a
+    tolerance) missed by 1.53 tolerances against 1100's 1.27, and
+    worst-first dropped 1408 first, then 1100. Without 1100 alone,
+    1408 misses by 0.08.
 
     Only a pair within RECHECK_REACH of the others' channel range, where
     their quadratic is still rising, can be judged, and only when the
@@ -418,33 +469,22 @@ def _recheck(pairs, channels, expected, inlier_fwhm):
     dropped = []
     limit = max(1, len(pairs) // 4)
     while len(remaining) > MIN_INLIERS + MIN_CONFIRMATIONS:
-        worst, worst_ratio = None, 1.0
-        for i, (k, energy) in enumerate(remaining):
-            others = remaining[:i] + remaining[i + 1:]
-            x = channels[[o for o, _e in others]]
-            if np.unique(x).size < 3:
-                continue  # no quadratic through fewer than three channels
-            y = np.asarray([e for _o, e in others], dtype=float)
-            coefficients = np.polynomial.polynomial.polyfit(x, y, 2)
-            lo, hi = float(x.min()), float(x.max())
-            reach = RECHECK_REACH * (hi - lo)
-            channel = float(channels[k])
-            if not lo - reach <= channel <= hi + reach:
-                continue
-            slope = coefficients[1] + 2.0 * coefficients[2] * channel
-            if not slope > 0.0:
-                continue
-            miss = abs(float(np.polynomial.polynomial.polyval(channel, coefficients))
-                       - energy)
-            ratio = miss / (inlier_fwhm * expected[k] * slope)
-            if ratio > worst_ratio:
-                worst, worst_ratio = (k, energy), ratio
-        if worst is None:
+        ratios = _recheck_ratios(remaining, channels, expected, inlier_fwhm)
+        contradicted = [i for i, r in enumerate(ratios) if r is not None and r > 1.0]
+        if not contradicted:
             break
         if len(dropped) + 1 > limit:
             return []
-        dropped.append(worst)
-        remaining.remove(worst)
+
+        def left_after(i):
+            rest = _recheck_ratios(remaining[:i] + remaining[i + 1:],
+                                   channels, expected, inlier_fwhm)
+            judged = [r for r in rest if r is not None]
+            return (sum(1 for r in judged if r > 1.0),
+                    max(judged, default=0.0), -ratios[i])
+
+        choice = min(contradicted, key=left_after)
+        dropped.append(remaining.pop(choice))
     return dropped
 
 
@@ -466,12 +506,13 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
     the lines a quadratic through it reaches unambiguously (_extend) --
     a LaBr3 detector's high lines can sit outside the straight line's
     window. Before it, the quadratic re-checks the straight-line pairs
-    and drops any it clearly contradicts (_recheck; counted in
-    `dropped`; never more than a quarter of them -- if it contradicts
-    more, it is not trusted and drops none), so that their peaks can be
-    paired again -- under strong
-    curvature a straight line can put one line of a close doublet on the
-    other's peak. Both run only on an accepted result, and the acceptance
+    and drops those it clearly contradicts, one at a time, each time the
+    one whose removal leaves the rest most consistent (_recheck; counted
+    in `dropped`; never more than a quarter of them -- if it contradicts
+    more, it is not trusted and drops none). A dropped pair's peak and
+    line are free for _extend to pair again, but never with each other
+    -- under strong curvature a straight line can put one line of a
+    close doublet on the other's peak. Both run only on an accepted result, and the acceptance
     is not re-run, so they never turn a refusal into an acceptance or the
     reverse; the efficiency gate judges the straight-line pairs alone.
     After a drop the straight-line efficiency curve is taken over the
@@ -638,10 +679,11 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
     # Accepted. Only now may the pairing grow, so nothing added here can
     # have decided the acceptance.
     if extend:
-        # The quadratic first re-checks the straight pairs and drops any it
-        # clearly contradicts (never more than a quarter of them; if it
+        # The quadratic first re-checks the straight pairs and drops those
+        # it clearly contradicts (never more than a quarter of them; if it
         # contradicts more, it is not trusted and drops none), so that
-        # their peaks (and lines) are free for _extend to pair again.
+        # their peaks (and lines) are free for _extend to pair again --
+        # never a dropped peak with its dropped line.
         # The acceptance above was decided on the
         # original pairing and is not re-run; the straight pairs'
         # efficiency verdict is taken over the pairs that remain.
@@ -650,7 +692,8 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
             best.pairs = [pair for pair in best.pairs if pair not in dropped]
             best.dropped = len(dropped)
             best_scatter, best_residuals = scatter_of(best)
-        added = _extend(best.pairs, channels, expected, usable, energies, inlier_fwhm)
+        added = _extend(best.pairs, channels, expected, usable, energies, inlier_fwhm,
+                        dropped)
         if added:
             straight_count = len(best.pairs)
             best.pairs = best.pairs + added
