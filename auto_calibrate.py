@@ -649,12 +649,13 @@ class AutoCalibration:
     real fits of real peaks, and the user can still assign them by hand.
     """
 
-    __slots__ = ("found", "fits", "match")
+    __slots__ = ("found", "fits", "match", "compression")
 
-    def __init__(self, found, fits, match):
+    def __init__(self, found, fits, match, compression=1):
         self.found = found
         self.fits = fits
         self.match = match
+        self.compression = compression
 
     @property
     def results(self):
@@ -711,7 +712,27 @@ class AutoCalibration:
             text += "were kept." if existing_fits != 1 else "was kept."
         else:
             text += "; no fits were on the spectrum before."
+        if self.compression > 1:
+            text += (f"; peaks searched at {self.compression}x compression "
+                     f"(they are too wide for a full-resolution search)")
         return text
+
+
+def find_candidates(counts, sensitivity=peak_search.DEFAULT_SENSITIVITY):
+    """(found, factor): the peaks the automatic calibration and the
+    CalEnEff refit both start from.
+
+    The search only reports peaks 1.2-60 channels wide, so on a wide-peak
+    (LaBr3) spectrum it is run at the compression the gain match would
+    choose; `found` is in full-resolution channels either way, and the
+    fits made from it stay at full resolution. A germanium spectrum
+    chooses factor 1, which is the plain full-resolution search.
+    """
+    import gain_match
+
+    counts = np.asarray(counts, dtype=float)
+    factor = gain_match.best_compression(counts, sensitivity)
+    return peak_search.search_compressed(counts, factor, sensitivity), factor
 
 
 def calibrate(x, counts, lines, sensitivity=peak_search.DEFAULT_SENSITIVITY,
@@ -723,10 +744,10 @@ def calibrate(x, counts, lines, sensitivity=peak_search.DEFAULT_SENSITIVITY,
     AutoCalibration whose match carries the reason, so the caller has one
     path and the status line one source of truth.
     """
-    found = peak_search.search(counts, sensitivity)
+    found, factor = find_candidates(counts, sensitivity)
     if not found:
         return AutoCalibration(found, AutoFitOutcome([], [], 0, 0, 0, 0), MatchResult(
-            reason="no peaks were found at this sensitivity; lower it"))
+            reason="no peaks were found at this sensitivity; lower it"), factor)
     fits = fit_found_peaks(x, counts, found, link_widths=link_widths,
                            variance=variance)
     peaks = [peak for _index, peak in fits.peaks]
@@ -746,12 +767,12 @@ def calibrate(x, counts, lines, sensitivity=peak_search.DEFAULT_SENSITIVITY,
         )
         return AutoCalibration(found, fits, MatchResult(
             reason=(f"none of the {len(found)} peaks found could be fitted"
-                    + (f": {why}" if why else ""))))
+                    + (f": {why}" if why else ""))), factor)
     result = match([p.position for p in peaks], [p.fwhm for p in peaks],
                    [p.area for p in peaks],
                    [line.energy for line in lines],
                    [line.intensity for line in lines])
-    return AutoCalibration(found, fits, result)
+    return AutoCalibration(found, fits, result, factor)
 
 
 # --------------------------------------------- the refit for CalEnEff
@@ -783,9 +804,10 @@ class RefitOutcome:
     """
 
     __slots__ = ("results", "pairs", "outside", "invisible", "alongside",
-                 "blended", "skipped", "failed", "runaway", "excluded")
+                 "blended", "skipped", "failed", "runaway", "excluded", "compression")
 
     def __init__(self):
+        self.compression = 1
         self.results, self.pairs = [], []
         self.outside = self.invisible = self.alongside = self.blended = 0
         self.skipped = self.failed = self.runaway = self.excluded = 0
@@ -864,7 +886,7 @@ def refit_source_lines(x, counts, lines, calibration,
     outcome = RefitOutcome()
     unticked = _unticked(lines, excluded)
     counts = np.asarray(counts, dtype=float)
-    found = peak_search.search(counts, sensitivity)
+    found, outcome.compression = find_candidates(counts, sensitivity)
     photopeaks, _broad = peak_search.reject_broad(found)
     if not photopeaks:
         outcome.invisible = len(lines) - len(unticked)
