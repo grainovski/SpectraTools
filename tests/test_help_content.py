@@ -2358,4 +2358,4 @@ def test_help_explains_wide_peaks_and_the_quadratic():
     assert "compression" in section
     assert "quadratic" in section
     assert "152Eu_LaBr.sou" in section
-    assert "drops one it clearly contradicts" in section
+    assert "drops any it clearly contradicts" in section

@@ -666,8 +666,10 @@ twice as far, no other peak is nearer that line, the quadratic is still
 rising there, and the peak is no further beyond the paired channels than a
 quarter of their span. The status line counts them as "reached by a
 quadratic beyond the straight line". The quadratic also re-checks the
-straight-line pairs and drops one it clearly contradicts, so its peak can
-be paired again; the status line says so ("dropped as contradicted by the
+straight-line pairs and drops any it clearly contradicts (never more than
+a quarter of them; if it contradicts more, it is not trusted and drops
+none), so their peaks can be paired again; the status line says so
+("dropped as contradicted by the
 quadratic"). The added pairs are not exempt from the
 efficiency check, so one can still open unticked as suspect. On a
 detector that is not linear, lines at the top of the range are refitted

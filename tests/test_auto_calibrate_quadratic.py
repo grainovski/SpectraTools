@@ -13,6 +13,7 @@ The synthetic layout is Co-56 at 0.45 keV/channel, offset 0, with energy
 """
 
 import os
+import warnings
 
 import numpy as np
 import pytest
@@ -150,6 +151,8 @@ def test_no_wrong_pair_across_curvatures():
     assert wrong == [], counts
     # a sweep that accepts nothing proves nothing
     assert accepted >= 90, counts
+    # and one where the re-check never fires proves nothing either
+    assert dropped >= 20, counts
 
 
 def test_a_straight_layout_drops_nothing():
@@ -245,6 +248,19 @@ def test_a_pair_beyond_the_reach_is_kept():
     # the within-reach control: the same miss at 3500 is judged and dropped
     dropped, pairs = _recheck_with(others + (3500.0,), [0] * 8 + [3.0])
     assert dropped == [pairs[8]]
+
+
+def test_others_on_fewer_than_three_channels_judge_nothing():
+    # seven pairs on two channels: no quadratic through the others, so
+    # nothing is judged, nothing dropped, and polyfit is never asked
+    channels = np.asarray([1000.0] * 4 + [2000.0] * 3)
+    expected = np.full(channels.size, 10.0)
+    pairs = [(k, float(_clean(c)) + 3.0 * k) for k, c in enumerate(channels)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        dropped = auto_calibrate._recheck(pairs, channels, expected,
+                                          auto_calibrate.INLIER_FWHM)
+    assert dropped == []
 
 
 def test_a_quadratic_contradicting_more_than_a_quarter_is_not_trusted():

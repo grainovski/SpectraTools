@@ -408,7 +408,8 @@ def _recheck(pairs, channels, expected, inlier_fwhm):
     one such tolerance, and the rest are judged again without it.
 
     Only a pair within RECHECK_REACH of the others' channel range, where
-    their quadratic is still rising, can be judged; any other is kept.
+    their quadratic is still rising, can be judged, and only when the
+    others sit on at least three distinct channels; any other is kept.
     It stops once MIN_INLIERS + MIN_CONFIRMATIONS pairs remain. A
     quadratic that contradicts more than a quarter of the pairs (at least
     one allowed) is not trusted at all: then nothing is dropped.
@@ -421,6 +422,8 @@ def _recheck(pairs, channels, expected, inlier_fwhm):
         for i, (k, energy) in enumerate(remaining):
             others = remaining[:i] + remaining[i + 1:]
             x = channels[[o for o, _e in others]]
+            if np.unique(x).size < 3:
+                continue  # no quadratic through fewer than three channels
             y = np.asarray([e for _o, e in others], dtype=float)
             coefficients = np.polynomial.polynomial.polyfit(x, y, 2)
             lo, hi = float(x.min()), float(x.max())
@@ -463,8 +466,10 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
     the lines a quadratic through it reaches unambiguously (_extend) --
     a LaBr3 detector's high lines can sit outside the straight line's
     window. Before it, the quadratic re-checks the straight-line pairs
-    and drops one it clearly contradicts (_recheck; counted in
-    `dropped`), so that its peak can be paired again -- under strong
+    and drops any it clearly contradicts (_recheck; counted in
+    `dropped`; never more than a quarter of them -- if it contradicts
+    more, it is not trusted and drops none), so that their peaks can be
+    paired again -- under strong
     curvature a straight line can put one line of a close doublet on the
     other's peak. Both run only on an accepted result, and the acceptance
     is not re-run, so they never turn a refusal into an acceptance or the
@@ -633,9 +638,11 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
     # Accepted. Only now may the pairing grow, so nothing added here can
     # have decided the acceptance.
     if extend:
-        # The quadratic first re-checks the straight pairs and drops one it
-        # clearly contradicts, so that its peak (and line) are free for
-        # _extend to pair again. The acceptance above was decided on the
+        # The quadratic first re-checks the straight pairs and drops any it
+        # clearly contradicts (never more than a quarter of them; if it
+        # contradicts more, it is not trusted and drops none), so that
+        # their peaks (and lines) are free for _extend to pair again.
+        # The acceptance above was decided on the
         # original pairing and is not re-run; the straight pairs'
         # efficiency verdict is taken over the pairs that remain.
         dropped = _recheck(best.pairs, channels, expected, inlier_fwhm)
