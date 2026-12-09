@@ -7,7 +7,6 @@ import numpy as np
 
 import gain_match
 import peak_search
-from sou_io import load_sou  # noqa: F401  (kept for parity with sibling tests)
 from spe_io import load_spe
 from synthetic_calibration import source_file, spectrum_from_source
 
@@ -35,6 +34,8 @@ def test_compressed_peaks_are_in_full_resolution_channels():
     y = _labr()
     found = peak_search.search_compressed(y, 2)
     channels = [p.channel for p in found]
+    # The search reports the smoothed apex (6056.5 here); 6067 is the fitted
+    # centroid, and the peak is ~110 channels wide.
     assert any(abs(c - 6067) <= 15 for c in channels)
     assert any(abs(c - 3371) <= 10 for c in channels)
     plain = [p for p in peak_search.search(y) if p.channel > 3000]
@@ -54,7 +55,8 @@ def test_germanium_spectra_choose_compression_one():
 
 def test_odd_and_short_spectra_search_without_error():
     y = _labr()
-    for part in (y, y[:1000]):
+    for part in (y, y[:1003]):
         found = peak_search.search_compressed(part, 4)
         assert isinstance(found, list)
-        assert all(0 <= p.channel < len(part) for p in found)
+        limit = (len(part) // 4) * 4 - 1
+        assert all(0 <= p.channel <= limit for p in found)
