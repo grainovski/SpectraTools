@@ -1279,8 +1279,14 @@ def test_help_says_the_source_files_ship_with_the_program():
     # Every shipped nuclide is named in the HowTo's list ("na22.sou" is
     # "Na-22").
     for path in bundled_source_files():
-        stem = os.path.splitext(os.path.basename(path))[0]
+        name = os.path.basename(path)
+        stem = os.path.splitext(name)[0]
         m = re.match(r"([a-z]+)(\d+)$", stem)
+        if m is None:
+            # A detector-specific list such as 152Eu_LaBr.sou is named
+            # by its file name, which is what tells it apart.
+            assert f"<code>{name}</code>" in howto, name
+            continue
         nuclide = f"{m.group(1).capitalize()}-{m.group(2)}"
         assert nuclide in howto, nuclide
     # Control: a count that is not shipped is not claimed.

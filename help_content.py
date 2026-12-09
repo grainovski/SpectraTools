@@ -488,9 +488,18 @@ minimum whenever you can.</p>
 table, press <b>Load source...</b> and pick a <code>.sou</code> file: a
 plain-text list of one nuclide's lines, one per row, as four numbers --
 energy in keV, its error, relative intensity, its error -- with no
-header. Eleven of these ship with SpectraTools -- Am-241, Am-243, Ba-133,
-Co-56, Eu-152, Na-22, Na-24, Ra-226, Se-75, Ta-182 and Y-88 -- and the dialog
-opens on them until you load one of your own.
+header. Twelve of these ship with SpectraTools -- Am-241, Am-243, Ba-133,
+Co-56, Eu-152, Na-22, Na-24, Ra-226, Se-75, Ta-182 and Y-88, and a second
+Eu-152 list, <code>152Eu_LaBr.sou</code>, for LaBr<sub>3</sub> and other
+scintillators -- and the dialog opens on them until you load one of your own.
+<code>eu152.sou</code> lists every line a germanium detector resolves;
+<code>152Eu_LaBr.sou</code> adds the samarium K X-rays (one line at 41.0 keV,
+the strongest peak a scintillator shows), merges lines closer than about
+one and a half peak widths into the single peak the detector shows (the
+1085.8, 1089.7 and 1112.1 keV lines become one at 1100.1 keV), and leaves out
+lines weaker than 5% of the 121.8 keV line. On a scintillator spectrum the
+germanium list's many weak lines fall inside the wide peaks by chance and
+can make a wrong calibration look as good as the right one.
 Type the energies of <b>two</b> peaks you recognise, then press
 <b>Suggest remaining</b>. A straight line through those two anchors
 predicts where every other peak falls, and each blank row is filled with
@@ -1839,7 +1848,7 @@ reported.</p>
 
 <h3>Assigning energies from a source file</h3>
 <p>A <code>.sou</code> file describes one calibration nuclide's known
-lines. Eleven come with the program, covering the common calibration
+lines. Twelve come with the program, covering the common calibration
 nuclides, so the first calibration needs no files of your own; the
 <b>Load source...</b> dialog starts there and afterwards remembers
 wherever you last took a source from.

@@ -16,15 +16,16 @@ import bundled_sources
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def test_the_eleven_sources_are_found_from_a_checkout():
+def test_the_twelve_sources_are_found_from_a_checkout():
     # na22.sou joined the ten in 7.0.1, for the list-mode gain match's
-    # source route on Na-22 runs.
+    # source route on Na-22 runs; 152Eu_LaBr.sou in 2026-12, Eu-152 for
+    # LaBr3 detectors (scripts/make_labr_eu152_sou.py). It sorts first.
     directory = bundled_sources.bundled_sources_dir()
     assert directory is not None
     assert os.path.isdir(directory)
     names = [os.path.basename(p) for p in bundled_sources.bundled_source_files()]
     assert names == [
-        "am241.sou", "am243.sou", "ba133.sou", "co56.sou", "eu152.sou",
+        "152Eu_LaBr.sou", "am241.sou", "am243.sou", "ba133.sou", "co56.sou", "eu152.sou",
         "na22.sou", "na24.sou", "ra226.sou", "se75.sou", "ta182.sou", "y88.sou",
     ]
 
