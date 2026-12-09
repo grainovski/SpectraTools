@@ -55,10 +55,13 @@ def line_channel(energy, offset, gain, quadratic=0.0):
 
 
 def spectrum_from_source(sou_path, offset, gain, channels=8192, seed=1,
-                         peak_counts=60000.0, continuum=2500.0, quadratic=0.0):
+                         peak_counts=60000.0, continuum=2500.0, quadratic=0.0,
+                         width_scale=1.0):
     """Poisson counts for a spectrum of the nuclide in `sou_path`, laid
     out so that energy = offset + gain * channel + quadratic * channel**2
-    (`quadratic` 0, the default, is the straight layout).
+    (`quadratic` 0, the default, is the straight layout). `width_scale`
+    multiplies every line's sigma (1.0, the default, is the width model
+    above unchanged; a LaBr3-like wide-peak spectrum is a larger value).
 
     Lines that fall off the spectrum, or that would be too weak to see,
     are simply not drawn -- as in a real measurement.
@@ -71,6 +74,8 @@ def spectrum_from_source(sou_path, offset, gain, channels=8192, seed=1,
         if not (40 < centre < channels - 40):
             continue
         sigma = SIGMA_AT_ZERO + SIGMA_PER_CHANNEL * centre
+        if width_scale != 1.0:
+            sigma = sigma * width_scale
         amplitude = peak_counts * (line.intensity / 10000.0)
         if amplitude < 3:
             continue
