@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 import gain_shift
 import plot_zoom
 from dialog_utils import start_flow
-from listmode_session import progress_job
+from listmode_session import pairs_cache_budget, progress_job
 from theme import style_axes
 
 
@@ -48,23 +48,54 @@ def sort_later_singles(session, paths, progress):
     """{path: Singles} of the later files at `paths`, sorted with step 1's
     flags and channels (the function step 5 uses, singles only). Runs on
     a worker; `progress(done, total)` counts files."""
+    return sort_later_files(session, paths, progress)[0]
+
+
+def sort_later_files(session, paths, progress, pairs_budget=0):
+    """({path: Singles}, {path: listmode_sort.PackedPairs}) of the later
+    files at `paths`, sorted with step 1's choices on a worker.
+
+    7.3.0 audit, P5: while `pairs_budget` bytes are left, a file is
+    paired in the same pass as its singles and its pairs are kept
+    (packed) for step 5, which then need not read the file again -- 28%
+    less time over steps 3 and 5. A file whose pairs do not fit is
+    dropped from the cache and every file after it is sorted singles-only,
+    as before; step 5 reads those again. The singles are the same either
+    way (one SinglesAccumulator, sort_singles_and_pairs)."""
     from listmode_output_dialog import _sort_further_file
+    from listmode_sort import pack_pairs
 
     by_path = {f.path: f for f in session.more_files}
-    out = {}
+    out, pairs_out = {}, {}
+    left = int(pairs_budget)
+    key = session.pairing_key()
     for k, path in enumerate(paths):
         progress(k, len(paths))
-        singles, _pairs = _sort_further_file(session, by_path[path].listmode,
-                                             None, pairs=False)
+        lm = by_path[path].listmode
+        if left > 0:
+            singles, pairs = _sort_further_file(session, lm, None)
+            packed = pack_pairs(pairs, key)
+            del pairs
+            if packed.nbytes <= left:
+                pairs_out[path] = packed
+                left -= packed.nbytes
+            else:
+                left = 0
+            del packed
+        else:
+            singles, _none = _sort_further_file(session, lm, None, pairs=False)
         out[path] = singles
     progress(len(paths), len(paths))
-    return out
+    return out, pairs_out
 
 
-def sort_and_measure(session, gain, paths, cached, sensitivity, cutoff, progress):
-    """({path: Singles} newly sorted, {path: FileShift}) for the later
-    files at `paths`: the singles not in `cached` are sorted (step 1's
-    flags and channels), then every file is measured against `gain`.
+def sort_and_measure(session, gain, paths, cached, sensitivity, cutoff, progress,
+                     pairs_budget=0):
+    """({path: Singles} newly sorted, {path: PackedPairs} newly cached,
+    {path: FileShift}) for the later files at `paths`: the singles not in
+    `cached` are sorted (step 1's flags and channels; their pairs too,
+    within `pairs_budget` bytes -- sort_later_files), then every file is
+    measured against `gain`.
     Runs on a worker (7.1.0: measuring took ~12 s per file at the lowest
     sensitivity, on the GUI thread, with nothing on screen); it only
     reads the session, and the caller stores both results on the GUI
@@ -72,10 +103,11 @@ def sort_and_measure(session, gain, paths, cached, sensitivity, cutoff, progress
     measured."""
     to_sort = [p for p in paths if p not in cached]
     total = len(to_sort) + len(paths)
-    sorted_ = {}
+    sorted_, pairs = {}, {}
     if to_sort:
-        sorted_ = sort_later_singles(session, to_sort,
-                                     lambda done, _n: progress(done, total))
+        sorted_, pairs = sort_later_files(session, to_sort,
+                                          lambda done, _n: progress(done, total),
+                                          pairs_budget)
     singles = dict(cached)
     singles.update(sorted_)
     measured = {}
@@ -86,7 +118,7 @@ def sort_and_measure(session, gain, paths, cached, sensitivity, cutoff, progress
             y_channel=session.y_channel, nchan=int(session.nchan),
             sensitivity=sensitivity, cutoff=cutoff)
     progress(total, total)
-    return sorted_, measured
+    return sorted_, pairs, measured
 
 
 class GainShiftDialog(QDialog):
@@ -158,13 +190,9 @@ class GainShiftDialog(QDialog):
 
     # ---------------------------------------------------------- measuring
 
-    def measure_missing(self):
-        """Measure the later files with no measurement against the
-        current gain match. Returns a dialog_utils.Flow (see measure)."""
-        return start_flow(self.measure_missing_flow(), error_parent=self,
-                          error_title="Gain-Shift Tracking")
-
     def measure_missing_flow(self):
+        """Measure the later files with no measurement against the
+        current gain match (step 3 runs it inside its own flow)."""
         missing = self.step.unmeasured_files()
         if missing:
             return (yield from self.measure_flow(paths=missing))
@@ -196,21 +224,27 @@ class GainShiftDialog(QDialog):
                  f"Measuring the gain shift of {len(paths)} later file(s)...")
         sensitivity = float(self.step.sensitivity.value())
         cutoff = float(self.step.cutoff.value())
+        # What is left of the pairs cache's budget (P5), after dropping
+        # files no longer in the sort.
+        s.keep_cached_pairs_of(f.path for f in s.more_files)
+        pairs_budget = max(0, pairs_cache_budget() - s.cached_pairs_bytes())
         # Sorting AND measuring on the worker (7.1.0); the results are
         # stored here, on the GUI thread, once it is done.
-        # Before the review window is shown (measure_missing runs ahead of
+        # Before the review window is shown (measure_missing_flow runs ahead of
         # exec) the progress dialog belongs to step 3, which is on screen.
         parent = self if self.isVisible() else self.step
         result, error = yield from progress_job(
             parent, "Gain-Shift Tracking", label,
             lambda progress: sort_and_measure(s, gain, paths, cached,
-                                              sensitivity, cutoff, progress))
+                                              sensitivity, cutoff, progress,
+                                              pairs_budget))
         if error:
             self.status.setText(f"The later files could not be read or measured: {error}")
             self.refresh()
             return False
-        sorted_, measured = result
+        sorted_, pairs, measured = result
         s.shift_singles.update(sorted_)
+        s.shift_pairs.update(pairs)
         s.gain_shifts.update(measured)
         self.status.setText(f"{len(paths)} file(s) measured.")
         self.refresh()
@@ -259,6 +293,7 @@ class GainShiftDialog(QDialog):
         removed = s.more_files.pop(row)
         s.gain_shifts.pop(removed.path, None)
         s.shift_singles.pop(removed.path, None)
+        s.shift_pairs.pop(removed.path, None)
         s.invalidate_from(5)
         self.status.setText(f"{os.path.basename(removed.path)} removed from the sort.")
         self.refresh()

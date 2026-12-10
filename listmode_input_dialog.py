@@ -31,6 +31,7 @@ when none is -- from the events the Flags table keeps.
 """
 
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -178,6 +179,11 @@ class ListModeInputDialog(StepDialog):
     and reaches the session only through ``apply_to_session``, so a file
     opened and then abandoned with Cancel leaves the session untouched.
     """
+
+    # While > 0, _update_rate_panel only notes that the panel is stale
+    # (_rate_updates_held); the one redraw happens when it drops to 0.
+    _rate_hold = 0
+    _rate_stale = False
 
     def __init__(self, session, parent=None, initial_path=None,
                  open_path=None, open_paths=None):
@@ -661,9 +667,28 @@ class ListModeInputDialog(StepDialog):
         row = self._selected_row()
         return row if 0 <= row < n else (0 if n else -1)
 
+    @contextmanager
+    def _rate_updates_held(self):
+        """Redraw the counting-rate panel once, at the end, however many
+        times the code inside asks for it. Refilling step 1 asks several
+        times (each detector combo set, the channel check, the display)
+        and a redraw costs ~60 ms (7.3.0 audit, P6)."""
+        self._rate_hold += 1
+        try:
+            yield
+        finally:
+            self._rate_hold -= 1
+        if self._rate_hold == 0 and self._rate_stale:
+            self._update_rate_panel()
+
     def _update_rate_panel(self):
         """Redraw the counting-rate panel for the file rate_file_index,
-        the Flags ticks and the detectors chosen."""
+        the Flags ticks and the detectors chosen (once, at the end, inside
+        _rate_updates_held)."""
+        if self._rate_hold:
+            self._rate_stale = True
+            return
+        self._rate_stale = False
         files = self.files()
         i = self.rate_file_index()
         if i < 0:
@@ -730,6 +755,10 @@ class ListModeInputDialog(StepDialog):
         """Redisplay after the list changed, keeping the flag ticks and
         the detectors chosen (a flag value new to the list gets its
         default tick)."""
+        with self._rate_updates_held():
+            self._refresh_held(error)
+
+    def _refresh_held(self, error):
         state = {}
         for row in range(self.flags_table.rowCount()):
             item = self.flags_table.item(row, COL_EXCLUDE)
@@ -768,6 +797,10 @@ class ListModeInputDialog(StepDialog):
     def _show_file(self, error=None, exclude=None):
         """Fill every field from self.listmode / self.run_info. `exclude`
         is the set of flag values to tick; None means the defaults."""
+        with self._rate_updates_held():
+            self._show_file_held(error, exclude)
+
+    def _show_file_held(self, error, exclude):
         lm = self.listmode
         self.path_edit.setText("" if self.path is None else str(self.path))
         self.error_label.setVisible(bool(error))

@@ -50,7 +50,7 @@ import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 from matplotlib.widgets import SpanSelector
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QDoubleSpinBox, QGroupBox, QHBoxLayout, QLabel,
     QPushButton, QRadioButton, QVBoxLayout, QWidget,
@@ -58,7 +58,7 @@ from PySide6.QtWidgets import (
 
 import plot_zoom
 import theme
-from fit_mode import is_bare_key_event
+from fit_mode import HeldKeyFilter
 from listmode_session import StepDialog, step_title
 from listmode_sort import (
     SortError, dt_bin_index, dt_histogram, window_bins, window_weight,
@@ -142,26 +142,14 @@ def _decimals(granularity_ps):
     return 3
 
 
-class _HeldKeyFilter(QObject):
+class _HeldKeyFilter(HeldKeyFilter):
     """Tracks a bare P or R held on the canvas (matrix panel habit)."""
 
     def __init__(self, canvas):
-        super().__init__(canvas)
-        self.held = None
-        canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        canvas.installEventFilter(self)
-        canvas.mpl_connect("figure_enter_event", lambda _e: canvas.setFocus())
+        super().__init__(canvas, canvas)
 
-    def eventFilter(self, obj, event):
-        if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
-            if is_bare_key_event(event):
-                if event.key() == Qt.Key.Key_P:
-                    self.held = MODE_PROMPT
-                elif event.key() == Qt.Key.Key_R:
-                    self.held = MODE_RANDOM
-        elif event.type() == QEvent.Type.KeyRelease and not event.isAutoRepeat():
-            self.held = None
-        return False
+    def resolve_held_key(self, event):
+        return {Qt.Key.Key_P: MODE_PROMPT, Qt.Key.Key_R: MODE_RANDOM}.get(event.key())
 
 
 class _WindowRow(QWidget):

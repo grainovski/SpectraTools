@@ -225,14 +225,20 @@ def _grow(array, shape, offsets=None):
 
 
 class _RateAccumulator:
-    """Builds a RateHistogram chunk by chunk (open_listmode's pass)."""
+    """Builds a RateHistogram chunk by chunk (open_listmode's pass).
+
+    Each chunk's per-second block is kept as it is and the blocks are
+    added into one array once, in result(): growing and copying the
+    whole histogram on every chunk cost time quadratic in the run's span
+    (7.3.0 audit, P3)."""
 
     def __init__(self):
         self.flags = []            # Flags values, in order of first sight
         self.row = {}              # value -> row of counts / totals
         self.totals = np.zeros((0, 0), dtype=np.int64)
-        self.counts = np.zeros((0, 0, 0), dtype=np.int64)
-        self.origin = None         # second of counts[..., 0]
+        self.pieces = []           # (rows, n_channels, first second, block)
+        self.cells = 0             # cells in self.pieces
+        self.too_long = False      # span beyond MAX_RATE_SPAN_S: no counts
         self.t_min = None          # ps
         self.t_max = None
 
@@ -267,16 +273,13 @@ class _RateAccumulator:
             key += chunk.channel
         lo, hi = tmin // PS_PER_S, tmax // PS_PER_S
         if self.t_max - self.t_min > MAX_RATE_SPAN_S * PS_PER_S:
-            self.counts = None
-        if self.counts is None:
+            self.too_long = True
+            self.pieces = []
+            self.cells = 0
+        if self.too_long:
             totals = np.bincount(key, minlength=k * n_channels)
             self.totals[rows, :n_channels] += totals.reshape(k, n_channels)
             return
-        if self.origin is not None:
-            end = self.origin + self.counts.shape[2] - 1
-            lo_all, hi_all = min(lo, self.origin), max(hi, end)
-        else:
-            lo_all, hi_all = lo, hi
         nb = hi - lo + 1
         width = k * n_channels
         if chunk_sorted and nb * 1000 <= ts.size:
@@ -296,14 +299,38 @@ class _RateAccumulator:
             key += second
             hist = np.bincount(key, minlength=width * nb).reshape(
                 k, n_channels, nb)
-        shift = 0 if self.origin is None else self.origin - lo_all
-        self.counts = _grow(self.counts,
-                            (len(self.flags), nc, hi_all - lo_all + 1),
-                            (0, 0, shift))
-        self.origin = lo_all
-        start = lo - lo_all
-        self.counts[rows, :n_channels, start:start + nb] += hist
+        self.pieces.append((rows, n_channels, lo, hist))
+        self.cells += hist.size
         self.totals[rows, :n_channels] += hist.sum(axis=2)
+        self._bound_memory()
+
+    def _bound_memory(self):
+        """Add the blocks into one when together they hold more than
+        twice the cells of the stitched histogram. Time-sorted chunks
+        cover disjoint seconds and never get there; an unsorted file,
+        whose every chunk may span the whole run, would otherwise keep
+        one full-length block per chunk."""
+        span = (len(self.flags) * self.totals.shape[1]
+                * (self.t_max // PS_PER_S - self.t_min // PS_PER_S + 1))
+        if len(self.pieces) > 1 and self.cells > 2 * span:
+            counts = self._counts()
+            self.pieces = [(np.arange(len(self.flags)), self.totals.shape[1],
+                            self.t_min // PS_PER_S, counts)]
+            self.cells = counts.size
+
+    def _counts(self):
+        """The per-second blocks added into one array, from the earliest
+        second seen to the latest; None when the span is too long."""
+        if self.too_long:
+            return None
+        lo_all = min(lo for _r, _n, lo, _h in self.pieces)
+        hi_all = max(lo + h.shape[2] - 1 for _r, _n, lo, h in self.pieces)
+        counts = np.zeros((len(self.flags), self.totals.shape[1],
+                           hi_all - lo_all + 1), dtype=np.int64)
+        for rows, n_channels, lo, hist in self.pieces:
+            start = lo - lo_all
+            counts[rows, :n_channels, start:start + hist.shape[2]] += hist
+        return counts
 
     def result(self):
         """The RateHistogram, or None when no event was seen."""
@@ -312,8 +339,9 @@ class _RateAccumulator:
         order = np.argsort(self.flags)
         present = np.flatnonzero(self.totals.sum(axis=0))
         totals = self.totals[order][:, present]
-        counts = (None if self.counts is None
-                  else self.counts[order][:, present])
+        counts = self._counts()
+        if counts is not None:
+            counts = counts[order][:, present]
         return RateHistogram(
             origin_s=int(self.t_min // PS_PER_S),
             t_first_s=self.t_min / PS_PER_S,

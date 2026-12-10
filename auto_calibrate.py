@@ -24,6 +24,7 @@ Qt-free and pure, so a match can be tested against a spectrum whose
 answer is known.
 """
 
+import hashlib
 import math
 
 import numpy as np
@@ -193,6 +194,15 @@ EXTEND_REACH = 0.25
 #: dropping is capped at a quarter of the pairs.
 RECHECK_REACH = 1.0
 
+#: How many OTHER straight pairs the quadratic needs before it may judge a
+#: pair beyond RECHECK_REACH (_recheck_far). With fewer, its long
+#: extrapolation is not trusted: in the audit 7.3.0 sweep (S9) correct
+#: far pairs with only three or four others were missed by up to nine
+#: tolerances (Ba-133, 4-5 pairs), while every wrong one had five or
+#: more. MIN_INLIERS + MIN_CONFIRMATIONS - 1: the floor _recheck stops
+#: at, less the pair being judged.
+RECHECK_FAR_OTHERS = 5
+
 
 class MatchResult:
     """What the search concluded.
@@ -337,69 +347,96 @@ def efficiency_scatter(energies, areas, intensities):
     return float(np.sqrt(np.mean(residuals[ok] ** 2))), residuals
 
 
-def _extend(pairs, channels, expected, usable, energies, inlier_fwhm,
-            dropped=()):
-    """The pairs a quadratic through the accepted `pairs` reaches
-    unambiguously, in rounds (EXTEND_ROUNDS) -- only the new ones, as
-    [(peak index, energy)].
+def extend_quadratic(pairs, xs, x_ok, ys, tolerance, y_ok=None, refused=(),
+                     reach=EXTEND_REACH):
+    """The pairs a quadratic y(x) through `pairs` reaches unambiguously,
+    in rounds (EXTEND_ROUNDS) -- only the new ones, as [(x index, y)].
 
-    `dropped`: the straight-line pairs _recheck dropped. None of them is
-    ever made again -- their peak and line are free, and each may be
-    paired otherwise, but never with each other.
+    The one extension core (7.3.1, audit C2): automatic calibration runs
+    it with x = peak channels and y = line energies (_extend), the gain
+    match with x = CH1 and y = CH0 centroids (gain_match._extend). Two
+    copies had drifted -- 7.2.1's guards reached only one of them.
 
-    gain_match._extend's rules, in energy: a free peak (usable, unpaired)
-    takes its nearest free line only when the line lies within
-    `inlier_fwhm` of the peak's expected width (converted to keV by the
-    quadratic's slope there), the runner-up free line is more than twice
-    as far, and no other free peak lands nearer that line (mutual).
-    Only peaks within EXTEND_REACH of the paired channel range are
-    considered, and none where the quadratic is not rising (past its
-    turning point a falling curve would map a high channel onto a lower
-    energy). Anything less is left unpaired, not guessed.
+    `pairs` is [(index into xs, y value)]. A free x (x_ok, unpaired) takes
+    its nearest free y (y_ok, its value not already paired) only when
+
+    - it lies within `reach` (a fraction of the paired x range, by
+      default EXTEND_REACH) beyond that range: a quadratic is not
+      extrapolated far,
+    - the quadratic is rising there (past its turning point a falling
+      curve would map a higher x onto a lower y),
+    - the nearest y is within `tolerance(x index, y index, slope)`,
+    - the runner-up free y is more than twice as far (sou_io.match_line's
+      rule for an unambiguous nearest),
+    - no other free x lands nearer that y (mutual), and
+    - (x index, y value) is not in `refused`.
+
+    Anything less is left unpaired, not guessed.
     """
+    xs = np.asarray(xs, dtype=float)
+    ys = np.asarray(ys, dtype=float)
+    y_ok = np.ones(ys.size, dtype=bool) if y_ok is None else np.asarray(y_ok, dtype=bool)
     paired = list(pairs)
-    refused = set(dropped)
+    refused = set(refused)
     added_all = []
     for _round in range(EXTEND_ROUNDS):
-        x = channels[[k for k, _e in paired]]
-        y = np.asarray([e for _k, e in paired], dtype=float)
+        x = xs[[k for k, _v in paired]]
+        y = np.asarray([v for _k, v in paired], dtype=float)
         coefficients = np.polynomial.polynomial.polyfit(x, y, 2)
-        taken_peaks = {k for k, _e in paired}
-        taken_lines = {e for _k, e in paired}
+        taken_x = {k for k, _v in paired}
+        taken_y = {v for _k, v in paired}
         lo, hi = float(x.min()), float(x.max())
-        reach = EXTEND_REACH * (hi - lo)
-        free_peaks = [k for k in range(channels.size)
-                      if usable[k] and k not in taken_peaks
-                      and lo - reach <= channels[k] <= hi + reach]
-        free_lines = np.asarray([e for e in energies.tolist() if e not in taken_lines],
-                                dtype=float)
-        if not free_peaks or free_lines.size == 0:
+        margin = reach * (hi - lo)
+        free_x = [k for k in range(xs.size)
+                  if x_ok[k] and k not in taken_x
+                  and lo - margin <= xs[k] <= hi + margin]
+        free_j = [j for j in range(ys.size) if y_ok[j] and float(ys[j]) not in taken_y]
+        if not free_x or not free_j:
             break
-        predicted = np.polynomial.polynomial.polyval(channels[free_peaks], coefficients)
-        slope = coefficients[1] + 2.0 * coefficients[2] * channels[free_peaks]
+        free_y = ys[free_j]
+        predicted = np.polynomial.polynomial.polyval(xs[free_x], coefficients)
+        slope = coefficients[1] + 2.0 * coefficients[2] * xs[free_x]
         added = []
-        for i, k in enumerate(free_peaks):
+        for i, k in enumerate(free_x):
             if not slope[i] > 0.0:
                 continue
-            d = np.abs(free_lines - predicted[i])
+            d = np.abs(free_y - predicted[i])
             order = np.argsort(d)
             nearest = float(d[order[0]])
-            if not nearest <= inlier_fwhm * expected[k] * slope[i]:
+            if not nearest <= tolerance(k, free_j[order[0]], slope[i]):
                 continue
             if order.size > 1 and not d[order[1]] > 2.0 * nearest:
                 continue
-            line = float(free_lines[order[0]])
-            if free_peaks[int(np.argmin(np.abs(predicted - line)))] != k:
+            value = float(free_y[order[0]])
+            if free_x[int(np.argmin(np.abs(predicted - value)))] != k:
                 continue
-            if (int(k), line) in refused:
+            if (int(k), value) in refused:
                 continue  # a pair the re-check dropped is not made again
-            added.append((int(k), line))
+            added.append((int(k), value))
         if not added:
             break
         added.sort()
         paired.extend(added)
         added_all.extend(added)
     return added_all
+
+
+def _extend(pairs, channels, expected, usable, energies, inlier_fwhm,
+            dropped=()):
+    """The pairs a quadratic through the accepted `pairs` reaches
+    unambiguously -- only the new ones, as [(peak index, energy)]: the
+    shared extend_quadratic in energy, a free peak's tolerance being
+    `inlier_fwhm` of its expected width converted to keV by the
+    quadratic's slope there.
+
+    `dropped`: the straight-line pairs _recheck dropped. None of them is
+    ever made again -- their peak and line are free, and each may be
+    paired otherwise, but never with each other.
+    """
+    return extend_quadratic(
+        pairs, channels, usable, energies,
+        lambda k, _j, slope: inlier_fwhm * expected[k] * slope,
+        refused=dropped)
 
 
 def _recheck_ratios(remaining, channels, expected, inlier_fwhm):
@@ -432,7 +469,72 @@ def _recheck_ratios(remaining, channels, expected, inlier_fwhm):
     return ratios
 
 
-def _recheck(pairs, channels, expected, inlier_fwhm):
+def _recheck_far(pairs, channels, expected, inlier_fwhm, energies):
+    """The straight-line pairs BEYOND RECHECK_REACH of the others that the
+    quadratic through those others puts on a different source line -- to
+    be dropped, as [(peak index, energy)]. (audit 7.3.0, S9)
+
+    _recheck cannot judge such a pair, and on a germanium Co-56 spectrum
+    with about 2% curvature the one it misses is the top one: the
+    straight line puts 3273.08 keV on the 3253.50 keV peak (or the
+    reverse), more than a span above the rest. A long extrapolation can
+    miss by several tolerances on its own, so a miss alone is not
+    enough. A far pair is dropped only when all of these hold:
+
+    - at least RECHECK_FAR_OTHERS other pairs, on three or more distinct
+      channels, and none of them contradicted among themselves
+      (_recheck_ratios, the pair left out) -- the curve is sound,
+    - the quadratic is rising at the pair,
+    - its prediction misses the paired line by more than one tolerance
+      (`inlier_fwhm` of the expected width, by the slope), and
+    - ANOTHER source line is nearest the prediction, the paired line more
+      than twice as far (sou_io.match_line's unambiguous-nearest rule):
+      the curve recognises a different line there.
+
+    Only dropped, never re-paired: _extend keeps EXTEND_REACH, so the
+    peak stays unpaired. In the S9 sweep the wrong top pairs missed by
+    9.8-12.5 tolerances with the swapped line within 1.04; no correct
+    far pair with five or more others missed by more than 2.05, and none
+    had another line nearer.
+    """
+    pairs = list(pairs)
+    if len(pairs) - 1 < RECHECK_FAR_OTHERS:
+        return []
+    lines = np.asarray(energies, dtype=float)
+    far = []
+    for i, (k, energy) in enumerate(pairs):
+        others = pairs[:i] + pairs[i + 1:]
+        x = channels[[o for o, _e in others]]
+        if np.unique(x).size < 3:
+            continue
+        lo, hi = float(x.min()), float(x.max())
+        reach = RECHECK_REACH * (hi - lo)
+        channel = float(channels[k])
+        if lo - reach <= channel <= hi + reach:
+            continue  # _recheck's to judge
+        coefficients = np.polynomial.polynomial.polyfit(
+            x, np.asarray([e for _o, e in others], dtype=float), 2)
+        slope = coefficients[1] + 2.0 * coefficients[2] * channel
+        if not slope > 0.0:
+            continue
+        tolerance = inlier_fwhm * expected[k] * slope
+        predicted = float(np.polynomial.polynomial.polyval(channel, coefficients))
+        miss = abs(predicted - energy)
+        if not miss > tolerance:
+            continue
+        alternatives = lines[lines != energy]
+        if alternatives.size == 0:
+            continue
+        if not 2.0 * float(np.min(np.abs(alternatives - predicted))) < miss:
+            continue
+        rest = _recheck_ratios(others, channels, expected, inlier_fwhm)
+        if any(r is not None and r > 1.0 for r in rest):
+            continue
+        far.append((k, energy))
+    return far
+
+
+def _recheck(pairs, channels, expected, inlier_fwhm, energies=None):
     """The straight-line pairs a quadratic through the others clearly
     contradicts -- to be dropped, as [(peak index, energy)].
 
@@ -463,18 +565,27 @@ def _recheck(pairs, channels, expected, inlier_fwhm):
     others sit on at least three distinct channels; any other is kept.
     It stops once MIN_INLIERS + MIN_CONFIRMATIONS pairs remain. A
     quadratic that contradicts more than a quarter of the pairs (at least
-    one allowed) is not trusted at all: then nothing is dropped.
+    one allowed) is not trusted at all: then nothing more is dropped.
+
+    Given the source's `energies`, a pair beyond RECHECK_REACH is first
+    judged by the stricter _recheck_far (audit 7.3.0, S9); what it drops
+    is dropped before the rounds above, and kept dropped. Without
+    `energies` no far pair is judged.
     """
     remaining = list(pairs)
-    dropped = []
-    limit = max(1, len(pairs) // 4)
+    far = []
+    if energies is not None:
+        far = _recheck_far(remaining, channels, expected, inlier_fwhm, energies)
+        remaining = [pair for pair in remaining if pair not in far]
+    dropped = list(far)
+    limit = len(far) + max(1, len(pairs) // 4)
     while len(remaining) > MIN_INLIERS + MIN_CONFIRMATIONS:
         ratios = _recheck_ratios(remaining, channels, expected, inlier_fwhm)
         contradicted = [i for i, r in enumerate(ratios) if r is not None and r > 1.0]
         if not contradicted:
             break
         if len(dropped) + 1 > limit:
-            return []
+            return far
 
         def left_after(i):
             rest = _recheck_ratios(remaining[:i] + remaining[i + 1:],
@@ -687,7 +798,7 @@ def match(peak_channels, peak_fwhms, peak_weights, line_energies,
         # The acceptance above was decided on the
         # original pairing and is not re-run; the straight pairs'
         # efficiency verdict is taken over the pairs that remain.
-        dropped = _recheck(best.pairs, channels, expected, inlier_fwhm)
+        dropped = _recheck(best.pairs, channels, expected, inlier_fwhm, energies)
         if dropped:
             best.pairs = [pair for pair in best.pairs if pair not in dropped]
             best.dropped = len(dropped)
@@ -852,6 +963,19 @@ def fit_found_peaks(x, y, found, link_widths=True, variance=None):
     propagated per-channel variance, or None for counts read from a
     file, exactly as the interactive Fit passes it.
     """
+    fitted, attempted, failed, skipped, broad = _fit_each(x, y, found, variance)
+    results, runaway, duplicate = _settle(fitted)
+    peaks = [(index, one)
+             for index, result in enumerate(results) for one in result.peaks]
+    return AutoFitOutcome(results, peaks, attempted, failed, skipped, broad,
+                          runaway, duplicate)
+
+
+def _fit_each(x, y, found, variance):
+    """(fitted, attempted, failed, skipped, broad): every photopeak among
+    `found` fitted on its own, in channel order, as [(seed, FitResult)]
+    -- the loop fit_found_peaks and gain_match._fit_significant share
+    (7.3.1, audit C8); each then settles the fits its own way."""
     peaks_to_fit, broad = peak_search.reject_broad(found)
     fitted = []
     attempted = failed = skipped = 0
@@ -865,12 +989,7 @@ def fit_found_peaks(x, y, found, link_widths=True, variance=None):
             failed += 1
             continue
         fitted.append((peak, result))
-
-    results, runaway, duplicate = _settle(fitted)
-    peaks = [(index, one)
-             for index, result in enumerate(results) for one in result.peaks]
-    return AutoFitOutcome(results, peaks, attempted, failed, skipped, len(broad),
-                          runaway, duplicate)
+    return fitted, attempted, failed, skipped, len(broad)
 
 
 # ------------------------------------------------------------ the whole run
@@ -980,16 +1099,55 @@ def find_candidates(counts, sensitivity=peak_search.DEFAULT_SENSITIVITY):
     return peak_search.search_compressed(counts, factor, sensitivity), factor
 
 
+class CandidateCache:
+    """find_candidates answers, kept per spectrum and sensitivity, so the
+    dialog's live count, Run and the CalEnEff refit share one search
+    (7.3.1, audit P1: each search fits every peak at four compressions,
+    and the three used to run it two or three times over).
+
+    The key is the spectrum's CONTENT -- its length and a digest of its
+    counts as float64 -- and the sensitivity: everything find_candidates
+    depends on. An answer is therefore never handed out for counts it was
+    not made from, whether the caller passes another array, a copy, or
+    the same array changed in place since.
+    """
+
+    def __init__(self):
+        self._answers = {}
+
+    @staticmethod
+    def _key(counts, sensitivity):
+        values = np.ascontiguousarray(counts, dtype=float)
+        digest = hashlib.blake2b(values.tobytes(), digest_size=16).digest()
+        return values.shape, digest, float(sensitivity)
+
+    def get(self, counts, sensitivity=peak_search.DEFAULT_SENSITIVITY):
+        """find_candidates(counts, sensitivity), searched at most once."""
+        key = self._key(counts, sensitivity)
+        if key not in self._answers:
+            self._answers[key] = find_candidates(counts, sensitivity)
+        return self._answers[key]
+
+
+def _search(counts, sensitivity, candidates):
+    """find_candidates, through the CandidateCache `candidates` when one
+    is given."""
+    if candidates is None:
+        return find_candidates(counts, sensitivity)
+    return candidates.get(counts, sensitivity)
+
+
 def calibrate(x, counts, lines, sensitivity=peak_search.DEFAULT_SENSITIVITY,
-              variance=None, link_widths=True):
+              variance=None, link_widths=True, candidates=None):
     """search -> fit -> match, as the dialog runs it. `lines` are the
-    SourceLines of the loaded .sou file.
+    SourceLines of the loaded .sou file. `candidates` is a CandidateCache
+    to take the peak search from (the dialog's), or None to search.
 
     Total: every outcome, including finding nothing, comes back as an
     AutoCalibration whose match carries the reason, so the caller has one
     path and the status line one source of truth.
     """
-    found, factor = find_candidates(counts, sensitivity)
+    found, factor = _search(counts, sensitivity, candidates)
     if not found:
         return AutoCalibration(found, AutoFitOutcome([], [], 0, 0, 0, 0), MatchResult(
             reason="no peaks were found at this sensitivity; lower it"), factor)
@@ -1088,7 +1246,7 @@ def _unticked(lines, excluded):
 
 def refit_source_lines(x, counts, lines, calibration,
                        sensitivity=peak_search.DEFAULT_SENSITIVITY, variance=None,
-                       excluded=()):
+                       excluded=(), candidates=None):
     """Fit, individually, every source line that is visibly present.
 
     The calibration says where each line should be; a found photopeak
@@ -1126,13 +1284,16 @@ def refit_source_lines(x, counts, lines, calibration,
     weaker line blended into it does not inherit the peak's whole area,
     and an unticked line blended into a stronger one still takes its
     share.
+
+    `candidates` is a CandidateCache to take the peak search from, as in
+    calibrate.
     """
     from peak_fit import FitError, fit_peaks
 
     outcome = RefitOutcome()
     unticked = _unticked(lines, excluded)
     counts = np.asarray(counts, dtype=float)
-    found, outcome.compression = find_candidates(counts, sensitivity)
+    found, outcome.compression = _search(counts, sensitivity, candidates)
     photopeaks, _broad = peak_search.reject_broad(found)
     if not photopeaks:
         outcome.invisible = len(lines) - len(unticked)

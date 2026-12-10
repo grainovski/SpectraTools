@@ -29,16 +29,33 @@ class Calibration:
     b: float
     c: float = 0.0  # unused for "linear"
     #: (a_err, b_err, c_err) when this calibration was FITTED from assigned
-    #: peaks and had enough points to estimate them; empty otherwise -- a
+    #: peaks and had enough to estimate them from; empty otherwise -- a
     #: calibration typed in by hand or read from a file has no uncertainty
-    #: to report, and one fitted through exactly the minimum number of
-    #: points passes through them exactly and so says nothing about itself.
+    #: to report. A WEIGHTED fit has them from the centroid errors even at
+    #: the minimum number of points; an unweighted one needs scatter about
+    #: the curve to estimate from, and at the minimum there is none (see
+    #: from_points).
     #:
     #: compare=False deliberately: this is provenance, not identity. Two
     #: calibrations with the same coefficients transform channels
     #: identically and must compare equal whether or not one of them
     #: happens to remember how well its points were known.
     coefficient_errors: tuple = field(default=(), compare=False)
+    #: The full covariance of the coefficients, lowest power first, as a
+    #: tuple of row tuples the same size as coefficient_errors (whose
+    #: squares are its diagonal), or () when there are no errors.
+    #:
+    #: Needed because the diagonal alone cannot give the uncertainty of an
+    #: ENERGY: a and b are strongly anti-correlated over a typical channel
+    #: range, so a**2 + x**2 * b**2 overstates it, sometimes many times
+    #: over. energy_error() uses the whole matrix.
+    #:
+    #: repr=False keeps the dataclass repr as it was -- the saved-efficiency
+    #: header writes that repr (efficiency_io), and reads back only a, b, c.
+    #: A calibration read back from any file therefore has no covariance,
+    #: and energy_error() falls back to the centroid term alone, which is
+    #: exactly what every earlier version reported.
+    covariance: tuple = field(default=(), compare=False, repr=False)
 
     def __post_init__(self):
         # TV's own inversion (CalC, vsCal.c:1047-1082) divides by b for
@@ -78,6 +95,40 @@ class Calibration:
         there for Newton's-method inversion and here for both that and
         keV-uncertainty propagation in the results display."""
         return self.b + 2.0 * self.c * channel
+
+    def calibration_variance(self, channel):
+        """The variance of E(channel) that comes from the coefficients
+        alone: v^T C v with v = (1, x, x**2), lowest power first to match
+        `covariance`. 0.0 when there is no covariance (typed in, or read
+        from a file), so callers fall back to the centroid term by
+        themselves."""
+        size = len(self.covariance)
+        if size == 0:
+            return 0.0
+        x = float(channel)
+        v = [x ** power for power in range(size)]
+        return float(sum(v[i] * self.covariance[i][j] * v[j]
+                         for i in range(size) for j in range(size)))
+
+    def energy_error(self, channel, channel_err):
+        """The uncertainty of E(channel) for a POSITION known to
+        `channel_err`: the centroid's own term |dE/dch| * channel_err and
+        the calibration's v^T C v, added in quadrature.
+
+        Leaving the second out (everything before 7.3.1) made energy pulls
+        1.7 for a line through six points and 3.1 for a quadratic --
+        v7.3.0 audit, S4. Not for a WIDTH: a width has no offset, and
+        scales by the local slope alone.
+
+        A calibration without a covariance (see that field) gives the
+        centroid term alone, as before. A NaN channel_err -- a position the
+        fit could not determine -- stays NaN, so the display says "n/a"
+        instead of quoting the calibration's part as if it were the whole.
+        """
+        centroid = abs(float(self.derivative(channel))) * float(channel_err)
+        # max(0, ...): v^T C v of a positive semi-definite C can round to a
+        # hair below zero, and math.sqrt would raise on it.
+        return math.sqrt(max(0.0, self.calibration_variance(channel)) + centroid * centroid)
 
     def invert(self, energy):
         """energy (keV) -> channel, via Newton-Raphson. Ported from TV's
@@ -135,15 +186,31 @@ class Calibration:
         edges[0] + width/2, the centre of bin 0.
         """
         offset = (factor - 1) / 2.0
+        # The map (a, b, c) -> (a', b', c') above is linear, with Jacobian
+        # J = [[1, d, d**2], [0, n, 2nd], [0, 0, n**2]], so the covariance
+        # carries over exactly as J C J^T. Dropping it (as before 7.3.1)
+        # took the calibration's own uncertainty out of every energy error
+        # the moment a spectrum was rebinned.
+        errors, covariance = (), ()
+        size = len(self.covariance)
+        if size:
+            jacobian = np.array([[1.0, offset, offset ** 2],
+                                 [0.0, factor, 2.0 * factor * offset],
+                                 [0.0, 0.0, float(factor) ** 2]])[:size, :size]
+            carried = jacobian @ np.asarray(self.covariance, dtype=float) @ jacobian.T
+            covariance = _as_tuples(carried)
+            errors = tuple(math.sqrt(max(0.0, v)) for v in np.diag(carried))
         return Calibration(
             kind=self.kind,
             a=self.a + self.b * offset + self.c * offset ** 2,
             b=factor * (self.b + 2.0 * self.c * offset),
             c=self.c * factor ** 2,
+            coefficient_errors=errors, covariance=covariance,
         )
 
 
-def from_points(channels, energies, quadratic=False, channel_errors=None):
+def from_points(channels, energies, quadratic=False, channel_errors=None,
+                energy_errors=None):
     """Least-squares Calibration through (channel, energy) pairs.
 
     This is what turns calibration from a clerical job into a physics one:
@@ -175,6 +242,22 @@ def from_points(channels, energies, quadratic=False, channel_errors=None):
     not determine) has no usable weight, and inventing one for it would be
     worse than weighting none of them. Those cases fall back to the plain
     unweighted fit, which is what this function always did.
+
+    `energy_errors`, the line energies' literature uncertainties, are
+    optional. When any is positive, each point is weighted by its TOTAL
+    energy uncertainty, 1/sqrt((dE/dch * sigma_ch)**2 + dE_lit**2), so a
+    line quoted to a keV no longer pulls the fit as hard as one quoted to
+    an eV (it used to enter the covariance only, and the 2 keV pull of
+    such a line showed up as a Birge ratio in the hundreds). dE/dch comes
+    from the fit itself, so the weights are iterated -- see
+    _weight_by_total for the rule. Without them, or with all of them
+    zero, the fit is exactly the 1/sigma_ch one above, to the last bit.
+    The unweighted fallback ignores them, as it always has.
+
+    The result carries coefficient_errors and the full covariance: from
+    the point uncertainties, inflated by max(1, Birge), for a weighted
+    fit; from the scatter about the curve for an unweighted one -- see
+    _absolute_covariance and _residual_covariance.
     """
     channels = np.asarray(channels, dtype=float)
     energies = np.asarray(energies, dtype=float)
@@ -206,39 +289,182 @@ def from_points(channels, energies, quadratic=False, channel_errors=None):
     coefficients = np.polyfit(channels, energies, degree, w=weights)
     if not np.all(np.isfinite(coefficients)):
         raise CalibrationError("Could not determine a calibration from those points")
-
-    # Coefficient uncertainties, when the points can support them. numpy
-    # needs strictly more points than the polynomial's order to scale a
-    # covariance at all, and at exactly the minimum the fit interpolates --
-    # there is no scatter to estimate from. Both cases report nothing rather
-    # than a fabricated zero.
-    errors = ()
-    if channels.size > degree + 1:
-        try:
-            _, covariance = np.polyfit(
-                channels, energies, degree, w=weights, cov=True
-            )
-            diagonal = np.diag(np.asarray(covariance, dtype=float))
-            if np.all(np.isfinite(diagonal)) and np.all(diagonal >= 0.0):
-                # polyfit orders highest power first, as with the
-                # coefficients; flip to this app's lowest-first order.
-                errors = tuple(float(v) for v in np.sqrt(diagonal)[::-1])
-        except (np.linalg.LinAlgError, ValueError):
-            # A covariance is a nicety; failing to get one must never cost
-            # the user the calibration itself.
-            errors = ()
+    fit_weights = None  # None: the 1/sigma_ch weights, computed as before
+    literature = _usable_literature(energy_errors, channels.size)
+    if weights is not None and literature is not None:
+        coefficients, fit_weights = _weight_by_total(
+            channels, energies, degree, 1.0 / weights, literature, coefficients)
 
     # polyfit returns highest power first; this app stores lowest first.
-    if quadratic:
-        c, b, a = coefficients
-        return Calibration(
-            kind="quadratic", a=float(a), b=float(b), c=float(c),
-            coefficient_errors=errors,
-        )
-    b, a = coefficients
-    return Calibration(
-        kind="linear", a=float(a), b=float(b), coefficient_errors=errors,
-    )
+    lowest_first = [float(v) for v in coefficients[::-1]]
+    if not quadratic:
+        lowest_first.append(0.0)
+    a, b, c = lowest_first
+    fitted = Calibration(kind="quadratic" if quadratic else "linear", a=a, b=b, c=c)
+
+    # Coefficient uncertainties. A covariance is a nicety: failing to get
+    # one must never cost the user the calibration itself, hence the broad
+    # fallbacks to () below.
+    try:
+        if weights is not None:
+            covariance = _absolute_covariance(
+                fitted, channels, energies, 1.0 / weights, literature, degree,
+                fit_weights)
+        else:
+            covariance = _residual_covariance(channels, energies, degree)
+    except (np.linalg.LinAlgError, ValueError):
+        covariance = None
+    errors, stored = (), ()
+    if covariance is not None:
+        diagonal = np.diag(covariance)
+        if np.all(np.isfinite(covariance)) and np.all(diagonal >= 0.0):
+            errors = tuple(float(v) for v in np.sqrt(diagonal))
+            stored = _as_tuples(covariance)
+    return Calibration(kind=fitted.kind, a=a, b=b, c=c,
+                       coefficient_errors=errors, covariance=stored)
+
+
+def _as_tuples(matrix):
+    return tuple(tuple(float(v) for v in row) for row in np.asarray(matrix, dtype=float))
+
+
+#: At most this many re-weightings in _weight_by_total.
+_TOTAL_WEIGHT_ITERATIONS = 5
+#: ...stopping early once no fitted energy moves by more than this
+#: fraction of its point's total uncertainty.
+_TOTAL_WEIGHT_TOLERANCE = 1e-9
+
+
+def _usable_literature(energy_errors, count):
+    """The literature uncertainties as an array, anything missing, zero,
+    negative or non-finite taken as 0 (an energy typed with no error is
+    an honest 'nothing beyond the centroid'), or None when none is
+    positive or the count does not match -- the cases in which from_points
+    behaves exactly as without them."""
+    if energy_errors is None:
+        return None
+    extra = np.asarray(energy_errors, dtype=float)
+    if extra.size != count:
+        return None
+    extra = np.where(np.isfinite(extra) & (extra > 0.0), extra, 0.0)
+    return extra if np.any(extra > 0.0) else None
+
+
+def _weight_by_total(channels, energies, degree, sigma_ch, literature, coefficients):
+    """(coefficients, weights) of the fit weighted by each point's TOTAL
+    energy uncertainty, sqrt((dE/dch * sigma_ch)**2 + dE_lit**2).
+
+    dE/dch is the fit's own slope at the point, so this is a fixed-point
+    iteration. The rule: start from the 1/sigma_ch fit (`coefficients`,
+    highest power first, as polyfit returns them); take the slope at each
+    point from the current coefficients, refit with 1/sigma_total, and
+    repeat -- at most _TOTAL_WEIGHT_ITERATIONS times, stopping as soon as
+    no fitted energy moves by more than _TOTAL_WEIGHT_TOLERANCE of its
+    point's total uncertainty. It converges fast: the weights depend on
+    the slope only through dE/dch, which one refit changes by a part in a
+    thousand or so, so each pass shrinks the change by about that factor
+    and two or three passes reach the tolerance.
+
+    If a pass meets a point with no total uncertainty at all (a
+    quadratic's turning point with no literature error) or a non-finite
+    refit, the iteration stops and the last good fit stands -- the
+    1/sigma_ch one if that was the first pass.
+    """
+    weights = 1.0 / sigma_ch
+    for _ in range(_TOTAL_WEIGHT_ITERATIONS):
+        slope = np.polyval(np.polyder(coefficients), channels)
+        total = np.sqrt((slope * sigma_ch) ** 2 + literature ** 2)
+        if not np.all(np.isfinite(total)) or np.any(total <= 0.0):
+            break
+        refit = np.polyfit(channels, energies, degree, w=1.0 / total)
+        if not np.all(np.isfinite(refit)):
+            break
+        moved = np.max(np.abs(np.polyval(refit, channels)
+                              - np.polyval(coefficients, channels)) / total)
+        coefficients, weights = refit, 1.0 / total
+        if moved <= _TOTAL_WEIGHT_TOLERANCE:
+            break
+    return coefficients, weights
+
+
+def _absolute_covariance(fitted, channels, energies, sigma_ch, literature, degree,
+                         fit_weights=None):
+    """Covariance of the weighted fit, lowest power first, from what the
+    points are KNOWN to -- inflated by max(1, Birge**2).
+
+    This used to be numpy's residual-scaled covariance, which multiplies
+    by chi2/ndf whatever its value. At a handful of points chi2/ndf
+    scatters wildly, and a fit that happens to pass close to its points
+    reported coefficients known far better than the centroids allow: the
+    pull std of b was 71 for a line through three points and 201 for a
+    quadratic through four (v7.3.0 audit, S5). Now the covariance starts
+    from the centroid errors and is scaled only UP, by the Birge ratio
+    chi2/ndf when that exceeds 1 -- the inflate-only rule (PDG) the
+    efficiency fit already follows. Whenever chi2/ndf > 1 the result is
+    the same number the old estimate gave; only the shrinking is gone.
+
+    The errors are on the CHANNEL but the fit is of energy, so each point's
+    energy error is |dE/dch| * sigma_ch at that point -- for a quadratic the
+    slope differs along the range. `literature` (from _usable_literature,
+    or None) adds each line's own uncertainty in quadrature, giving the
+    total energy variances S. The covariance is the sandwich
+    (X^T W X)^-1 X^T W S W X (X^T W X)^-1 with W the weights the fit
+    actually used (`fit_weights`; 1/sigma_ch when omitted): the exact
+    covariance of that estimator. With only centroid errors the weights
+    are 1/sigma_ch, and for a line, whose slope is one constant, this is
+    the textbook b**2 (X^T W X)^-1. With literature errors the weights
+    are 1/sqrt(S) from _weight_by_total's last pass, so the sandwich is
+    (X^T S^-1 X)^-1 to within the iteration's tolerance. The chi2 behind
+    the Birge inflation uses the same S.
+
+    At exactly the minimum number of points there is no chi2 to inflate
+    by, and the absolute covariance is reported as it stands: two
+    centroids known to 0.1 channel fix a line to a known precision even
+    though nothing is left over to test it with.
+    """
+    root_w = 1.0 / sigma_ch if fit_weights is None else np.asarray(fit_weights, dtype=float)
+    slope = np.asarray(fitted.derivative(channels), dtype=float)
+    variance = (slope * sigma_ch) ** 2
+    if literature is not None:
+        variance = variance + literature ** 2
+    if not np.all(np.isfinite(variance)) or np.any(variance <= 0.0):
+        # A point at a quadratic's turning point maps its channel error to
+        # no energy error at all -- no absolute scale exists there.
+        return _residual_covariance(channels, energies, degree, root_w)
+
+    # Solve in scaled channels t = x / scale: x**2 at 16k channels makes
+    # the normal equations of a quadratic numerically hopeless otherwise.
+    scale = float(np.max(np.abs(channels))) or 1.0
+    design = np.vander(channels / scale, degree + 1, increasing=True)
+    solver = np.linalg.pinv(design * root_w[:, None]) * root_w[None, :]
+    covariance = solver @ np.diag(variance) @ solver.T
+    unscale = np.diag([scale ** -power for power in range(degree + 1)])
+    covariance = unscale @ covariance @ unscale
+
+    dof = channels.size - (degree + 1)
+    if dof > 0:
+        chi2 = float(np.sum((energies - fitted.apply(channels)) ** 2 / variance))
+        covariance = covariance * max(1.0, chi2 / dof)
+    return covariance
+
+
+def _residual_covariance(channels, energies, degree, weights=None):
+    """numpy's residual-scaled covariance of the fit, lowest power first,
+    or None at the minimum number of points -- the estimate every version
+    before 7.3.1 reported.
+
+    The fallback when the centroid errors are unusable (so the fit is
+    unweighted) and there is no absolute scale to start from: the scatter
+    of the points about the line is then the only estimate there is. At
+    exactly the minimum the fit interpolates and there is no scatter, so
+    nothing is reported rather than a fabricated zero. (Also the fallback
+    for a weighted fit with a point at a quadratic's turning point; see
+    _absolute_covariance.)
+    """
+    if channels.size <= degree + 1:
+        return None
+    _, covariance = np.polyfit(channels, energies, degree, w=weights, cov=True)
+    return np.asarray(covariance, dtype=float)[::-1, ::-1]
 
 
 def turning_point(calibration):

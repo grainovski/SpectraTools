@@ -39,10 +39,11 @@ short version:
 """
 
 import math
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 
+from matrix_cut import as_region_list
 from matrix_symmetrize import DEFAULT_SEED
 
 #: Full resolution of the DT5780's 14-bit ADC.
@@ -176,44 +177,97 @@ class Pairs(NamedTuple):
     ey: np.ndarray
 
 
+class PackedPairs(NamedTuple):
+    """A Pairs kept in less memory (7.3.0 audit, P5): each array in the
+    narrowest of uint16 / int32 that holds all its values (else as it
+    was), with the original dtypes to restore. unpack() gives back arrays
+    equal to the original element for element, dtype and order included.
+    `key` records what the pairs were made with (the caller's choice;
+    ListModeSession.pairing_key), so a cache can refuse stale ones."""
+    dt: np.ndarray
+    ex: np.ndarray
+    ey: np.ndarray
+    dtypes: tuple
+    key: Any = None
+
+    @property
+    def nbytes(self):
+        return int(self.dt.nbytes + self.ex.nbytes + self.ey.nbytes)
+
+    def unpack(self):
+        return Pairs(*(a.astype(d) for a, d in
+                       zip((self.dt, self.ex, self.ey), self.dtypes)))
+
+
+def _narrowest(a):
+    """`a` in uint16 or int32 when every value fits (an empty array
+    always does), else `a` itself."""
+    for dtype in (np.uint16, np.int32):
+        info = np.iinfo(dtype)
+        if a.dtype.kind in "iu" and (a.size == 0 or (
+                int(a.min()) >= info.min and int(a.max()) <= info.max)):
+            return a.astype(dtype)
+    return a
+
+
+def pack_pairs(pairs, key=None):
+    """`pairs` as a PackedPairs (dt within +-2^31 ps and energies below
+    65536 take 8 bytes a pair instead of 24)."""
+    arrays = (pairs.dt, pairs.ex, pairs.ey)
+    return PackedPairs(*(_narrowest(np.asarray(a)) for a in arrays),
+                       dtypes=tuple(np.asarray(a).dtype for a in arrays), key=key)
+
+
 def _pairs_in_buffer(t, ch, e, n_old, max_dt_ps, x_channel, y_channel):
     """Pairs in one buffer of events where at least one member is new.
 
     The buffer is the carried-over events (the first `n_old`) followed by
-    the new chunk. Pairs whose members are both old were counted when
-    those events were new, so they are excluded here -- that, and nothing
-    about timestamps, is what makes a pair straddling a chunk edge count
-    exactly once, ties included.
+    the new chunk, time-sorted. Pairs whose members are both old were
+    counted when those events were new, so they are excluded here --
+    that, and nothing about timestamps, is what makes a pair straddling a
+    chunk edge count exactly once, ties included.
 
-    Vectorised with searchsorted: for each Y event, the X events within
-    [t_y - max, t_y + max] are one contiguous slice of the (time-sorted)
-    X list. A new Y event takes the whole slice; an old Y event only the
-    part made of new X events, which starts at the first new X index.
+    A neighbour scan (7.3.0 audit, P2): event i is compared with event
+    i + k for k = 1, 2, ... while any such pair is still within
+    max_dt_ps, so the work is the close pairs, not a bisection per event.
+    The pairs come out in the order the dither downstream consumes its
+    random numbers in -- by Y event, then by X event, both in buffer
+    order -- which one lexsort restores; the output, order included, is
+    what the bisection version gave.
     """
+    n = len(t)
     is_x = ch == x_channel
     is_y = ch == y_channel
-    idx = np.arange(len(t))
-    xi, yi = idx[is_x], idx[is_y]
-    tx, ex = t[xi], e[xi]
-    ty, ey = t[yi], e[yi]
-    first_new_x = int(np.searchsorted(xi, n_old))
-    y_new = yi >= n_old
-
-    lo = np.searchsorted(tx, ty - max_dt_ps, side="left")
-    hi = np.searchsorted(tx, ty + max_dt_ps, side="right")
-    lo = np.where(y_new, lo, np.maximum(lo, first_new_x))
-    counts = np.maximum(hi - lo, 0)
-    total = int(counts.sum())
-    if total == 0:
+    first, second = [], []
+    alive = np.arange(n - 1) if n > 1 else np.zeros(0, dtype=np.intp)
+    k = 1
+    while alive.size:
+        j = alive + k
+        within = j < n
+        alive, j = alive[within], j[within]
+        # t is sorted, so once i + k is too far, so is every later k.
+        near = (t[j] - t[alive]) <= max_dt_ps
+        alive, j = alive[near], j[near]
+        if not alive.size:
+            break
+        pair = (is_x[alive] & is_y[j]) | (is_y[alive] & is_x[j])
+        if n_old:
+            pair &= j >= n_old          # j > i: at least one new member
+        if pair.any():
+            first.append(alive[pair])
+            second.append(j[pair])
+        k += 1
+    if not first:
         empty = np.zeros(0, dtype=np.int64)
         return empty, empty.copy(), empty.copy()
-    y_of_pair = np.repeat(np.arange(len(ty)), counts)
-    # Position of each pair within its Y event's slice: 0, 1, ..., n-1.
-    starts = np.cumsum(counts) - counts
-    offset = np.arange(total) - np.repeat(starts, counts)
-    x_of_pair = np.repeat(lo, counts) + offset
-    dt = tx[x_of_pair] - ty[y_of_pair]
-    return dt, ex[x_of_pair], ey[y_of_pair]
+    i_ = np.concatenate(first)
+    j_ = np.concatenate(second)
+    i_is_x = is_x[i_]
+    x_of_pair = np.where(i_is_x, i_, j_)
+    y_of_pair = np.where(i_is_x, j_, i_)
+    order = np.lexsort((x_of_pair, y_of_pair))
+    x_of_pair, y_of_pair = x_of_pair[order], y_of_pair[order]
+    return t[x_of_pair] - t[y_of_pair], e[x_of_pair], e[y_of_pair]
 
 
 def pair_events(chunks, max_dt_ps, x_channel=1, y_channel=0, exclude_flags=0):
@@ -317,16 +371,6 @@ def dt_histogram(dt, granularity_ps, max_dt_ps):
     return centres, counts
 
 
-def _as_windows(windows):
-    """A single (lo, hi) window, or a sequence of them, as a list."""
-    if windows is None:
-        return []
-    windows = list(windows)
-    if len(windows) == 2 and all(isinstance(v, (int, float, np.number)) for v in windows):
-        return [(windows[0], windows[1])]
-    return [(lo, hi) for lo, hi in windows]
-
-
 def window_bins(window, granularity_ps, max_dt_ps=None):
     """Inclusive bin-index range (ilo, ihi) of the dt bins whose centres
     lie inside the window (lo_ps, hi_ps), clipped to the sorted range
@@ -383,10 +427,10 @@ def window_weight(prompt, randoms, granularity_ps, max_dt_ps):
     twice.
     """
     g, m = _check_dt_axis(granularity_ps, max_dt_ps)
-    prompt_list = _as_windows(prompt)
+    prompt_list = as_region_list(prompt)
     if len(prompt_list) != 1:
         raise SortError("Exactly one prompt window is needed.")
-    random_list = _as_windows(randoms)
+    random_list = as_region_list(randoms)
     if not random_list:
         raise SortError("At least one random window is needed.")
     p = _resolved_bins(prompt_list[0], g, m, "prompt")
@@ -418,7 +462,7 @@ def window_mask(dt, windows, granularity_ps=1):
     g = int(granularity_ps)
     b = dt_bin_index(dt, g)
     mask = np.zeros(len(b), dtype=bool)
-    for w in _as_windows(windows):
+    for w in as_region_list(windows):
         bins = window_bins(w, g)
         if bins is not None:
             mask |= (b >= bins[0]) & (b <= bins[1])
@@ -457,12 +501,26 @@ class SparseMatrix(NamedTuple):
 
 
 def _group(index):
-    """np.unique(index, return_inverse=True), or None for no index: the
-    grouping _accumulate sums by, computed once when two value arrays
-    share one index (subtract_with_variance)."""
+    """(np.unique(index), inverse) -- what np.unique(index,
+    return_inverse=True) gives -- or None for no index: the grouping
+    _accumulate sums by, computed once when two value arrays share one
+    index (subtract_with_variance).
+
+    By a stable argsort (7.3.0 audit, C10): every caller passes two
+    sorted runs end to end (two SparseMatrix indices), which a stable
+    sort merges in about linear time, where np.unique sorts from
+    scratch. The result is the same arrays, so the sums are too."""
     if len(index) == 0:
         return None
-    return np.unique(index, return_inverse=True)
+    index = np.asarray(index)
+    order = np.argsort(index, kind="stable")
+    ordered = index[order]
+    starts = np.empty(ordered.size, dtype=bool)
+    starts[0] = True
+    np.not_equal(ordered[1:], ordered[:-1], out=starts[1:])
+    inverse = np.empty(ordered.size, dtype=np.intp)
+    inverse[order] = np.cumsum(starts) - 1
+    return ordered[starts], inverse
 
 
 def _accumulate(shape, index, values, grouped=None):

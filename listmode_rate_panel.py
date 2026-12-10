@@ -16,6 +16,8 @@ changes.
   file without one is _0).
 * The rate in a bin is its count over the part of the bin inside the
   span, so the partly covered first and last bins are not biased low.
+  They still read high (their exposure ends at an event), so the y
+  range is set by the fully covered bins only (autoscale_top).
 * Beside the controls: CH(X)/CH(Y), the X detector's kept events over
   the Y detector's (the gain reference), with a Poisson uncertainty, for
   this file and, with several files, for all of them together.
@@ -121,6 +123,28 @@ def ratio_text(rate, all_rates, exclude, x_channel, y_channel):
     return text
 
 
+def autoscale_top(curves, bin_s):
+    """The highest rate the y range must show: the largest over the bins
+    the file's span covers in full.
+
+    A partly covered bin -- in practice the first and the last -- has an
+    exposure that ends at an event (the first or last timestamp), not at
+    a clock edge, so its expected rate is about lambda + 1/exposure
+    rather than lambda: up to several times the true rate when the
+    exposure is short or the rate low (7.3.0 audit, S8). The subrun's
+    own start and stop would give the right exposure, but an SData file
+    holds only the event tree (no start/stop), and <run>_info.txt has
+    the whole run's times, not each subrun's. So such a bin is still
+    drawn, but it does not set the y range (it may run off the top).
+    Falls back to every finite bin when no bin is covered in full (a
+    file shorter than two bins)."""
+    rates = curves.rates
+    full = np.asarray(curves.exposure_s) >= float(bin_s)
+    chosen = rates[:, full] if full.any() else rates
+    finite = chosen[np.isfinite(chosen)]
+    return float(finite.max()) if finite.size else 0.0
+
+
 class RatePanel(QWidget):
     """Counting rate of one file against the run clock, with the bin
     width, the time unit and the CH(X)/CH(Y) ratios. Fed by step 1
@@ -154,6 +178,9 @@ class RatePanel(QWidget):
         self.bin_spin.setRange(MIN_BIN_S, MAX_BIN_S)
         self.bin_spin.setValue(DEFAULT_BIN_S)
         self.bin_spin.setSuffix(" s")
+        # Redraw when the number is finished (Enter, focus out, the
+        # arrows), not on every digit typed: "3600" was four redraws.
+        self.bin_spin.setKeyboardTracking(False)
         self.bin_spin.setToolTip(
             "Width of each rate bin, in whole seconds of the run clock.")
         self.bin_spin.valueChanged.connect(self._on_control)
@@ -268,8 +295,7 @@ class RatePanel(QWidget):
         lo, hi = min(x[0], t0), max(x[-1], t1)
         pad = 0.02 * (hi - lo) if hi > lo else 1.0 / scale
         axes.set_xlim(lo - pad, hi + pad)
-        finite = curves.rates[np.isfinite(curves.rates)]
-        top = float(finite.max()) if finite.size else 0.0
+        top = autoscale_top(curves, w)
         # Headroom above the highest bin for the subrun label.
         axes.set_ylim(0.0, 1.2 * top if top > 0 else 1.0)
         unit = "min" if scale == 60.0 else "s"

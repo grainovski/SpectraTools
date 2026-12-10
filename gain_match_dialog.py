@@ -69,12 +69,14 @@ from PySide6.QtWidgets import (
 )
 
 import gain_match
+import gain_match_views
 import peak_search
 import plot_zoom
-from bundled_sources import bundled_source_files, bundled_sources_dir
+from bundled_sources import bundled_source_files
 from histogram_io import ParseError
-from dialog_utils import start_flow
+from dialog_utils import pick_source_file, start_flow
 from listmode_session import StepDialog, progress_job, step_title
+from settings import Settings
 from sou_io import load_sou
 from spectrum_files import SPECTRUM_FILTER, load_spectrum_file
 from theme import style_axes
@@ -290,6 +292,9 @@ class GainMatchDialog(StepDialog):
             if session.path else "this run")
         self.source_lines = None
         self.source_path = None
+        # Load Source opens on, and remembers, the folder shared with the
+        # calibration dialogs (dialog_utils.pick_source_file).
+        self._settings = Settings()
         # (CH1 peaks, CH0 peaks) of the last Find and pair, for the
         # spectra window's unpaired markers; None when the pairs came
         # from elsewhere (a saved file, the session).
@@ -780,10 +785,7 @@ class GainMatchDialog(StepDialog):
     def _on_source_activated(self, index):
         data = self.source_combo.itemData(index)
         if data == "browse":
-            directory = (os.path.dirname(self.source_path) if self.source_path
-                         else bundled_sources_dir() or "")
-            path, _ = QFileDialog.getOpenFileName(
-                self, "Load Source", directory, "Source files (*.sou);;All files (*)")
+            path = pick_source_file(self, self._settings)
             if not path or not self.load_source(path):
                 self._fill_source_combo()  # back to the previous choice
         elif data is None:
@@ -807,6 +809,8 @@ class GainMatchDialog(StepDialog):
             return False
         self.source_lines = lines
         self.source_path = path
+        if self._settings is not None:
+            self._settings.set_last_source_folder(os.path.dirname(path))
         self._fill_source_combo()
         self.status.setText(f"Source {os.path.basename(path)}: {len(lines)} lines; "
                             f"press Find and pair peaks to pair by energy.")
@@ -1068,7 +1072,6 @@ class GainMatchDialog(StepDialog):
 
     def show_spectra_window(self):
         """Open (or raise) the large spectra window. Returns it."""
-        import gain_match_views
         if self.spectra_window is None:
             self.spectra_window = gain_match_views.SpectraWindow(self)
         else:
@@ -1079,7 +1082,6 @@ class GainMatchDialog(StepDialog):
 
     def show_fit_window(self):
         """Open (or raise) the large fit window. Returns it."""
-        import gain_match_views
         if self.fit_window is None:
             self.fit_window = gain_match_views.FitWindow(self)
         else:
@@ -1194,32 +1196,7 @@ class GainMatchDialog(StepDialog):
         ax = self.map_axes
         ax.set_title(self._ch("Map ch0 = P(ch1)"), fontsize=9)
         ax.set_xlabel(self._ch("CH1 channel"), fontsize=8)
-        x = np.arange(nchan, dtype=float)
-        covered = pair_range(self.pairs)
-        if g is not None:
-            if covered is None:
-                ax.plot(x, g.map(x), "--", color="C0", lw=1)
-            else:
-                lo, hi = covered
-                inside = (x >= lo) & (x <= hi)
-                ax.plot(x[inside], g.map(x[inside]), "-", color="C0", lw=1.5,
-                        label="fitted (pair range)")
-                for part in (x < lo, x > hi):
-                    if part.any():
-                        ax.plot(x[part], g.map(x[part]), "--", color="C0", lw=1)
-                if lo > 0:
-                    ax.axvspan(0, lo, color="gray", alpha=0.2, lw=0)
-                if hi < nchan - 1:
-                    ax.axvspan(hi, nchan - 1, color="gray", alpha=0.2, lw=0,
-                               label="extrapolated")
-            if self.linear is not None:
-                ax.plot(x, self.linear.map(x), ":", color="C1", lw=1, label="order 1")
-            if self.pairs:
-                ax.plot([p.ch1 for p in self.pairs], [p.ch0 for p in self.pairs],
-                        "o", color="C3", ms=4)
-            if ax.get_legend_handles_labels()[0]:
-                ax.legend(fontsize=7, loc="upper left")
-        ax.set_xlim(0, nchan - 1)
+        gain_match_views.draw_gain_map(ax, self)
 
         # (3) CH0 and mapped CH1 singles overlaid.
         ax = self.overlay_axes

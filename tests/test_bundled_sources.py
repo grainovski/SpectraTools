@@ -136,8 +136,10 @@ class _Settings:
 
 
 def _open_directory_for(dialog, module, monkeypatch):
+    # Every Load Source goes through dialog_utils.pick_source_file.
+    import dialog_utils
     recorder = _RecordingDialog()
-    monkeypatch.setattr(module.QFileDialog, "getOpenFileName", recorder)
+    monkeypatch.setattr(dialog_utils.QFileDialog, "getOpenFileName", recorder)
     dialog._on_load_source_clicked()
     return recorder.directory
 

@@ -43,6 +43,28 @@ CANCEL = "cancel"
 
 DEFAULT_MAX_DT_PS = 2_000_000  # +-2 us, the plan's default pairing range
 
+#: The most step 3 keeps of the later files' pairs (7.3.0 audit, P5). At
+#: the default +-2 us a 6M-event CoMPASS subrun has ~77k pairs, 0.6 MB
+#: packed, so an 18-file run fits many times over; at +-50 us it has
+#: ~1.6M, 12.6 MB packed (38 MB unpacked), so only two files fit and the
+#: rest are read again in step 5, which is what every file cost before.
+#: 32 MiB, not more: at +-2 us that holds every file of the 18-file
+#: Co60_021226 run (9.5 MB, -16% wall time), while at +-50 us a 128 MiB
+#: cache bought only -4.6% for +118 MB of peak memory.
+PAIRS_CACHE_CAP = 32 * 2**20
+
+
+def pairs_cache_budget():
+    """Bytes step 3 may spend caching later files' pairs: PAIRS_CACHE_CAP,
+    or an eighth of the memory available now if that is less (a cache
+    must never be the thing that drives the machine into swap). The cap
+    alone when the OS cannot be asked."""
+    import system_memory
+    available = system_memory.available_bytes()
+    if available is None:
+        return PAIRS_CACHE_CAP
+    return max(0, min(PAIRS_CACHE_CAP, int(available) // 8))
+
 #: The operation's name, which every step's window title starts with.
 OPERATION_TITLE = "Sort List-Mode γγ Data"
 
@@ -131,6 +153,12 @@ class ListModeSession:
     track_gain_shift: bool = False
     gain_shifts: dict = field(default_factory=dict)
     shift_singles: dict = field(default_factory=dict)
+    # 7.3.0 audit, P5: the pairs step 3 made in the same pass as a later
+    # file's singles (listmode_sort.PackedPairs, keyed by path, each with
+    # the pairing_key it was made with), so step 5 need not read the file
+    # again. Only up to pairs_cache_budget() in all; a file left out is
+    # read again in step 5, as before. Same lifetime as shift_singles.
+    shift_pairs: dict = field(default_factory=dict)
 
     # Step 4: time windows, in ps, inclusive; widths and weight from
     # listmode_sort.window_weight.
@@ -142,17 +170,14 @@ class ListModeSession:
 
     # Step 5: results.
     prompt_matrix: Any = None       # listmode_sort.SparseMatrix
-    random_matrix: Any = None
     result_matrix: Any = None       # float S = P - w R
     # Var(S) = P + w**2 R per cell (listmode_sort.subtraction_variance),
     # float SparseMatrix over P's and R's cells, summed over files (7.0.1).
     result_variance: Any = None
     dropped: int = 0                # pairs mapped off the matrix edge
     written: list = field(default_factory=list)  # paths written
-    # Several files: per-file counts of the last sort (dicts, in file
-    # order) and the singles summed over all files (listmode_sort.Singles),
-    # for step 5's summary and its Send summed singles.
-    file_counts: list = field(default_factory=list)
+    # Several files: the singles summed over all files
+    # (listmode_sort.Singles), for step 5's Send summed singles.
     summed_singles: Any = None
     # (below, above) of the summed gain-matched singles step 5 sent
     # (several files, 7.0.1); None before that.
@@ -165,14 +190,6 @@ class ListModeSession:
     # falls back to the defaults for another file (a base name made from
     # one run's ID must not be offered for the next run). None = defaults.
     output_options: Optional[dict] = None
-
-    @property
-    def input_files(self):
-        """Every file to sort, the first (reference) first, as InputFile;
-        empty before step 1 has a file."""
-        if self.listmode is None:
-            return []
-        return [InputFile(self.listmode, self.run_info)] + list(self.more_files)
 
     @property
     def paths(self):
@@ -211,6 +228,41 @@ class ListModeSession:
         0x800 bit would then drop every good 0x800 event as well."""
         return frozenset(int(v) for v in self.exclude_flags)
 
+    def forget_later_file_sorts(self):
+        """Drop step 3's per-file cache: each later file's singles and
+        its gain shift measured on them. Both were sorted with step 1's
+        exclusions, so they go when those change (invalidate_from(1)
+        does this for a change that reaches the first file too). So do
+        the pairs made with the singles (P5)."""
+        self.shift_singles = {}
+        self.gain_shifts = {}
+        self.shift_pairs = {}
+
+    def pairing_key(self):
+        """Every step-1 choice a later file's pairs depend on. Step 5
+        uses cached pairs only under an equal key, whatever route
+        changed a choice without clearing the cache (P5)."""
+        return (int(self.max_dt_ps), int(self.x_channel), int(self.y_channel),
+                self.exclude_values)
+
+    def cached_pairs(self, path):
+        """The listmode_sort.Pairs step 3 made for later file `path` with
+        the current step-1 choices, or None (not cached, or stale)."""
+        packed = self.shift_pairs.get(str(path))
+        if packed is None or packed.key != self.pairing_key():
+            return None
+        return packed.unpack()
+
+    def keep_cached_pairs_of(self, paths):
+        """Drop the cached pairs of files no longer in the sort: unlike
+        the singles they can be MBs each, and they count against the
+        budget (P5)."""
+        keep = {str(p) for p in paths}
+        self.shift_pairs = {p: v for p, v in self.shift_pairs.items() if p in keep}
+
+    def cached_pairs_bytes(self):
+        return sum(v.nbytes for v in self.shift_pairs.values())
+
     def invalidate_from(self, step):
         """Forget results computed at or after `step` (1-5).
 
@@ -232,8 +284,10 @@ class ListModeSession:
             self.pairs = None
             self.prompt_window = None
             self.random_windows = []
-            # Sorted with step 1's flags and channels (7.0.2).
+            # Sorted with step 1's flags and channels (7.0.2); the pairs
+            # with its pairing range too (P5).
             self.shift_singles = {}
+            self.shift_pairs = {}
         if step <= 2:
             self.gain = None
             self.gain_skipped = False
@@ -247,12 +301,10 @@ class ListModeSession:
             # Also what adding or removing a later file (not the first)
             # invalidates: steps 2-4 only ever look at the first file.
             self.prompt_matrix = None
-            self.random_matrix = None
             self.result_matrix = None
             self.result_variance = None
             self.dropped = 0
             self.written = []
-            self.file_counts = []
             self.summed_singles = None
 
 

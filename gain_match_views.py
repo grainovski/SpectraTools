@@ -40,6 +40,52 @@ PICK_TOLERANCE_PX = 10
 
 INCLUDED_COLOR = "C2"
 EXCLUDED_COLOR = "C3"
+
+
+def draw_gain_map(ax, d):
+    """Map ch0 = P(ch1) over the whole ADC range (guard a), for the gain
+    dialog `d` (GainMatchDialog): the fit solid over the pairs' range and
+    dashed beyond it, the extrapolated range shaded, the order-1 fit
+    dotted, and each pair numbered, filled when included and hollow when
+    left out. Drawn the same in step 3's own panel and in the fit window.
+    Returns the pair markers as (xs, ys, rows) for picking."""
+    import gain_match_dialog
+    g = d.gain
+    nchan = int(d.session.nchan)
+    x = np.arange(nchan, dtype=float)
+    covered = gain_match_dialog.pair_range(d.pairs)
+    if g is not None:
+        if covered is None:
+            ax.plot(x, g.map(x), "--", color="C0", lw=1)
+        else:
+            lo, hi = covered
+            inside = (x >= lo) & (x <= hi)
+            ax.plot(x[inside], g.map(x[inside]), "-", color="C0", lw=1.8,
+                    label="fitted (pair range)")
+            for part in (x < lo, x > hi):
+                if part.any():
+                    ax.plot(x[part], g.map(x[part]), "--", color="C0", lw=1)
+            if lo > 0:
+                ax.axvspan(0, lo, color="gray", alpha=0.2, lw=0)
+            if hi < nchan - 1:
+                ax.axvspan(hi, nchan - 1, color="gray", alpha=0.2, lw=0,
+                           label="extrapolated")
+        if d.linear is not None:
+            ax.plot(x, d.linear.map(x), ":", color="C1", lw=1, label="order 1")
+    mx, my, mrows = [], [], []
+    for row, p in enumerate(d.pairs):
+        color = INCLUDED_COLOR if p.included else EXCLUDED_COLOR
+        ax.plot([p.ch1], [p.ch0], "o", ms=8, color=color,
+                mfc=color if p.included else "none")
+        ax.annotate(f"{row + 1}", (p.ch1, p.ch0), xytext=(6, -12),
+                    textcoords="offset points", fontsize=9, color=color)
+        mx.append(p.ch1)
+        my.append(p.ch0)
+        mrows.append(row)
+    ax.set_xlim(0, nchan - 1)
+    if ax.get_legend_handles_labels()[0]:
+        ax.legend(fontsize=8, loc="upper left")
+    return mx, my, mrows
 UNPAIRED_COLOR = "gray"
 
 
@@ -244,10 +290,8 @@ class FitWindow(_View):
         return None
 
     def _draw(self):
-        import gain_match_dialog
         d = self.dialog
         g = d.gain
-        nchan = int(d.session.nchan)
         self._markers = {}
         for axes in (self.residual_axes, self.map_axes):
             axes.clear()
@@ -280,38 +324,5 @@ class FitWindow(_View):
         ax.set_title(d._ch("Map ch0 = P(ch1)"), fontsize=10)
         ax.set_xlabel(d._ch("CH1 channel"))
         ax.set_ylabel(d._ch("CH0 channel"))
-        x = np.arange(nchan, dtype=float)
-        covered = gain_match_dialog.pair_range(d.pairs)
-        if g is not None:
-            if covered is None:
-                ax.plot(x, g.map(x), "--", color="C0", lw=1)
-            else:
-                lo, hi = covered
-                inside = (x >= lo) & (x <= hi)
-                ax.plot(x[inside], g.map(x[inside]), "-", color="C0", lw=1.8,
-                        label="fitted (pair range)")
-                for part in (x < lo, x > hi):
-                    if part.any():
-                        ax.plot(x[part], g.map(x[part]), "--", color="C0", lw=1)
-                if lo > 0:
-                    ax.axvspan(0, lo, color="gray", alpha=0.2, lw=0)
-                if hi < nchan - 1:
-                    ax.axvspan(hi, nchan - 1, color="gray", alpha=0.2, lw=0,
-                               label="extrapolated")
-            if d.linear is not None:
-                ax.plot(x, d.linear.map(x), ":", color="C1", lw=1, label="order 1")
-        mx, my, mrows = [], [], []
-        for row, p in enumerate(d.pairs):
-            color = INCLUDED_COLOR if p.included else EXCLUDED_COLOR
-            ax.plot([p.ch1], [p.ch0], "o", ms=8, color=color,
-                    mfc=color if p.included else "none")
-            ax.annotate(f"{row + 1}", (p.ch1, p.ch0), xytext=(6, -12),
-                        textcoords="offset points", fontsize=9, color=color)
-            mx.append(p.ch1)
-            my.append(p.ch0)
-            mrows.append(row)
-        self._markers[ax] = (mx, my, mrows)
-        ax.set_xlim(0, nchan - 1)
-        if ax.get_legend_handles_labels()[0]:
-            ax.legend(fontsize=8, loc="upper left")
+        self._markers[ax] = draw_gain_map(ax, d)
         self.canvas.draw_idle()

@@ -52,6 +52,11 @@ _RESULT_FIELDS = (
     # "unrecorded" rather than claiming one. An older build reading a newer
     # file simply ignores both.
     "model_weights", "weighting",
+    # Audit 7.3.0 (S2), also without a schema change: the solver restarted
+    # once at its iteration cap, and still stopped short after the restart.
+    # A file without them was fitted before the restart existed; both read
+    # False, which is what such a fit's result said (nothing).
+    "iteration_restarted", "stopped_at_iteration_limit",
 )
 
 
@@ -151,9 +156,10 @@ def _from_record_v1(record):
             values[name] = value
         elif name == "fixed_params":
             values[name] = dict(value or {})
-        elif name in ("link_widths", "visible", "fit_background", "model_weights"):
+        elif name in ("link_widths", "visible", "fit_background", "model_weights",
+                      "iteration_restarted", "stopped_at_iteration_limit"):
             values[name] = (bool(value) if value is not None
-                            else name not in ("fit_background", "model_weights"))
+                            else name in ("link_widths", "visible"))
         elif name == "weighting":
             values[name] = (value if value in ("counts", "model", "variance")
                             else "unrecorded")

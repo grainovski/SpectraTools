@@ -109,9 +109,23 @@ def _fingerprint(result):
     )
 
 
-def _pre_7_1_fingerprint(case):
+def _values_fingerprint(result):
+    """_fingerprint without the three area ERRORS that 7.3.x (audit S3)
+    deliberately changed on the default (background not fitted) path: they
+    now carry the background anchors' uncertainty, which the pre-7.1.0
+    function left out. Every value, and every other error, must still be
+    the old function's byte for byte."""
+    return repr(
+        [(p.position, p.position_err, p.fwhm, p.fwhm_err, p.area, p.full_area)
+         for p in result.peaks]
+        + [result.reduced_chi2, result.background_slope,
+           result.background_intercept, result.tail_fraction, result.step_fraction]
+    )
+
+
+def _pre_7_1_fingerprint(case, fingerprint=_fingerprint):
     x, y, args, kwargs = make_case(case)
-    return _fingerprint(pre_7_1.fit_peaks(x, y, *args, **kwargs))
+    return fingerprint(pre_7_1.fit_peaks(x, y, *args, **kwargs))
 
 
 def test_the_pre_7_1_fixture_is_the_unedited_bf682fa_function():
@@ -126,11 +140,32 @@ def test_the_pre_7_1_fixture_is_the_unedited_bf682fa_function():
 @pytest.mark.parametrize("index", range(len(CASES)))
 def test_default_weighting_is_byte_identical_to_the_pre_7_1_function(index):
     x, y, args, kwargs = make_case(CASES[index])
-    reference = _pre_7_1_fingerprint(CASES[index])
     default = fit_peaks(x, y, *args, **kwargs)
     off = fit_peaks(x, y, *args, model_weights=False, **kwargs)
-    assert _fingerprint(default) == reference
-    assert _fingerprint(off) == reference
+    if default.iteration_restarted:
+        # S2 (audit 7.3.0, the user's decision): a fit whose solver run
+        # ends at TV's 50-iteration cap is restarted once, so it can no
+        # longer reproduce TV's capped answer -- it must only end no
+        # higher in chi2. Case 3 (the tailed singlet) is such a fit; every
+        # fit that converges inside the cap is still compared bit for bit.
+        old = pre_7_1.fit_peaks(x, y, *args, **kwargs)
+        assert default.reduced_chi2 <= old.reduced_chi2
+        assert _values_fingerprint(off) == _values_fingerprint(default)
+        return
+    if kwargs.get("fit_background"):
+        # The jointly-fitted background path is untouched by S3: all of it.
+        reference = _pre_7_1_fingerprint(CASES[index])
+        assert _fingerprint(default) == reference
+        assert _fingerprint(off) == reference
+    else:
+        reference = _pre_7_1_fingerprint(CASES[index], _values_fingerprint)
+        assert _values_fingerprint(default) == reference
+        assert _values_fingerprint(off) == reference
+        # S3 only ADDS the anchor variance to the old covariance part.
+        old = pre_7_1.fit_peaks(x, y, *args, **kwargs)
+        for new_peak, old_peak in zip(default.peaks, old.peaks):
+            assert new_peak.area_err >= old_peak.area_err * (1.0 - 1e-12)
+        assert default.net_area_err >= old.net_area_err * (1.0 - 1e-12)
     assert default.model_weights is False and off.model_weights is False
     assert default.weighting == ("variance" if "variance" in kwargs else "counts")
 
@@ -142,16 +177,16 @@ def test_model_weights_change_the_answer_where_the_counts_are_the_variance():
     changed = 0
     for case in CASES:
         x, y, args, kwargs = make_case(case)
-        reference = _pre_7_1_fingerprint(case)
+        reference = _pre_7_1_fingerprint(case, _values_fingerprint)
         result = fit_peaks(x, y, *args, model_weights=True, **kwargs)
         if "variance" in kwargs:
             # A propagated variance that is not the counts is kept as is.
-            assert _fingerprint(result) == reference
+            assert _values_fingerprint(result) == reference
             assert result.weighting == "variance"
             assert result.model_weights is True
         else:
             assert result.weighting == "model"
-            changed += _fingerprint(result) != reference
+            changed += _values_fingerprint(result) != reference
     assert changed == len(CASES) - 1
 
 

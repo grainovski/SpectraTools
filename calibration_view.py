@@ -145,7 +145,8 @@ class SpectrumViewMixin:
     Requires of its host: `spectra` (each with `data`, `visible` and
     optionally `axis`), `axes`, `canvas`, `nav_toolbar`,
     `log_scale_action`, `_pan_last_px` (the drag's last pixel x, None when
-    no drag is on), and CalibrationViewMixin's raw_to_display /
+    no drag is on), `_pan_button_is_active(event)` (whether a press starts
+    a drag-pan), and CalibrationViewMixin's raw_to_display /
     display_to_raw.
     """
 
@@ -170,6 +171,19 @@ class SpectrumViewMixin:
         self.axes.set_xlim(full_xlim)
         self._autoscale_y(full_xlim)
         self.canvas.draw()
+        self.nav_toolbar.push_current()
+
+    def _on_pan_press(self, event):
+        if not self._pan_button_is_active(event):
+            return
+        self._pan_last_px = event.x
+
+    def _on_pan_release(self, event):
+        if self._pan_last_px is None:
+            return
+        self._pan_last_px = None
+        # Record the panned view so Home/Back/Forward know about it, the
+        # same way the zoom actions do.
         self.nav_toolbar.push_current()
 
     def _pan_to(self, event):

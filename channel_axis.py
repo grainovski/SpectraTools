@@ -191,17 +191,43 @@ def decompose(calibration, axis):
     """Inverse of compose: a calibration in BIN units -> the same
     calibration as a function of the CHANNEL. Used where a calibration is
     derived from bin-space positions and has to be stored the way every
-    other calibration is."""
+    other calibration is.
+
+    The map is linear in (a, b, c), with Jacobian
+
+        J = [[1, -o/w, o**2/w**2], [0, 1/w, -2*o/w**2], [0, 0, 1/w**2]]
+
+    -- the inverse of compose's, which Calibration.rescaled applies to its
+    covariance -- so the covariance carries over as J C J^T and the errors
+    are its diagonal. Errors without a covariance are propagated as if
+    uncorrelated, and then no covariance is claimed.
+    """
     if axis is None or calibration is None:
         return calibration
     a, b, c = calibration.a, calibration.b, calibration.c
     o, w = axis.offset, axis.width
+    errors, covariance = (), ()
+    if calibration.covariance:
+        given = np.asarray(calibration.covariance, dtype=float)
+    elif calibration.coefficient_errors:
+        given = np.diag(np.asarray(calibration.coefficient_errors, dtype=float) ** 2)
+    else:
+        given = None
+    if given is not None:
+        size = len(given)
+        jacobian = np.array([[1.0, -o / w, o * o / (w * w)],
+                             [0.0, 1.0 / w, -2.0 * o / (w * w)],
+                             [0.0, 0.0, 1.0 / (w * w)]])[:size, :size]
+        carried = jacobian @ given @ jacobian.T
+        errors = tuple(math.sqrt(max(0.0, v)) for v in np.diag(carried))
+        if calibration.covariance:
+            covariance = tuple(tuple(float(v) for v in row) for row in carried)
     return Calibration(
         kind=calibration.kind,
         a=a - b * o / w + c * o * o / (w * w),
         b=b / w - 2.0 * c * o / (w * w),
         c=c / (w * w),
-        coefficient_errors=calibration.coefficient_errors,
+        coefficient_errors=errors, covariance=covariance,
     )
 
 

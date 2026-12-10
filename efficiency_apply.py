@@ -96,12 +96,20 @@ def apply_efficiency(counts, calibration, curve, variance=None, model=None):
     corrected = np.zeros_like(counts)
     np.divide(counts, eff, out=corrected, where=usable)
 
+    # var(N / eps) = var(N) / eps**2. A spectrum with no variance array
+    # (loaded from a file) means "Poisson in THESE counts", and that stops
+    # being true once they are divided: read as Poisson, N/eps claims a
+    # variance N/eps where the truth is N/eps**2, so every later fit and
+    # integration understated its errors by 1/sqrt(eps) -- area pull std
+    # 2.7 at eps 0.05-0.3 (v7.3.0 audit, S1). So the Poisson variance is
+    # materialized here from the uncorrected counts, floored at zero for a
+    # subtracted spectrum's negative bins, exactly as
+    # spectrum_operations.scaled_variance does for a multiply.
     if variance is None:
-        new_variance = None
-    else:
-        new_variance = np.zeros_like(corrected)
-        np.divide(np.asarray(variance, dtype=float), eff * eff,
-                  out=new_variance, where=usable)
+        variance = np.maximum(counts, 0.0)
+    new_variance = np.zeros_like(corrected)
+    np.divide(np.asarray(variance, dtype=float), eff * eff,
+              out=new_variance, where=usable)
 
     return CorrectedSpectrum(
         counts=corrected, variance=new_variance,

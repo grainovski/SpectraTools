@@ -398,7 +398,10 @@ them on changes every reported volume, which is your decision to make
 rather than the program&rsquo;s.</p>
 <p>Once both background regions are marked, <kbd>Ctrl+B</kbd> previews
 just the background line -- no fit region or peaks needed -- useful
-for sanity-checking the background before marking the rest. It's a
+for sanity-checking the background before marking the rest. With a fit
+region marked but no peaks, so that <kbd>Ctrl+I</kbd> is what would run,
+it shows the straight line Integration fits through both regions; otherwise
+the line a fit starts from. It's a
 preview only: nothing is added to Fit Results, logged, or exported.
 Press <kbd>Ctrl+B</kbd> again to hide it.</p>
 <p>See the Knowledge Database page for exactly what's being computed
@@ -971,7 +974,9 @@ Adding or removing a later file (not the
 first) keeps steps 2-4 as they are -- even when that file brings a Flags
 value ticked by default -- and only drops a result step 5 has already
 sorted; so does ticking or unticking a Flags value that only later files
-hold. The Flags ticks apply to every file. The progress windows for reading,
+hold, except that the later files' gain shifts, measured on singles sorted
+with the old ticks, are forgotten too, so step 3 asks for them to be
+measured again. The Flags ticks apply to every file. The progress windows for reading,
 sorting, gain-matching the singles and writing have no Cancel button, and
 <kbd>Esc</kbd> or the window's close button does not close them either:
 each stays until its work is done.</p>
@@ -1004,7 +1009,8 @@ against the run's own clock: the raw timestamps, so a CoMPASS subrun file
 previous file's, sits where it was measured. Only the events the
 <b>Flags</b> table keeps are counted, and the plot redraws when an
 Exclude tick changes. <b>Bin width</b> is in whole seconds (1 to 3,600 s,
-10 s by default); <b>Time in</b> shows the time axis in seconds or
+10 s by default; a typed value takes effect on Enter or when the box
+loses focus, the arrows at once); <b>Time in</b> shows the time axis in seconds or
 minutes. The file's span, from its first to its last timestamp, is
 shaded, and a dashed line at its start is labelled with its subrun
 number: _1 for SData_&lt;run&gt;_1.root, _0 for a file without one.
@@ -1013,6 +1019,9 @@ number only when it has at most three digits and no leading zero, so a
 run named after a date, such as Co60_021226, is not mistaken for subrun
 21226.) Each bin's count is divided by the part of the bin inside that
 span, so the partly covered first and last bins are not biased low.
+They can still read somewhat high on a slow channel, because the span
+itself starts and ends on an event, so they do not set the plot's
+vertical range (unless no bin is fully covered).
 Beside the plot, CH<i>x</i>/CH<i>y</i> is the X detector's kept events
 over the Y detector's (the detectors chosen under <b>Pairing</b>), with
 the Poisson uncertainty <i>r</i>&middot;&radic;(1/<i>a</i> +
@@ -1546,6 +1555,13 @@ to within a fraction of a percent.</p>
 background</b> -- are the full Hypermet description, and they are what
 brings a strong peak&rsquo;s reduced chi-squared near 1. They are off by
 default because turning them on changes every reported volume.</p>
+<p>The fit stops after 50 iterations, as TV's does. A hard fit -- a
+strong peak with a long tail, say -- can still be short of its best
+there, so a fit that reaches the limit is started once more from where
+it stopped. If that run also reaches the limit with chi-squared still
+falling, Fit Results and the export say so (<b>stopped at the iteration
+limit</b>): the numbers may not be the best fit, and fixing a tail
+parameter or narrowing the fit region usually helps.</p>
 
 <h2>What a large reduced chi-squared means for a fit</h2>
 <p>Roughly 1 is what a good fit gives, and a weak peak fitted here does
@@ -1624,6 +1640,12 @@ Gaussian core's own scale parameter, through one fixed conversion:</p>
 <p>The same constant (2.3548200450309493) applies everywhere in this
 program a width is converted, and uncertainties convert the same way:
 <code>FWHM_err = 2.3548 &middot; &sigma;_err</code>.</p>
+<p>A free &sigma; is kept between 0.3 of a bin and the width of the fit
+region. A fit whose width ends up on either limit has not measured a
+width -- it collapsed onto a single channel or spread over the whole
+region, which usually means the peak is too weak or the regions do not
+match it -- and it is refused with that reason rather than reported. A
+width you fix yourself is never limited.</p>
 
 <h2>Multiplets</h2>
 <figure>
@@ -1682,9 +1704,12 @@ volume --</p>
 <p>-- net volume plus the background level at the peak's own center
 (the straight line fixed by the two background regions, Figure 1),
 times its FWHM. The background line carries its own uncertainty, since
-both ends are averages of real counts, and
-<code>full_area_err</code> combines the two in quadrature. See "How
-certain is the background?" below.</p>
+both ends are averages of real counts. Moving either background region
+moves both the net volume (the peak is fitted against what is left after
+the line is subtracted) and the background under the peak, so
+<code>full_area_err</code> adds those two effects of each region before
+combining them with the fit's own uncertainty. See "How certain is the
+background?" below.</p>
 <p>Region-level full/net totals for the whole fit work the same way --
 the region's full total is the sum of the raw, observed counts across
 the whole fit region (not the fitted model curve), and its net total
@@ -1761,20 +1786,21 @@ background at all, and no amount of averaging fixes that.</p>
 the line through the two regions is subtracted, and the peaks are then
 fitted to what remains. That is what TV does, and it is fast and
 predictable.</p>
-<p>It also quietly overstates how well the peaks are known. The data
-cannot really distinguish a slightly taller peak sitting on a slightly
-lower background from the reverse, so treating the background as exact
-claims information nobody has, and every peak uncertainty comes out
-smaller than it should be.</p>
+<p>Treating the fixed line as exact claims information nobody has:
+each of its two levels is an average of real counts. So after the peaks are fitted, the default fit works out how
+far each peak's volume would move if either background region's level
+moved by its own uncertainty (through the fit itself, to first order)
+and adds that to the peak's uncertainty. The data cannot really
+distinguish a slightly taller peak sitting on a slightly lower background
+from the reverse, and this is how the default fit accounts for it.</p>
 <p>Ticking <b>Fit background</b> in the Fit Parameters panel fits the
 background's level and slope <i>together with</i> the peaks, as two more
 free parameters. The marked background regions then only provide the
 starting guess. Two things follow:</p>
 <ul>
-<li>Peak uncertainties <b>grow</b>. That is the correction, not a
-problem -- they now include how well the background itself is known. The
-increase is modest on a well-defined peak, around 3%, and grows with how
-much the background contributes relative to the peak's own counts.</li>
+<li>How well the background is known comes from the whole fit region,
+not only from the two marked regions, so the peak uncertainties change
+somewhat; on a well-defined peak the two ways agree closely.</li>
 <li>The background gets its own fitted uncertainty, and the shaded band
 is computed from that instead of from the two regions.</li>
 </ul>
@@ -1792,8 +1818,9 @@ and the model is peaks <i>plus</i> a line whose level and slope are two
 more free parameters. The two-point line is demoted to their starting
 guess.</li>
 </ul>
-<p>That is why the reported uncertainties differ: fitting a residual as
-though it were the measurement asserts the subtraction was exact, while
+<p>That is why the reported uncertainties differ: fitting a residual
+treats the subtraction as exact during the fit, and the background
+regions' own uncertainty is added afterwards, to first order, while
 fitting the raw counts lets the data say how much of what it sees is peak
 and how much is background.</p>
 <p>It is not automatically the better choice. Two extra free parameters
@@ -1892,7 +1919,13 @@ straight from the fit that produced it, and the calibration is
 channel counts for more than one it could only place to within a
 channel, which is often the difference between a strong line and a weak
 one in the same spectrum. Without that weighting the weakest peak you
-assign would pull on the answer exactly as hard as the strongest.</p>
+assign would pull on the answer exactly as hard as the strongest. When a
+source file is loaded, each line's own literature uncertainty (its
+<code>dE</code>) is added to the weight in quadrature too, as in
+"Reduced chi-squared" below, so a line quoted only to a keV does not tilt
+the calibration away from lines known far better. That combined weight
+depends on the slope, so the fit is repeated a few times until it
+settles.</p>
 <p>A peak whose position was held fixed, or that the fit could not
 determine, shows a dash instead of a number. There is no usable weight
 for such a peak, and rather than invent one the calibration falls back to
@@ -1901,9 +1934,14 @@ weighting every point equally.</p>
 fitted <b>slope and its uncertainty</b>. The slope is the coefficient
 that matters for anything read far from the lines you assigned, so its
 uncertainty is a direct statement of how far you can trust the
-calibration away from your reference points. At exactly the minimum
-number of points there is no scatter to estimate it from, and none is
-reported.</p>
+calibration away from your reference points. It comes from the peak
+positions' own uncertainties (and the lines' literature uncertainties,
+when a source file supplies them), and is enlarged (by &radic;&chi;&sup2;/&nu;)
+when the points scatter more than those uncertainties allow, never
+shrunk. So it is reported even at exactly the minimum number of points.
+When the calibration falls back to weighting every point equally (above)
+there are no uncertainties to start from, so it is estimated from the
+scatter alone, which needs more than the minimum number of points.</p>
 
 <h3>Assigning energies from a source file</h3>
 <p>A <code>.sou</code> file describes one calibration nuclide's known
@@ -2062,7 +2100,8 @@ file states for the line itself, the <code>dE</code> column of a
 <code>.sou</code> file. Both belong there: a line the literature quotes
 to a whole keV cannot be held to the precision of a centroid measured to
 a hundredth of a channel. An energy you typed by hand has no dE to
-quote and contributes only the first part.</p>
+quote and contributes only the first part. The same two-part uncertainty
+is what the calibration fit weights each point by.</p>
 <p><b>The residual strip draws this same quantity as an error bar on
 every point.</b> That is what makes the strip readable: a residual twice
 its own bar is a real disagreement, while one well inside its bar is
@@ -2658,21 +2697,27 @@ a propagated one is perfectly well defined.</p>
 <p>This <b>gross</b> layer -- the raw, un-subtracted data -- is always
 computed, and is all <kbd>Ctrl+I</kbd> reports when no background
 regions are marked. When two background regions are marked instead, a
-flat count density is pooled across both of them (total background
-counts divided by total background channels) and scaled by the fit
-region's width to get the <b>background</b> layer's own area; the same
-moment formulas, applied to that flat density, give its centroid,
-FWHM, and skewness too. The <b>net</b> layer is gross minus background
+straight line is fitted through every channel of both of them, weighted
+by each channel's statistical variance, and the line's level in each
+channel of the fit region, summed, is the <b>background</b> layer's own
+area; the same moment formulas, applied to those levels, give its
+centroid, FWHM, and skewness too. The <b>net</b> layer is gross minus background
 at every step -- net area, and a centroid/FWHM/skewness computed from
 the background-subtracted counts -- with the two layers' uncertainties
-combined accordingly. The background area is the pooled density times the
-<i>n</i> channels of the fit region, so its variance is
-<i>n</i>&sup2;&middot;Var(density): the whole region inherits the density's
-uncertainty at once (since 7.1.0). TV, and SpectraTools before 7.1.0, used
-<i>n</i>&middot;Var(density), which made the net-area error too small --
-the more so the shorter the background regions are compared with the fit
-region (by about a quarter for a 31-channel peak with 20 background
-channels).</p>
+combined accordingly. The background area's variance comes from the
+fitted line's own uncertainty (level and slope, with their correlation),
+summed over the fit region as a whole rather than channel by channel,
+since every channel's level comes from the same two numbers.</p>
+<p>TV, and SpectraTools before this version, pooled a <i>flat</i> density
+across both regions (total background counts over total background
+channels). On a sloping background that is exact only when the two
+regions are equally wide: with one region of 5 channels and the other of
+20 on a slope of 1% per channel, the net area came out 25% wrong. The
+fitted line has no such dependence, and on a flat background it agrees
+closely with the pooled density. (Before 7.1.0 the flat density's
+variance was also scaled by <i>n</i> rather than <i>n</i>&sup2;, which
+made the net-area error too small; the line's summed uncertainty
+includes that correlation by construction.)</p>
 
 <h2>Calibration</h2>
 <figure>
@@ -2688,7 +2733,11 @@ active, every displayed position and FWHM converts through it
 automatically -- FWHM (a width, not a position) scales by the
 calibration's local derivative evaluated at the peak's own position,
 since a width has no location on the calibration curve of its own.
-Uncertainties propagate through the same derivative.</p>
+Uncertainties propagate through the same derivative. A position's
+uncertainty also includes the calibration's own uncertainty at that
+channel when the calibration was fitted here; one typed in or read from
+a file carries no such information, and then only the position's own
+uncertainty counts.</p>
 <p>The calibration is a function of the detector <i>channel</i>, not of
 a histogram's bin number (see "Bins and channels" below). That is why
 one calibration serves a 16k spectrum and a coarsely binned matrix cut
@@ -2898,8 +2947,10 @@ uncertainty attached.</p>
 each channel by it instead of by &radic;N, Integration uses it in place of
 Poisson statistics, and the operations that change a spectrum carry it
 along -- Multiply and Normalize scale it by the square of the factor,
-and Rebin adds together the variances of the channels it merges, just as
-it adds their counts.</p>
+Rebin adds together the variances of the channels it merges, just as
+it adds their counts, and Apply efficiency divides the variance by the
+square of the efficiency (starting from the counts themselves when the
+spectrum has no variance yet).</p>
 <p>The practical effect is that fitted uncertainties on a cut are
 <i>larger</i> than a naive &radic;N treatment would report, and the
 reduced chi-square is more honest. If you compare a fit on a cut against

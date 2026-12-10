@@ -326,6 +326,14 @@ def test_fit_peaks_reports_full_area_per_peak():
     grounds that a two-point background line is "a deterministic offset
     with no uncertainty of its own". That was wrong: both anchors are
     means of real counts and carry Poisson error. See background_error().
+
+    7.3.x (audit S3): area_err itself now carries the anchors' effect on the
+    fitted area, so full_area_err is no longer area_err and the background
+    term in quadrature -- that would count the anchors twice. Each anchor's
+    two effects (on the net area, through the fit, and on the background
+    under the peak) add linearly first; the exact formula is checked in
+    tests/test_audit730_peak_fit.py. Here: it still exceeds the fit's own
+    covariance part, and stays below the double-counted quadrature.
     """
     x, y = _make_spectrum(
         channels=200, peaks=[(500.0, 100.0, 3.0)], slope=0.0, intercept=20.0,
@@ -344,10 +352,19 @@ def test_fit_peaks_reports_full_area_per_peak():
         x, y, regions["left_bg_region"], regions["right_bg_region"], peak.position,
     ))
     assert expected_bg_err > 0, "the background must contribute a real uncertainty"
-    assert peak.full_area_err == pytest.approx(
-        math.sqrt(peak.area_err ** 2 + expected_bg_err ** 2)
+    # The same fit with the anchors made exact (zero variance in the two
+    # background regions; the fit region keeps its Poisson weights).
+    exact_variance = y.copy()
+    for lo, hi in regions.values():
+        exact_variance[(x >= lo) & (x <= hi)] = 0.0
+    exact = fit_peaks(
+        x, y, fit_region=(85.0, 115.0), peak_positions=[100.0],
+        variance=exact_variance, **regions,
     )
-    assert peak.full_area_err > peak.area_err
+    covariance_part = exact.peaks[0].area_err
+    assert exact.peaks[0].full_area_err == pytest.approx(covariance_part)
+    assert peak.full_area_err > covariance_part
+    assert peak.full_area_err < math.sqrt(peak.area_err ** 2 + expected_bg_err ** 2)
 
 
 def test_fit_peaks_reports_reduced_chi2():
@@ -454,9 +471,29 @@ def test_fit_multiplet_two_peaks_no_noise():
     # quadrature (v4.1.0 audit S1). These two peaks overlap, so their
     # amplitudes are anti-correlated and the total is better determined
     # than the quadrature sum claims.
-    quadrature = np.sqrt(sum(p.area_err ** 2 for p in result.peaks))
+    #
+    # Compared on the COVARIANCE part alone, i.e. with the anchors made exact
+    # (zero variance in the background regions). Since 7.3.x (audit S3)
+    # each error also carries the background anchors' effect, and that part
+    # is fully correlated between the two peaks -- a higher background
+    # lowers both -- so on the full errors the total can exceed the
+    # quadrature sum. That is correct, and not what this test is about.
+    exact_variance = y.copy()
+    for lo, hi in ((60.0, 75.0), (130.0, 145.0)):
+        exact_variance[(x >= lo) & (x <= hi)] = 0.0
+    exact = fit_peaks(
+        x, y,
+        left_bg_region=(60.0, 75.0),
+        right_bg_region=(130.0, 145.0),
+        fit_region=(75.0, 130.0),
+        peak_positions=[95.0, 108.0],
+        variance=exact_variance,
+    )
+    quadrature = np.sqrt(sum(p.area_err ** 2 for p in exact.peaks))
+    assert math.isfinite(exact.net_area_err)
+    assert 0.0 < exact.net_area_err < quadrature
     assert math.isfinite(result.net_area_err)
-    assert 0.0 < result.net_area_err < quadrature
+    assert result.net_area_err > exact.net_area_err
 
 
 def test_fit_single_peak_with_poisson_noise():
@@ -1289,7 +1326,18 @@ def test_integrate_region_background_uncertainty_scales_quadratically_with_regio
     variance is n**2 * var(density). This test used to pin TV's linear
     form (sqrt(150) below); the pull test
     test_integrate_region_net_area_pulls_have_unit_width is what showed
-    the linear form understating the net-area error (pull std 1.37)."""
+    the linear form understating the net-area error (pull std 1.37).
+
+    Since the 7.3.0 audit (S6) the background is a straight line fitted
+    through both regions, not TV's pooled flat density, and its area
+    variance is the line's covariance summed over the region,
+    sum_ij v_i^T C v_j. Here the line is flat at 100, so the AREA is
+    unchanged; the variance gains the slope term: with the reference at
+    the region's mean channel 9, v = [3, sum(x-9)=0] for the level, but
+    the two anchors sit at 2 and 17 (mean 9.5), so the level at 9 carries
+    0.5 channel of slope uncertainty: C = 100 * inv([[2, 1], [1, 113]]),
+    C[0,0] = 100 * 113/225, and 9 * C[0,0] = 452 (TV's pooled n**2 form
+    gave 450)."""
     x = np.arange(20, dtype=float)
     y = np.full(20, 5.0)
     y[2] = 100.0
@@ -1298,13 +1346,13 @@ def test_integrate_region_background_uncertainty_scales_quadratically_with_regio
         x, y, left_bg_region=(2.0, 2.0), right_bg_region=(17.0, 17.0),
         fit_region=(8.0, 10.0),
     )
-    # bg_chn=2, bg_count=200, bg_density=100, bg_density_var=200/(2*2)=50
+    # Line flat at 100 through the two single-channel regions;
     # n_region=3 channels (8,9,10) -> background_area=300,
-    # background_area_err^2 = 50*3^2 = 450 (TV's linear form gave 150)
+    # background_area_err^2 = 452 (pooled n**2 form 450, TV's linear 150)
     assert result.background_area == pytest.approx(300.0)
-    assert result.background_area_err == pytest.approx(np.sqrt(450.0))
+    assert result.background_area_err == pytest.approx(np.sqrt(452.0))
     # net = gross (3 * 5 = 15 counts, variance 15) plus the background's
-    assert result.net_area_err == pytest.approx(np.sqrt(15.0 + 450.0))
+    assert result.net_area_err == pytest.approx(np.sqrt(15.0 + 452.0))
 
 
 def _integration_pulls(nseeds, area=2000.0, sigma=3.0, bg=100.0, half=15, bgw=10, linear=False):
@@ -1352,7 +1400,14 @@ def test_integrate_region_background_moment_uncertainty_reuses_net_second_moment
     fail loudly). NOT the same quirk as background_skewness_err, a
     DIFFERENT term (vsFitInt.c:303) that turned out to use the
     background's own 2nd moment after all -- see
-    test_background_skewness_err_uses_backgrounds_own_m2_not_nets."""
+    test_background_skewness_err_uses_backgrounds_own_m2_not_nets.
+
+    The pinned number moved with S6 (audit 7.3.0): the background is now
+    a line fitted through both regions, so `b` and `db` are that line's
+    per-channel level and variance rather than one pooled density. The
+    quirk itself is kept. 0.34706903627976 was derived independently with
+    _hand_background_line (TV's formula, net M2, over the line's b/db);
+    the pooled density gave 0.3305131157646951."""
     x = np.arange(60, dtype=float)
     y = np.full(60, 30.0)
     y[5] = 40.0
@@ -1364,7 +1419,25 @@ def test_integrate_region_background_moment_uncertainty_reuses_net_second_moment
         x, y, left_bg_region=(5.0, 6.0), right_bg_region=(50.0, 51.0),
         fit_region=(20.0, 36.0),
     )
-    assert result.background_fwhm_err == pytest.approx(0.3305131157646951)
+    assert result.background_fwhm_err == pytest.approx(0.34706903627976)
+
+
+def _hand_background_line(x, y, regions, idx):
+    """Independent re-derivation of integrate_region()'s background line
+    (S6, audit 7.3.0) as a LINEAR MAP of the background channels' counts:
+    each unit vector is pushed through np.polyfit with the weights held
+    fixed (1/variance, the variance smoothed by its own straight line and
+    floored at 1), giving H with level = H @ counts. Returns the level `b`
+    and its variance `db` = H**2 @ var in each channel of `idx` -- no
+    covariance matrix involved, unlike the production code."""
+    bm = np.zeros(x.shape, dtype=bool)
+    for lo, hi in regions:
+        bm |= (x >= lo) & (x <= hi)
+    bx, by = x[bm], y[bm]
+    smooth = np.polyval(np.polyfit(bx, by, 1), bx)
+    w = np.sqrt(1.0 / np.maximum(smooth, 1.0))
+    H = np.array([np.polyval(np.polyfit(bx, e, 1, w=w), idx) for e in np.eye(bx.size)]).T
+    return H @ by, (H ** 2) @ by
 
 
 def _hand_compute_background_skewness_err(x, y, left_bg_region, right_bg_region, fit_region):
@@ -1385,26 +1458,12 @@ def _hand_compute_background_skewness_err(x, y, left_bg_region, right_bg_region,
     mask = (x >= lo) & (x <= hi)
     idx = x[mask]
     s = y[mask]
-    n = idx.size
 
-    bg_chn = 0
-    bg_count = 0.0
-    bg_dcount = 0.0
-    for region in (left_bg_region, right_bg_region):
-        blo, bhi = region
-        bmask = (x >= blo) & (x <= bhi)
-        bg_chn += int(np.sum(bmask))
-        bg_y = y[bmask]
-        bg_count += float(np.sum(bg_y))
-        bg_dcount += float(np.sum(bg_y))
-
-    bg_density = bg_count / bg_chn
-    bg_density_var = bg_dcount / (bg_chn * bg_chn)
-    background_area = bg_density * n
-
-    b = bg_density
-    db = bg_density_var
-    bg_sum = background_area
+    # Since S6 (audit 7.3.0) the background is a fitted line, so b and db
+    # are per channel; the M2 choice this helper exists to check is
+    # unchanged.
+    b, db = _hand_background_line(x, y, (left_bg_region, right_bg_region), idx)
+    bg_sum = float(np.sum(b))
 
     bgmom1_raw = float(np.sum(idx * b))
     bg_M1 = bgmom1_raw / abs(bg_sum)
@@ -1462,13 +1521,19 @@ def test_integrate_region_net_second_moment_uses_abs_net_area():
         x, y, left_bg_region=(2.0, 2.0), right_bg_region=(27.0, 27.0),
         fit_region=(13.0, 16.0),
     )
-    # bg_density=100 pooled from the two single-channel bg regions, far
-    # above the flat 5.0/channel in the fit region -> net_area =
-    # gross_area(20) - background_area(100*4=400) = -380 (negative,
-    # the case that exercises the abs-vs-plain divergence).
+    # The background line is flat at 100 through the two single-channel
+    # bg regions, far above the flat 5.0/channel in the fit region ->
+    # net_area = gross_area(20) - background_area(100*4=400) = -380
+    # (negative, the case that exercises the abs-vs-plain divergence).
     assert result.net_area == pytest.approx(-380.0)
     assert result.net_fwhm == pytest.approx(-68.34051289398487)
-    assert result.net_fwhm_err == pytest.approx(5.338971539536898)
+    # Moved with S6 (audit 7.3.0) from 5.338971539536898: db is now the
+    # fitted line's per-channel variance (50.72, 50.08, 50.08, 50.72 --
+    # the slope's uncertainty grows away from the centre) instead of the
+    # pooled density's flat 50. Re-derived independently with
+    # _hand_background_line; the sign, which is what this test is about,
+    # does not depend on it.
+    assert result.net_fwhm_err == pytest.approx(5.358387476264225)
 
 
 def test_integrate_region_raises_clear_error_on_negative_counts_in_fit_region():

@@ -512,14 +512,16 @@ def _write_atomically(path, write):
 
 
 def _sort_further_file(session, listmode, progress, pairs=True,
-                       cached_singles=None):
+                       cached_singles=None, cached_pairs=None):
     """(Singles, Pairs) of one further file with the session's step-1
     choices (the same function the controller sorts the first file
     with); with pairs=False only the singles, Pairs None. With
     `cached_singles` (step 3's session.shift_singles entry for the file,
     sorted with the same flags and channels -- invalidate_from(1) clears
     them when those change) only the pairs are made and the cached
-    singles are returned as they are (7.1.0)."""
+    singles are returned as they are (7.1.0). With `cached_pairs` as well
+    (session.cached_pairs, the pairs step 3 made in the same pass) the
+    file is not read at all (7.3.0 audit, P5)."""
     from listmode_operation import sort_singles_and_pairs
     import listmode_io
     from listmode_sort import detector_channels
@@ -530,6 +532,9 @@ def _sort_further_file(session, listmode, progress, pairs=True,
                             nchan=session.nchan,
                             exclude_flags=session.exclude_values), None
     progress = progress or (lambda d, t: None)
+    if cached_singles is not None and cached_pairs is not None:
+        progress(1, 1)
+        return cached_singles, cached_pairs
     if cached_singles is not None:
         _none, made = sort_singles_and_pairs(session, progress, listmode=listmode,
                                              with_singles=False)
@@ -636,12 +641,15 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
             path, info = extra.path, extra.run_info
             entries = int(extra.listmode.n_entries)
             # Step 3 sorted this file's singles to measure its shift
-            # (7.1.0): reuse them and only pair.
+            # (7.1.0): reuse them and only pair -- or not even that, when
+            # step 3 kept the pairs too (P5).
+            cached = s.shift_singles.get(extra.path)
             singles, pairs = _sort_further_file(
                 s, extra.listmode,
                 lambda d, t, base=base: progress(
                     base + (80 * d // max(t, 1)), total),
-                cached_singles=s.shift_singles.get(extra.path))
+                cached_singles=cached,
+                cached_pairs=None if cached is None else s.cached_pairs(extra.path))
         shift = None if index == 0 else s.tracked_shift(path)
         seeds = file_seeds(seed, index)
         P, R, counts = _sort_file_pairs(s, pairs, shape, seeds,
@@ -1285,11 +1293,9 @@ class ListModeOutputDialog(StepDialog):
         s = self.session
         self.outcome = outcome
         s.prompt_matrix = outcome.prompt.matrix
-        s.random_matrix = outcome.random.matrix
         s.result_matrix = outcome.result
         s.result_variance = outcome.variance
         s.dropped = outcome.dropped
-        s.file_counts = [dict(f) for f in outcome.per_file]
         s.summed_singles = outcome.summed_singles
         for path, _size_ in outcome.written:
             if str(path) not in s.written:
@@ -1337,8 +1343,16 @@ class ListModeOutputDialog(StepDialog):
         Y as the gain reference, X mapped onto Y's scale (raw only when
         step 3 skipped the gain match) -- the same spectra, names and
         dither the sort sent by itself. Until 7.0.3 this button sent both
-        channels raw, so CH1 sat on its own gain beside CH0."""
+        channels raw, so CH1 sat on its own gain beside CH0.
+
+        The sort's own outcome.summed_gain_matched when it was made from
+        these very singles (7.3.0 audit, C8): mapping them again gives
+        the same counts, at the cost of another dithered pass."""
         s = self.session
+        o = self.outcome
+        if (o is not None and o.summed_gain_matched is not None
+                and o.summed_singles is s.summed_singles):
+            return o.summed_gain_matched
         seed = self.outcome.seed if self.outcome is not None else DEFAULT_SEED
         return gain_matched_singles(s, s.summed_singles, seed=seed,
                                     n_summed=n_files(s))
@@ -1364,6 +1378,9 @@ class ListModeOutputDialog(StepDialog):
                                 f"Could not add the spectra:\n\n"
                                 f"{type(exc).__name__}: {exc}")
             return False
+        # What the map dropped, as send_gain_matched_summed records it:
+        # left stale before 7.3.0's audit (C8).
+        s.summed_gain_matched_dropped = (matched.below, matched.above)
         self.sent_label.setText(
             "Sent: " + ", ".join(name for name, _ in spectra))
         return True

@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
-    QFileDialog,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -32,7 +31,7 @@ import auto_calibrate
 import peak_search
 from histogram_io import ParseError
 from peak_fit import channel_indices
-from bundled_sources import bundled_sources_dir
+from dialog_utils import pick_source_file
 from sou_io import load_sou
 
 #: The spin box's range, in sigma above the local continuum. Below two
@@ -62,8 +61,14 @@ class AutoCalibrateDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Automatic Calibration")
         self.outcome = None
-        self._counts = np.asarray(counts, dtype=float)
-        self._candidate_cache = {}
+        # A copy: the cached searches below describe THESE counts, so they
+        # must not change under the dialog.
+        self._counts = np.array(counts, dtype=float)
+        #: The peak searches made so far, one per sensitivity tried. Run
+        #: takes its search from here, and main_window hands it on to the
+        #: CalEnEff refit, so neither repeats one already made. Keyed on
+        #: the counts' content as well, so it cannot serve a stale one.
+        self.candidate_cache = auto_calibrate.CandidateCache()
         self._variance = variance
         self._settings = settings
         #: Lines of the loaded .sou file, or None before one is loaded.
@@ -147,13 +152,9 @@ class AutoCalibrateDialog(QDialog):
     # --- sensitivity ------------------------------------------------------
 
     def _on_sensitivity_changed(self, value):
-        value = float(value)
-        if value not in self._candidate_cache:
-            # best_compression costs a few tenths of a second, so a value
-            # already seen is not searched again.
-            self._candidate_cache[value] = auto_calibrate.find_candidates(
-                self._counts, value)
-        found, factor = self._candidate_cache[value]
+        # best_compression costs a few tenths of a second, so a value
+        # already seen is not searched again.
+        found, factor = self.candidate_cache.get(self._counts, float(value))
         self._found_count = len(found)
         noun = "peak" if self._found_count == 1 else "peaks"
         text = f"{self._found_count} {noun} found"
@@ -164,15 +165,7 @@ class AutoCalibrateDialog(QDialog):
     # --- source loading ---------------------------------------------------
 
     def _on_load_source_clicked(self):
-        directory = self._settings.last_source_folder() if self._settings else ""
-        if not directory:
-            # Nothing remembered: start at the sources packaged with
-            # the app, so a fresh install can calibrate without the
-            # user first having to find source files of their own.
-            directory = bundled_sources_dir() or ""
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Load Source", directory, "Source files (*.sou);;All files (*)"
-        )
+        path = pick_source_file(self, self._settings)
         if path:
             self.load_source(path)
 
@@ -213,6 +206,7 @@ class AutoCalibrateDialog(QDialog):
             outcome = auto_calibrate.calibrate(
                 channel_indices(len(counts)), counts, self.source_lines,
                 sensitivity=self.sensitivity.value(), variance=self._variance,
+                candidates=self.candidate_cache,
             )
         except Exception as exc:  # noqa: BLE001 -- see below
             # Every failure the pipeline is designed to have comes back as

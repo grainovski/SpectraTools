@@ -2,6 +2,7 @@ import math
 import os
 import time
 from datetime import datetime
+from functools import partialmethod
 
 import matplotlib
 
@@ -961,17 +962,22 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             )
             panel._plot_data(xlim_override=panel_new_xlim)
 
-    def _open_multiply_dialog(self):
+    def _ask_factor_for_active(self, title, parse, validate, apply):
+        """Multiply/Rebin by Factor: ask for the factor, then
+        apply(active spectrum, factor). Nothing without an active one."""
         active = active_spectrum(self.spectra)
         if active is None:
             return
-        dialog = FactorDialog(
-            self, "Multiply by Factor", "Factor:",
-            parse=float,
-            validate=lambda v: None if (math.isfinite(v) and v > 0) else "Factor must be a finite number greater than zero.",
-        )
+        dialog = FactorDialog(self, title, "Factor:", parse=parse, validate=validate)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._apply_multiply(active, dialog.result_factor)
+            apply(active, dialog.result_factor)
+
+    def _open_multiply_dialog(self):
+        self._ask_factor_for_active(
+            "Multiply by Factor", float,
+            lambda v: None if (math.isfinite(v) and v > 0) else "Factor must be a finite number greater than zero.",
+            self._apply_multiply,
+        )
 
     def _apply_multiply(self, spectrum, factor):
         try:
@@ -991,16 +997,11 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         self._plot_data(preserve_view=True)
 
     def _open_rebin_dialog(self):
-        active = active_spectrum(self.spectra)
-        if active is None:
-            return
-        dialog = FactorDialog(
-            self, "Rebin by Factor", "Factor:",
-            parse=int,
-            validate=lambda v: None if v >= 2 else "Rebin factor must be an integer of at least 2.",
+        self._ask_factor_for_active(
+            "Rebin by Factor", int,
+            lambda v: None if v >= 2 else "Rebin factor must be an integer of at least 2.",
+            self._apply_rebin,
         )
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._apply_rebin(active, dialog.result_factor)
 
     def _apply_rebin(self, spectrum, factor):
         spectrum.data = rebin(spectrum.data, factor)
@@ -1119,26 +1120,39 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 f"Skipped (zero reference value): {', '.join(skipped)}", 5000
             )
 
-    def _open_add_dialog(self):
+    # Add and Subtract differ only in the operation and its wording:
+    # (window title, verb in the error, sign in the result's name).
+    _COMBINE_WORDS = {
+        "add": ("Add Spectra", "add", "+"),
+        "subtract": ("Subtract Spectra", "subtract", "-"),
+    }
+
+    def _open_combine_dialog(self, op, _checked=False):
         if len(self.spectra) < 2:
             return
         active = active_spectrum(self.spectra)
-        dialog = CombineDialog(self, "Add Spectra", self.spectra, active)
+        dialog = CombineDialog(self, self._COMBINE_WORDS[op][0], self.spectra, active)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._apply_add(dialog.result_spectrum_a, dialog.result_spectrum_b, dialog.result_factor)
+            self._combine(op, dialog.result_spectrum_a, dialog.result_spectrum_b,
+                          dialog.result_factor)
 
-    def _apply_add(self, spectrum_a, spectrum_b, factor):
+    def _combine(self, op, spectrum_a, spectrum_b, factor):
+        """A + factor*B ("add") or A - factor*B ("subtract") as a new
+        spectrum on A's axis."""
+        title, verb, sign = self._COMBINE_WORDS[op]
         if not same_axis(axis_of(spectrum_a), axis_of(spectrum_b)):
-            QMessageBox.warning(self, "Add Spectra", _AXIS_MISMATCH)
+            QMessageBox.warning(self, title, _AXIS_MISMATCH)
             return
+        operation = add if op == "add" else subtract
         try:
-            data = add(spectrum_a.data, spectrum_b.data, factor)
+            data = operation(spectrum_a.data, spectrum_b.data, factor)
         except ValueError as exc:
-            QMessageBox.warning(self, "Add Spectra", f"Could not add: {exc}")
+            QMessageBox.warning(self, title, f"Could not {verb}: {exc}")
             return
         name_a = os.path.basename(spectrum_a.path)
         name_b = os.path.basename(spectrum_b.path)
-        label = f"{name_a} + {name_b}" if factor == 1 else f"{name_a} + {factor}x{name_b}"
+        label = (f"{name_a} {sign} {name_b}" if factor == 1
+                 else f"{name_a} {sign} {factor}x{name_b}")
         # Anchored at Spectrum A's directory (the operand named first, and
         # the dialog's default "active" pick) so fit_export.auto_log_path
         # and fit_mode.py's "Export Fit Report" default directory -- both
@@ -1147,45 +1161,21 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # cwd. Spectrum B's directory is dropped; there is no single
         # correct choice when the two operands live in different places.
         path = os.path.join(os.path.dirname(spectrum_a.path), label)
+        # Variance ADDS on subtraction too -- the factor is squared. Two
+        # spectra that cancel to zero leave a result more uncertain than
+        # either input, not less.
         self._add_combined_spectrum(path, data, variance=combined_variance(
             spectrum_a.data, spectrum_b.data, factor,
             spectrum_a.variance, spectrum_b.variance,
         ), axis=axis_of(spectrum_a))
 
-    def _open_subtract_dialog(self):
-        if len(self.spectra) < 2:
-            return
-        active = active_spectrum(self.spectra)
-        dialog = CombineDialog(self, "Subtract Spectra", self.spectra, active)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._apply_subtract(dialog.result_spectrum_a, dialog.result_spectrum_b, dialog.result_factor)
-
-    def _apply_subtract(self, spectrum_a, spectrum_b, factor):
-        if not same_axis(axis_of(spectrum_a), axis_of(spectrum_b)):
-            QMessageBox.warning(self, "Subtract Spectra", _AXIS_MISMATCH)
-            return
-        try:
-            data = subtract(spectrum_a.data, spectrum_b.data, factor)
-        except ValueError as exc:
-            QMessageBox.warning(self, "Subtract Spectra", f"Could not subtract: {exc}")
-            return
-        name_a = os.path.basename(spectrum_a.path)
-        name_b = os.path.basename(spectrum_b.path)
-        label = f"{name_a} - {name_b}" if factor == 1 else f"{name_a} - {factor}x{name_b}"
-        # See _apply_add's comment: anchored at Spectrum A's directory.
-        path = os.path.join(os.path.dirname(spectrum_a.path), label)
-        # Variance ADDS on subtraction too -- the factor is squared. Two
-        # spectra that cancel to zero leave a result more uncertain than
-        # either input, not less.
-        path_variance = combined_variance(
-            spectrum_a.data, spectrum_b.data, factor,
-            spectrum_a.variance, spectrum_b.variance,
-        )
-        self._add_combined_spectrum(path, data, variance=path_variance,
-                                    axis=axis_of(spectrum_a))
+    _open_add_dialog = partialmethod(_open_combine_dialog, "add")
+    _open_subtract_dialog = partialmethod(_open_combine_dialog, "subtract")
+    _apply_add = partialmethod(_combine, "add")
+    _apply_subtract = partialmethod(_combine, "subtract")
 
     def _add_combined_spectrum(self, path, data, variance=None, axis=None):
-        # Shared by _apply_add/_apply_subtract and by the matrix panel's
+        # Shared by _combine (Add/Subtract) and by the matrix panel's
         # Activate Cut -- inserting a newly computed spectrum into the
         # loaded list and refreshing every UI surface that depends on it
         # is identical bookkeeping either way; only the operation and
@@ -1731,6 +1721,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             channel_indices(len(active.data)), active.data, dialog.source_lines,
             compose(calibration, axis), sensitivity=dialog.sensitivity.value(),
             variance=getattr(active, "variance", None), excluded=unticked,
+            # The search Run made, reused when the counts are still the
+            # ones it was made from (the cache is keyed on their content).
+            candidates=getattr(dialog, "candidate_cache", None),
         )
         superseded = {id(result) for result in outcome.results}
         active.fits[:] = [f for f in active.fits if id(f) not in superseded]
@@ -2595,19 +2588,6 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         return pan_button_is_active(
             event, self.axes, self.nav_toolbar, (self.fit_controller,)
         )
-
-    def _on_pan_press(self, event):
-        if not self._pan_button_is_active(event):
-            return
-        self._pan_last_px = event.x
-
-    def _on_pan_release(self, event):
-        if self._pan_last_px is None:
-            return
-        self._pan_last_px = None
-        # Record the panned view so Home/Back/Forward know about it, the
-        # same way the zoom actions do.
-        self.nav_toolbar.push_current()
 
     def _on_mouse_move(self, event):
         if self._pan_to(event):

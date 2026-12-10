@@ -28,8 +28,12 @@ where an exception leaving a Qt slot hid a defect the same way.
 import gc
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Slot
-from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog, QWidget
+from PySide6.QtWidgets import (
+    QApplication, QFileDialog, QMessageBox, QProgressDialog, QWidget,
+)
 from shiboken6 import isValid
+
+from bundled_sources import bundled_sources_dir
 
 
 class BusyProgressDialog(QProgressDialog):
@@ -399,11 +403,6 @@ def start_flow(generator, on_done=None, error_parent=None, error_title=None):
     return flow
 
 
-def live_flows():
-    """The flows that have started and not ended."""
-    return list(_live_flows)
-
-
 def unsettled_flows():
     """The flows waiting on a job, or about to resume: what a test must
     wait for before it may assert (a flow waiting on an open step waits
@@ -496,3 +495,24 @@ def close_previous(previous):
         # a fault worth reporting.
         return False
     return True
+
+
+def pick_source_file(parent, settings):
+    """Ask for a `.sou` source file; returns its path, or "" if cancelled.
+
+    One Load Source dialog for every place that takes a source (the
+    energy assignment and automatic calibration dialogs, list-mode step
+    3). It opens on the folder a source was last loaded from
+    (`settings.last_source_folder()`), else on the sources packaged with
+    the app, so a fresh install can calibrate without first having to
+    find source files of its own. `settings` may be None. The caller
+    remembers the folder (`set_last_source_folder`) once the file has
+    actually loaded, so a file that fails to parse does not move it.
+    """
+    directory = settings.last_source_folder() if settings is not None else ""
+    if not directory:
+        directory = bundled_sources_dir() or ""
+    path, _ = QFileDialog.getOpenFileName(
+        parent, "Load Source", directory, "Source files (*.sou);;All files (*)"
+    )
+    return path

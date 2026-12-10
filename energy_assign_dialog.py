@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -44,7 +43,7 @@ from calibration_plot_dialog import CalibrationPlotDialog
 from calibration import CalibrationError
 from energy_assignments import restore
 from histogram_io import ParseError
-from bundled_sources import bundled_sources_dir
+from dialog_utils import pick_source_file
 from sou_io import load_sou, match_line
 
 #: Background for a suggested energy cell. Translucent amber: it blends
@@ -400,13 +399,6 @@ class EnergyAssignDialog(QDialog):
                 out.append(value)
         return tuple(out)
 
-    def excluded_rows(self):
-        """Row indices that carry an energy but are unticked -- what the
-        plot draws differently."""
-        return {row for row in range(len(self._peaks))
-                if not self.is_included(row)
-                and _parse_energy(self._energy_text(row)) is not None}
-
     def source_path(self):
         """The loaded .sou path, or None. Stored so reopening the dialog
         can load the same source again."""
@@ -469,15 +461,7 @@ class EnergyAssignDialog(QDialog):
     # --- source loading ---------------------------------------------------
 
     def _on_load_source_clicked(self):
-        directory = self._settings.last_source_folder() if self._settings else ""
-        if not directory:
-            # Nothing remembered: start at the sources packaged with
-            # the app, so a fresh install can calibrate without the
-            # user first having to find source files of their own.
-            directory = bundled_sources_dir() or ""
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Load Source", directory, "Source files (*.sou);;All files (*)"
-        )
+        path = pick_source_file(self, self._settings)
         if path:
             self.load_source(path)
 
@@ -600,8 +584,12 @@ class EnergyAssignDialog(QDialog):
         # the checkbox says: two anchors cannot define a quadratic, and the
         # final fit is a separate step with its own choice.
         try:
+            # Weighted like the final fit, literature errors included, so
+            # an anchor quoted to a keV does not tilt the line the
+            # suggestions are read from.
             provisional = calibration_module.from_points(
-                channels, energies, False, channel_errors=errors
+                channels, energies, False, channel_errors=errors,
+                energy_errors=self._literature_errors(energies),
             )
         except CalibrationError as exc:
             self.status.setText(str(exc))
@@ -681,9 +669,28 @@ class EnergyAssignDialog(QDialog):
                 # these is missing or unusable, so passing them
                 # unconditionally is safe.
                 channel_errors=errors,
+                energy_errors=self._literature_errors(energies),
             ), None
         except CalibrationError as exc:
             return None, str(exc)
+
+    def _literature_errors(self, energies):
+        """Each energy's literature uncertainty from the loaded source:
+        the energy_err of the line it equals (as a suggestion writes it,
+        or as typed from the same table), 0 for an energy no line has.
+        None without a source. from_points weights each point by its
+        total uncertainty, centroid and literature together, so a line
+        quoted to a keV neither pulls the fit nor reads as a huge chi2
+        that inflates every coefficient error (Birge)."""
+        if self.source_lines is None:
+            return None
+        out = []
+        for energy in energies:
+            line = next((line for line in self.source_lines
+                         if math.isclose(line.energy, energy, rel_tol=1e-9, abs_tol=1e-9)),
+                        None)
+            out.append(line.energy_err if line is not None else 0.0)
+        return out
 
     def _assignments_changed(self):
         """Called by every path that can change the assignment set."""

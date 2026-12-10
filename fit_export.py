@@ -57,7 +57,8 @@ def _peak_record(peak, calibration):
     }
     if calibration is not None:
         record["position_keV"] = calibration.apply(peak.position)
-        record["position_err_keV"] = abs(calibration.derivative(peak.position)) * peak.position_err
+        # A position: the calibration's own uncertainty counts too (S4).
+        record["position_err_keV"] = calibration.energy_error(peak.position, peak.position_err)
         record["fwhm_keV"] = abs(calibration.derivative(peak.position)) * peak.fwhm
         record["fwhm_err_keV"] = abs(calibration.derivative(peak.position)) * peak.fwhm_err
     return record
@@ -77,7 +78,7 @@ def _integration_layer_record(result, prefix, calibration):
     if calibration is not None:
         centroid = record["centroid"]
         record["centroid_keV"] = calibration.apply(centroid)
-        record["centroid_err_keV"] = abs(calibration.derivative(centroid)) * record["centroid_err"]
+        record["centroid_err_keV"] = calibration.energy_error(centroid, record["centroid_err"])
         record["fwhm_keV"] = abs(calibration.derivative(centroid)) * record["fwhm"]
         record["fwhm_err_keV"] = abs(calibration.derivative(centroid)) * record["fwhm_err"]
     return record
@@ -120,6 +121,11 @@ def fit_result_to_json_record(result, spectrum_path, calibration=None):
         # spectrum, whose own variance is kept.
         "weighting": getattr(result, "weighting", "counts"),
         "model_weights": bool(getattr(result, "model_weights", False)),
+        # S2 (audit 7.3.0): the solver hit its 50-iteration cap, restarted
+        # once, and hit it again -- the values may be short of the minimum.
+        "stopped_at_iteration_limit": bool(
+            getattr(result, "stopped_at_iteration_limit", False)
+        ),
     }
 
 
@@ -141,7 +147,14 @@ def integration_result_to_json_record(result, spectrum_path, calibration=None):
         record["right_bg_region"] = list(result.right_bg_region)
     record["fit_region"] = list(result.fit_region)
     if result.has_background:
+        # Since S6 (audit 7.3.0) the background is a line fitted through
+        # both regions: the density is its mean level under the fit region,
+        # and the line itself is recorded by its levels at the outer edges
+        # of the two regions (left_bg_region[0], right_bg_region[1]).
         record["background_density"] = result.background_density
+        (_lo, left_level), (_hi, right_level) = result.background_line_ends()
+        record["background_left_level"] = left_level
+        record["background_right_level"] = right_level
     record["gross"] = _integration_layer_record(result, "gross", calibration)
     if result.has_background:
         record["background"] = _integration_layer_record(result, "background", calibration)
@@ -209,10 +222,13 @@ def _format_dual(value, err, calibration, is_width, reference_position=None):
     if is_width:
         slope = abs(calibration.derivative(reference_position))
         energy_value = slope * value
+        energy_err = slope * err
     else:
-        slope = abs(calibration.derivative(value))
+        # A position's error includes the calibration's own uncertainty,
+        # v^T C v (Calibration.energy_error); a width's has no offset and
+        # scales by the local slope alone.
         energy_value = calibration.apply(value)
-    energy_err = slope * err
+        energy_err = calibration.energy_error(value, err)
     return f"{text} ch ({_format_err(energy_value, energy_err)} keV)"
 
 
@@ -250,6 +266,12 @@ def fit_result_to_text_report(result, spectrum_path, fit_number=1, calibration=N
         f"Reduced chi^2: {result.reduced_chi2:.4g}" if result.reduced_chi2 is not None
         else "Reduced chi^2: undefined (zero degrees of freedom)",
     ]
+    if getattr(result, "stopped_at_iteration_limit", False):
+        lines.append(
+            "WARNING: the fit stopped at the iteration limit (restarted once, then "
+            "stopped again with chi^2 still falling) -- the values may not be at "
+            "the minimum"
+        )
     if result.step_fraction is not None:
         lines.append(
             f"Step: {_format_err(result.step_fraction, result.step_fraction_err)} "
@@ -297,7 +319,15 @@ def integration_result_to_text_report(result, spectrum_path, fit_number=1, calib
     if result.has_background:
         lines.append(f"Left background region: [{result.left_bg_region[0]:.2f}, {result.left_bg_region[1]:.2f}]")
         lines.append(f"Right background region: [{result.right_bg_region[0]:.2f}, {result.right_bg_region[1]:.2f}]")
-        lines.append(f"Background density: {result.background_density:.6g}")
+        (line_lo, left_level), (line_hi, right_level) = result.background_line_ends()
+        lines.append(
+            f"Background density: {result.background_density:.6g} "
+            "(mean level of the background line under the fit region)"
+        )
+        lines.append(
+            f"Background line: {left_level:.6g} at {line_lo:.2f}, "
+            f"{right_level:.6g} at {line_hi:.2f}"
+        )
     lines.append("")
     if not result.has_background:
         centroid = result.gross_centroid
@@ -386,7 +416,7 @@ def _table_rows(results, calibration=None):
             fwhm_err = peak.fwhm_err
             if calibration is not None:
                 position = calibration.apply(peak.position)
-                position_err = abs(calibration.derivative(peak.position)) * peak.position_err
+                position_err = calibration.energy_error(peak.position, peak.position_err)
                 # A width has no position of its own on the calibration
                 # curve, so it is scaled at its PEAK's position -- the same
                 # rule fit_mode._to_energy follows.

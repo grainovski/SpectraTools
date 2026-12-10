@@ -4,7 +4,7 @@ import time
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
-from PySide6.QtCore import QEvent, QObject, Qt, QThread, Signal
+from PySide6.QtCore import QEvent, Qt, QThread, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QComboBox,
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fit_mode import FitModeController, is_bare_key_event
+from fit_mode import FitModeController, HeldKeyFilter
 from matrix_cut import compute_projection, projection_variance
 from matrix_rebin import (
     RebinError, binning_suffix, binning_text, check_factors, rebin_dense,
@@ -154,39 +154,27 @@ class MatrixCutState:
         return True
 
 
-class MatrixCutController(QObject):
+_CUT_KEYS = {Qt.Key.Key_C: "cut", Qt.Key.Key_G: "gate_bg"}
+
+
+class MatrixCutController(HeldKeyFilter):
     """Held-key + click marker placement for the matrix panel's
     projection view -- hold C for the cut region, hold G for a
     background region (not B -- reserved for the main window's own
     fit-marking system, which a later task adds to this same window).
-    Modeled on FitModeController's eventFilter/_held_key mechanism
-    (fit_mode.py:382-428), simplified to two mark types instead of
-    three."""
+    The held-key rule is fit_mode.HeldKeyFilter's, shared with fit mode."""
 
     def __init__(self, panel):
-        super().__init__()
+        super().__init__(panel.canvas)
         self.panel = panel
         self.state = MatrixCutState()
-        self._held_key = None
         self._artists = []
-        panel.canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        panel.canvas.installEventFilter(self)
-        panel.canvas.mpl_connect("figure_enter_event", lambda event: panel.canvas.setFocus())
         panel.canvas.mpl_connect("button_press_event", self.on_click)
 
-    def eventFilter(self, obj, event):
-        if obj is self.panel.canvas:
-            if (event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat()
-                    and is_bare_key_event(event)):
-                # Bare keys only -- Ctrl+C (Clear) and Ctrl+G (Go To) share
-                # these letters. See fit_mode.is_bare_key_event.
-                if event.key() == Qt.Key.Key_C:
-                    self._held_key = "cut"
-                elif event.key() == Qt.Key.Key_G:
-                    self._held_key = "gate_bg"
-            elif event.type() == QEvent.Type.KeyRelease and not event.isAutoRepeat():
-                self._held_key = None
-        return False
+    def resolve_held_key(self, event):
+        # Armed by bare keys only (HeldKeyFilter) -- Ctrl+C (Clear) and
+        # Ctrl+G (Go To) share these letters.
+        return _CUT_KEYS.get(event.key())
 
     def on_click(self, event):
         if event.inaxes != self.panel.axes or event.xdata is None or event.button != 1:
@@ -734,17 +722,6 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
             event, self.axes, self.nav_toolbar,
             (self.cut_controller, self.fit_controller),
         )
-
-    def _on_pan_press(self, event):
-        if not self._pan_button_is_active(event):
-            return
-        self._pan_last_px = event.x
-
-    def _on_pan_release(self, event):
-        if self._pan_last_px is None:
-            return
-        self._pan_last_px = None
-        self.nav_toolbar.push_current()
 
     def _on_mouse_move(self, event):
         """Pan during a drag; otherwise show the cursor position in the

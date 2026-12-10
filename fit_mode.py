@@ -21,6 +21,7 @@ from channel_axis import (
 from peak_fit import (
     FWHM_FACTOR, FitError, IntegrationResult, channel_indices, compute_background, fit_peaks,
     fit_result_values_by_name, hypermet_left_tail, hypermet_step, integrate_region,
+    integration_background,
     parameter_names,
 )
 from spectrum import active_spectrum
@@ -111,6 +112,13 @@ class FitModeState:
 
     def ready_to_integrate(self):
         return self.integrate_blocked_reason() is None
+
+    def preview_is_for_integration(self):
+        """Whether the Ctrl+B preview should show Integration's background
+        line rather than the fit's: a fit region is marked but no peaks,
+        so Ctrl+I can run and Ctrl+F cannot. With peaks marked, or before
+        any fit region, the preview stays the fit path's two-point line."""
+        return self.fit_region is not None and not self.peak_positions
 
     def fit_blocked_reason(self):
         """Human-readable explanation of what's still missing before
@@ -345,7 +353,8 @@ def _to_energy(main_window, channel_value, channel_err, is_width, reference_posi
     the offset. Uncertainty is first-order propagation through that
     same local derivative: exact for a linear calibration, a good
     approximation for a quadratic one at realistic peak-width
-    uncertainties. Previously duplicated verbatim in both formatters,
+    uncertainties -- plus, for a position only, the calibration's own
+    uncertainty (Calibration.energy_error). Previously duplicated verbatim in both formatters,
     so any correction would have had to be made twice.
     """
     cal = _energy_calibration_in_bins(main_window)
@@ -353,11 +362,16 @@ def _to_energy(main_window, channel_value, channel_err, is_width, reference_posi
         return None
     if is_width:
         slope = abs(cal.derivative(reference_position))
-        value = slope * channel_value
-    else:
-        slope = abs(cal.derivative(channel_value))
-        value = cal.apply(channel_value)
-    return value, slope * channel_err
+        return slope * channel_value, slope * channel_err
+    # A position's error also carries the calibration's own uncertainty,
+    # v^T C v (v7.3.0 audit, S4). The covariance describes the CHANNEL-space
+    # fit -- compose() does not carry it into bins -- so the whole error is
+    # taken from the channel calibration at the detector channel: the same
+    # energy, and the same centroid term, since dE/dbin * err_bin equals
+    # dE/dch * err_ch. Without a covariance this is the centroid term alone.
+    channel, channel_error = _bins_to_channels(main_window, channel_value, channel_err, False)
+    return (cal.apply(channel_value),
+            main_window._calibration.energy_error(channel, channel_error))
 
 
 def _dual_unit_value(main_window, channel_value, channel_err, is_width, reference_position=None):
@@ -371,7 +385,8 @@ def _dual_unit_value(main_window, channel_value, channel_err, is_width, referenc
     position, NOT the width's numeric value, which has no location on
     the calibration curve of its own; required when is_width is True.
     keV uncertainty is first-order error propagation through the
-    calibration's local derivative in both cases -- exact for linear
+    calibration's local derivative in both cases, plus the calibration's
+    own uncertainty for a position (see _to_energy) -- exact for linear
     calibration, a good approximation for quadratic given realistic
     peak-width uncertainties are small relative to the calibration's
     curvature scale."""
@@ -452,6 +467,22 @@ def _weighting_tooltip_line(result):
         return "model weights (errors from the fitted curve, iterated)"
     if getattr(result, "model_weights", False) and weighting == "variance":
         return "model weights not applied: the spectrum's propagated errors were used"
+    return None
+
+
+#: Fit Results / export wording for S2's flag (audit 7.3.0).
+ITERATION_LIMIT_WARNING = (
+    "WARNING: stopped at the iteration limit (restarted once, then stopped "
+    "again with chi^2 still falling) -- the values may not be at the minimum"
+)
+
+
+def _iteration_limit_tooltip_line(result):
+    """The Fit Results tooltip's warning when the solver's restart ended at
+    the iteration cap too (S2, audit 7.3.0), or None. getattr: a restored
+    or hand-built result predates the flag."""
+    if getattr(result, "stopped_at_iteration_limit", False):
+        return ITERATION_LIMIT_WARNING
     return None
 
 
@@ -581,7 +612,65 @@ def _panel_value_to_internal(main_window, name, value, values_by_name):
     return fwhm_value / FWHM_FACTOR if _is_sigma_name(name) else fwhm_value
 
 
-class FitModeController(QObject):
+class HeldKeyFilter(QObject):
+    """A marking key held down on a plot canvas: hold the key, then click
+    or drag. One rule for every canvas that marks this way -- fit mode's
+    B/R/P, the matrix panel's C/G and the time-window dialog's P/R:
+
+    - a bare press (see is_bare_key_event) of a key that
+      resolve_held_key() recognises arms it; auto-repeat is ignored;
+    - only releasing THAT key disarms it, so letting go of an unrelated
+      key while the marking key is still down keeps it armed.
+
+    The armed value is `_held_key` (also readable as `held`). Subclasses
+    override resolve_held_key and may override held_key_pressed and
+    held_key_released. A Qt event filter is used rather than matplotlib's
+    MouseEvent.key, which is unreliable when the canvas lacked focus when
+    the key went down; entering the figure gives the canvas focus."""
+
+    def __init__(self, canvas, parent=None):
+        super().__init__(parent)
+        self._held_key = None
+        self._held_key_canvas = canvas
+        canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        canvas.installEventFilter(self)
+        canvas.mpl_connect("figure_enter_event", lambda _event: canvas.setFocus())
+
+    @property
+    def held(self):
+        return self._held_key
+
+    @held.setter
+    def held(self, value):
+        self._held_key = value
+
+    def resolve_held_key(self, event):
+        """The marking value this key event stands for, or None."""
+        return None
+
+    def held_key_pressed(self, key):
+        pass
+
+    def held_key_released(self, key):
+        pass
+
+    def eventFilter(self, obj, event):
+        if obj is self._held_key_canvas:
+            if (event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat()
+                    and is_bare_key_event(event)):
+                key = self.resolve_held_key(event)
+                if key is not None:
+                    self._held_key = key
+                    self.held_key_pressed(key)
+            elif event.type() == QEvent.Type.KeyRelease and not event.isAutoRepeat():
+                key = self.resolve_held_key(event)
+                if key is not None and self._held_key == key:
+                    self._held_key = None
+                    self.held_key_released(key)
+        return False
+
+
+class FitModeController(HeldKeyFilter):
     """Qt/matplotlib-facing wrapper around FitModeState: tracks which of
     b/r/p is currently held via a Qt event filter on the canvas (not
     matplotlib's own MouseEvent.key, which is documented as unreliable
@@ -592,10 +681,9 @@ class FitModeController(QObject):
     pan/zoom, since b/r/p+click never collides with a plain click-drag."""
 
     def __init__(self, main_window):
-        super().__init__()
+        super().__init__(main_window.canvas)
         self.main_window = main_window
         self.state = FitModeState()
-        self._held_key = None
         self._progress_artists = []
         self._status_message_until = 0.0
         self._parameter_names_shown = []
@@ -603,32 +691,20 @@ class FitModeController(QObject):
         self._parameters_panel_calibrated = False
         self._results_row_fit_index = []
 
-        canvas = main_window.canvas
-        canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        canvas.installEventFilter(self)
-        canvas.mpl_connect("figure_enter_event", lambda event: canvas.setFocus())
+    def resolve_held_key(self, event):
+        return _mark_type_for_key_event(event)
 
-    def eventFilter(self, obj, event):
-        if obj is self.main_window.canvas:
-            if (event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat()
-                    and is_bare_key_event(event)):
-                mark_type = _mark_type_for_key_event(event)
-                if mark_type is not None:
-                    self._held_key = mark_type
-                    self._show_status_message(
-                        f"Marking {_MARK_TYPE_LABEL[mark_type]}: click to place", 60000
-                    )
-            elif event.type() == QEvent.Type.KeyRelease and not event.isAutoRepeat():
-                mark_type = _mark_type_for_key_event(event)
-                if mark_type is not None and self._held_key == mark_type:
-                    self._held_key = None
-                    # The "Marking ...: click to place" hint above is shown
-                    # with a 60s duration so it survives however long the
-                    # key is held -- but that also means the mouse-hover
-                    # readout stays suppressed for up to 60s after release
-                    # unless we explicitly end the suppression window here.
-                    self._status_message_until = 0.0
-        return False
+    def held_key_pressed(self, key):
+        self._show_status_message(
+            f"Marking {_MARK_TYPE_LABEL[key]}: click to place", 60000
+        )
+
+    def held_key_released(self, key):
+        # The "Marking ...: click to place" hint above is shown with a 60s
+        # duration so it survives however long the key is held -- but that
+        # also means the mouse-hover readout stays suppressed for up to 60s
+        # after release unless we explicitly end the suppression window here.
+        self._status_message_until = 0.0
 
     def _show_status_message(self, message, duration_ms):
         self.main_window.statusBar().showMessage(message, duration_ms)
@@ -748,7 +824,17 @@ class FitModeController(QObject):
                 left, right = state.ordered_bg_regions()
                 x = channel_indices(len(active.data))
                 try:
-                    slope, intercept = compute_background(x, active.data, left, right)
+                    if state.preview_is_for_integration():
+                        # Ctrl+I is what these marks are ready for, so show
+                        # the line Integration will subtract: fitted through
+                        # both regions (S6, audit 7.3.0), not the fit
+                        # path's two-point line through their means.
+                        slope, intercept = integration_background(
+                            x, active.data, left, right,
+                            variance=getattr(active, "variance", None),
+                        )
+                    else:
+                        slope, intercept = compute_background(x, active.data, left, right)
                 except FitError as exc:
                     state.show_background_preview = False
                     self._show_status_message(f"Background preview failed: {exc}", 5000)
@@ -948,10 +1034,14 @@ class FitModeController(QObject):
         bg_line_color = context.bg_line_color
         label_transform = context.label_transform
         if result.has_background:
-            bg_line_lo, bg_line_hi = result.left_bg_region[0], result.right_bg_region[1]
+            # The fitted background line through both regions (S6, audit
+            # 7.3.0) -- sloped, not TV's flat pooled density.
+            (bg_line_lo, bg_level_lo), (bg_line_hi, bg_level_hi) = (
+                result.background_line_ends()
+            )
             axes.plot(
                 [to_display(bg_line_lo), to_display(bg_line_hi)],
-                [result.background_density, result.background_density],
+                [bg_level_lo, bg_level_hi],
                 color=bg_line_color, linestyle="--", linewidth=1,
             )
             # Centroid and FWHM in CHANNELS of the detector scale, like
@@ -1376,6 +1466,9 @@ class FitModeController(QObject):
             weighting_line = _weighting_tooltip_line(result)
             if weighting_line:
                 shared_tooltip_lines.append(weighting_line)
+            limit_line = _iteration_limit_tooltip_line(result)
+            if limit_line:
+                shared_tooltip_lines.append(limit_line)
             if result.step_fraction is not None:
                 shared_tooltip_lines.append(
                     f"step: {result.step_fraction * 100:.3g}% of peak height"
@@ -1456,10 +1549,6 @@ class FitModeController(QObject):
         if active is None or not active.fits:
             return
         self._export_fits(active, list(range(len(active.fits))))
-
-    @staticmethod
-    def _pick_export_writer(path, chosen_filter):
-        return _export_writer_for(path, chosen_filter)
 
     def _export_fits(self, active, fit_indices):
         """Opens a save-file dialog and writes a plain-text report

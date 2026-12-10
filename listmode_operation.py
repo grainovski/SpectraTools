@@ -303,6 +303,18 @@ def listmode_flow(parent, send_spectra=None, open_matrix=None,
                 if input_key(session) != before:
                     session.invalidate_from(1)
                 elif more_files_key(session) != before_more:
+                    # An exclusion only a later file holds leaves the
+                    # first file's results alone, but step 3's cache of
+                    # each later file's singles and gain shift was sorted
+                    # with the old exclusions: forget it, so step 3 has
+                    # them measured again (7.3.0 audit, N1). A list change
+                    # with the same exclusions keeps it (only the new
+                    # files are measured).
+                    if session.exclude_values != before_more[1]:
+                        session.forget_later_file_sorts()
+                    # A removed file's cached pairs go at once (P5).
+                    session.keep_cached_pairs_of(
+                        f.path for f in session.more_files)
                     session.invalidate_from(5)
                 if session.singles is None or session.pairs is None:
                     if (yield from _run_sort_job(session, anchor)) is not None:

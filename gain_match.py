@@ -109,8 +109,22 @@ MIN_AREA_FRACTION = 0.01
 #: by more than that across 16k channels (a synthetic 3e-6 quadratic
 #: term: 476 channels at the top). Once four or more pairs are known,
 #: further pairs are looked for under a quadratic through them, at most
-#: this many rounds.
-_EXTEND_ROUNDS = 5
+#: this many rounds -- auto_calibrate.extend_quadratic's, which _extend
+#: runs.
+_EXTEND_ROUNDS = auto_calibrate.EXTEND_ROUNDS
+
+#: How far beyond the paired CH1 range the quadratic extension may reach,
+#: as a fraction of that range -- wider than automatic calibration's
+#: auto_calibrate.EXTEND_REACH (0.25), which a scintillator gain match
+#: cannot work within (7.3.1, audit C2). On test_gain_match's 16k
+#: scintillator layout (seven lines, a 3e-6 quadratic) the straight line
+#: pairs the five lines up to CH1 6620; the next two sit 0.46 and then
+#: 0.40 of the paired span beyond it. Over seeds 1-30 a reach of 0.25
+#: paired 5 of 7 every time, 0.5 and 0.75 all 7 every time, none wrong
+#: (audit730/fix_autocal/reach_sweep.py). 0.75 keeps a margin over the
+#: 0.46 needed and still refuses the audit's case of a peak a whole span
+#: beyond the pairs.
+EXTEND_REACH = 0.75
 
 #: Polynomial order 2 needs at least this many included pairs: three
 #: points fix a quadratic exactly, so four is the fewest that can
@@ -211,14 +225,10 @@ def _fit_significant(x, y, found):
     fits (see _significant) are dropped BEFORE the width trend and the
     runaway / duplicate vote of auto_calibrate._settle, so noise spikes
     cannot outvote the real lines. Broad features are set aside exactly
-    as there. Returns the kept PeakResults in channel order."""
-    peaks_to_fit, _broad = peak_search.reject_broad(found)
-    fitted = []
-    for peak in sorted(peaks_to_fit, key=lambda p: p.channel):
-        result, reason = auto_calibrate._fit_one(x, y, peak, found, None)
-        if reason == "skipped" or result is None or not result.peaks:
-            continue
-        fitted.append((peak, result))
+    as there -- the fitting loop is fit_found_peaks' own
+    (auto_calibrate._fit_each). Returns the kept PeakResults in channel
+    order."""
+    fitted = auto_calibrate._fit_each(x, y, found, None)[0]
     results, _runaway, _duplicate = auto_calibrate._settle(_significant(fitted))
     return [one for result in results for one in result.peaks]
 
@@ -589,44 +599,35 @@ def _extend(matched, peaks_ch1, peaks_ch0):
 
     The assignment is already settled and confirmed by the time this
     runs (four or more pairs, through every check of match); this only
-    collects pairs a straight line was too stiff to reach. A CH1 peak is
+    collects pairs a straight line was too stiff to reach. It is
+    auto_calibrate.extend_quadratic -- the one core automatic calibration
+    extends with too, so the two cannot drift apart again (7.3.1, audit
+    C2) -- with CH1 centroids for x and CH0 centroids for y. A CH1 peak is
     added only when its mapped position lands within INLIER_FWHM of the
     expected CH0 width of an unpaired CH0 peak, that CH0 peak's own
-    nearest unpaired CH1 peak is this one (mutual), and the runner-up
-    CH0 peak is more than twice as far (sou_io.match_line's rule for an
-    unambiguous nearest). Anything less is left unpaired, not guessed.
+    nearest unpaired CH1 peak is this one (mutual), the runner-up CH0
+    peak is more than twice as far, the CH1 peak lies within EXTEND_REACH
+    of the paired CH1 range, and the quadratic is rising there. Anything less is left unpaired, not guessed.
     """
     c1 = np.array([p.centroid for p in peaks_ch1], dtype=float)
     c0 = np.array([p.centroid for p in peaks_ch0], dtype=float)
-    ok1 = np.array([p.area > 0 and math.isfinite(p.fwhm) for p in peaks_ch1])
-    ok0 = np.array([p.area > 0 and math.isfinite(p.fwhm) for p in peaks_ch0])
+    ok1 = np.array([p.area > 0 and math.isfinite(p.fwhm) for p in peaks_ch1], dtype=bool)
+    ok0 = np.array([p.area > 0 and math.isfinite(p.fwhm) for p in peaks_ch0], dtype=bool)
     width0 = expected_widths(c0, [p.fwhm for p in peaks_ch0])
     matched = list(matched)
-    for _round in range(_EXTEND_ROUNDS):
-        x = c1[[k1 for k1, _k0 in matched]]
-        y = c0[[k0 for _k1, k0 in matched]]
-        coefficients = np.polynomial.polynomial.polyfit(x, y, 2)
-        free1 = [k for k in range(c1.size) if ok1[k] and k not in {a for a, _b in matched}]
-        free0 = [k for k in range(c0.size) if ok0[k] and k not in {b for _a, b in matched}]
-        if not free1 or not free0:
-            break
-        predicted = np.polynomial.polynomial.polyval(c1[free1], coefficients)
-        added = []
-        for i, k1 in enumerate(free1):
-            d = np.abs(c0[free0] - predicted[i])
-            order = np.argsort(d)
-            j = free0[order[0]]
-            if d[order[0]] > auto_calibrate.INLIER_FWHM * width0[j]:
-                continue
-            if order.size > 1 and not d[order[1]] > 2.0 * d[order[0]]:
-                continue
-            back = np.abs(predicted - c0[j])
-            if free1[int(np.argmin(back))] != k1:
-                continue
-            added.append((k1, j))
-        if not added:
-            break
-        matched.extend(added)
+    added = auto_calibrate.extend_quadratic(
+        [(k1, float(c0[k0])) for k1, k0 in matched], c1, ok1, c0,
+        lambda _k1, j, _slope: auto_calibrate.INLIER_FWHM * width0[j],
+        y_ok=ok0, reach=EXTEND_REACH)
+    # Back from CH0 centroids to CH0 indices. An added centroid is never
+    # shared by two peaks: two equal ones would tie as nearest and the
+    # runner-up rule refuses that.
+    taken0 = {k0 for _k1, k0 in matched}
+    index_of = {}
+    for k, value in enumerate(c0.tolist()):
+        if k not in taken0:
+            index_of.setdefault(value, k)
+    matched.extend((k1, index_of[value]) for k1, value in added)
     return sorted(matched)
 
 

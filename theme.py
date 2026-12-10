@@ -134,9 +134,9 @@ _AXES_COLORS = {
 NEUTRAL_LINE_COLOR = "gray"
 
 # TV's own fit-drawing colors (tv-1.9.13/etc/Xtv): fit-function.foreground0
-# is gold, bg-function.foreground0 is green (X11's pure #00FF00, not CSS's
-# darker #008000). Documented here for reference, but no longer used
-# directly by fit_drawing_colors() below -- a fixed color (TV's or its
+# is gold (#FFD700), bg-function.foreground0 is green (X11's pure #00FF00,
+# not CSS's darker #008000). Documented here for reference, but not used
+# by fit_drawing_colors() below -- a fixed color (TV's or its
 # complement) can land arbitrarily close to whichever color a given
 # spectrum happens to be drawn in (e.g. dark theme's own first spectrum
 # color is yellow, right next to gold; light theme's default first
@@ -145,8 +145,6 @@ NEUTRAL_LINE_COLOR = "gray"
 # derives the fit/background-line colors from the specific spectrum's own
 # color, guaranteeing separation regardless of which color that turns out
 # to be.
-TV_FIT_COLOR = "#FFD700"  # gold
-TV_BACKGROUND_COLOR = "#00FF00"  # green (X11)
 
 
 def _hex_to_rgb01(hex_color):

@@ -4,6 +4,112 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [Unreleased]
+
+From the 7.3.0 audit (docs/audits/2026-12-10-v730-audit.md).
+
+### Fixed
+
+- **Peak volume uncertainties now include the background's.** With the
+  default fixed background (Fit background unticked), each peak's
+  uncertainty, and the net total's, now carries how far the volume moves
+  when either background region's level moves by its own uncertainty,
+  propagated through the fit to first order. They used to treat the
+  background as exact and came out about 1.5 times too small when the
+  background is comparable to the peak (pull spread 1.36 -> 1.03 over 600
+  replicas). `full_area_err` adds each region's effect on the net volume
+  and on the background under the peak before squaring, so nothing is
+  counted twice. Positions, widths and volumes are unchanged.
+- **A peak's volume uncertainty no longer depends on the sign of its
+  fitted width.** When a weak peak's sigma ended up negative, the per-peak
+  uncertainty used the wrong sign of the amplitude-width correlation and
+  could be up to 4 times the net total's for the same single peak.
+- **A free width is kept between 0.3 of a bin and the fit region's width**,
+  and a fit whose width ends on either limit is refused with the reason
+  instead of reported (weak peaks could return widths of 1e7 channels).
+  Fixed widths are never limited.
+- **Apply efficiency keeps the uncertainties of a spectrum loaded from a
+  file.** It now starts from the Poisson variance and divides by the
+  efficiency squared; before, the corrected spectrum had no variance and
+  later fits treated N/eps as Poisson, understating errors by up to
+  2.7 times where the efficiency is below 0.3.
+- **Calibration coefficient uncertainties** come from the peak positions'
+  own uncertainties, enlarged by sqrt(chi2/nu) when the points scatter
+  more than that, never shrunk -- the same rule as the efficiency fit. The
+  old residual-scaled estimate was erratic with few points (the slope's
+  uncertainty was off by a factor of up to 100 at three points). A weighted
+  calibration through exactly the minimum number of points now reports
+  them; an unweighted one still needs more points.
+- **Peak energies include the calibration's own uncertainty** when the
+  calibration was fitted in the program (display, Fit Results, export).
+  A calibration typed in or read from a file carries no covariance, so
+  there the uncertainty is the position's alone, as before.
+- **Gain matching's quadratic extension** now uses the same code as
+  auto-calibration's, including its refusal to pair past the curve's
+  turning point. Its reach beyond the paired range is 0.75 of that range
+  (auto-calibration: 0.25), since scintillator gain matches have lines
+  0.4-0.5 of the range beyond the straight-line pairs.
+- **List-mode sort: a Flags change that only later files are affected
+  by now makes step 3 measure their gain shifts again.** It used to keep
+  each later file's singles and gain shift from before the change, so
+  step 5 summed singles sorted with the old exclusions and corrected the
+  file with a shift measured on them.
+- **Counting-rate panel:** the partly covered first and last bins, which
+  can read high on a slow channel because the span starts and ends on an
+  event, no longer set the plot's vertical range.
+
+- **Auto-calibration no longer swaps Co-56 3253.5 and 3273.1 keV** on a
+  germanium detector with a few per cent of curvature. A pair far above
+  all the others is now checked against their quadratic too, and dropped
+  when another source line is clearly nearer: all 8 such swaps in a
+  1195-run sweep are caught, no other result changed.
+
+### Changed
+
+- **Fits that reach the 50-iteration limit are restarted once** from
+  where they stopped (TV stops there). On hard tailed fits this reaches
+  the true minimum where the single run often did not (21 of 100 strong
+  left-tail fits were short of it; none now). A fit that stops again with
+  chi-squared still falling is marked with a warning in Fit Results and
+  the export. Fits that converge within 50 iterations are unchanged.
+- **Integration fits a straight line through both background regions**
+  instead of pooling a flat density across them (TV's way), and the net
+  area's uncertainty comes from that line's own uncertainty summed over
+  the region. On a sloping background with unequally wide regions the
+  pooled density was biased (25% with regions of 5 and 20 channels on a
+  1%/channel slope); on a flat one the two agree closely. Ctrl+B with a
+  fit region but no peaks previews this line.
+- **List-mode sort with gain-shift tracking reads each later file once**
+  when it can: step 3 keeps the pairs of the later files (packed, up to
+  32 MiB, less when memory is short) and step 5 uses them. 16-19% faster
+  on the 18-file Co-60 run at the default pairing range; identical
+  matrices and singles.
+- **Auto-calibration searches the spectrum once.** Run and the refit on
+  OK reuse the search the dialog already made for the live peak count:
+  2.8-4.5 times faster, same result.
+- **List-mode sorting:** pairing is about 1.8 times faster (same pairs, in
+  the same order, so matrices are byte-identical); summing several files'
+  matrices and subtracting randoms 1.4-1.7 times faster; the rate
+  histogram is no longer copied for every chunk (4.8-12 times faster on
+  week-long runs). The rate panel redraws once per change, and a typed
+  bin width takes effect on Enter or when the box loses focus.
+- **Held marking keys** in a matrix window (C, G) and in step 4 of the
+  list-mode sort (P, R) are released only by releasing that key, as in
+  the main window; releasing some other key no longer drops them.
+- **Step 3 of the list-mode sort** opens Load Source in the folder last
+  used for a source, like the other calibration dialogs, and its small
+  gain-map plot is drawn as in the gain-match fit window (numbered
+  pairs, hollow when unused).
+- **Calibrating from fitted peaks with a source loaded weights each point
+  by its total energy uncertainty**: the centroid's, through the slope,
+  and the line's own literature dE, in quadrature (the fit is repeated a
+  few times, since the slope enters the weight). A line quoted only to a
+  keV no longer pulls the calibration. Without literature uncertainties
+  the result is identical to before.
+- Internal: duplicated code merged (held keys, source picker, pan, Add
+  and Subtract, gain map, peak-fit area errors, quadratic extension) and
+  unused code removed; no behaviour change beyond the items above.
+
 ## [7.3.0] - 2026-12-10
 
 ### Added
