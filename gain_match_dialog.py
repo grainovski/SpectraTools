@@ -389,6 +389,7 @@ class GainMatchDialog(StepDialog):
         self.spectra_window = None  # gain_match_views windows, made on demand
         self.fit_window = None
         self._updating = False
+        self._peak_source_restored = False   # _restore_peak_source ran
         self._build()
         self.load_from_session()
 
@@ -627,8 +628,10 @@ class GainMatchDialog(StepDialog):
     def load_from_session(self):
         """Show the session's choice. A stored gain (Back from step 4)
         is shown as it was chosen, pairs and ticks included; a skip shows
-        the skip."""
+        the skip. A calibration run chosen before is the peak source again,
+        with the anchor box, sensitivity and cutoff as they were (7.4.1)."""
         s = self.session
+        self._restore_peak_source()
         if s.gain_skipped:
             self.skip_check.setChecked(True)
         elif s.gain is not None:
@@ -647,6 +650,56 @@ class GainMatchDialog(StepDialog):
         self._update_buttons()
         self._update_shift_status()
 
+    def _restore_peak_source(self):
+        """Back to step 3 (7.4.1): put the session's sensitivity, cutoff,
+        anchor box and calibration run back on screen without a refit or a
+        re-anchoring -- the session's gain is already the map they made,
+        and the shifts measured against it stay current. Read from the
+        session before anything is set, since a status update writes the
+        boxes back to it. Once per dialog: load_from_session runs twice."""
+        if self._peak_source_restored:
+            return
+        self._peak_source_restored = True
+        s = self.session
+        sensitivity, cutoff = s.shift_sensitivity, s.shift_cutoff
+        spectra, description = s.calibration_spectra, s.calibration_description
+        anchor_box = bool(s.gain_anchor_box)
+        self._updating = True
+        widgets = (self.sensitivity, self.cutoff, self.anchor_check,
+                   self.this_run_radio, self.calibration_radio)
+        blocked = [w.blockSignals(True) for w in widgets]
+        try:
+            if sensitivity is not None:
+                self.sensitivity.setValue(float(sensitivity))
+            if cutoff is not None:
+                self.cutoff.setValue(int(round(float(cutoff))))
+            self.anchor_check.setChecked(anchor_box)
+            if spectra is not None:
+                self._calibration = tuple(spectra)
+                self.source_description = description or "calibration run"
+                self.calibration_radio.setEnabled(True)
+                self.calibration_radio.setChecked(True)
+        finally:
+            for w, was in zip(widgets, blocked):
+                w.blockSignals(was)
+            self._updating = False
+        self._update_peak_source_label()
+
+    def _store_peak_source(self):
+        """Keep the calibration run in use, and the anchor box, on the
+        session, so Back to step 3 shows them again (7.4.1). The run is
+        forgotten while the peaks come from this run. Written by a
+        successful Next only, beside the gain they made: what changes
+        before Back is not kept, as on every step."""
+        s = self.session
+        if self._calibration_mode():
+            s.calibration_spectra = self._calibration
+            s.calibration_description = self.source_description
+        else:
+            s.calibration_spectra = None
+            s.calibration_description = None
+        s.gain_anchor_box = bool(self.anchor_check.isChecked())
+
     def apply_to_session(self):
         s = self.session
         self._store_shift_reference()
@@ -654,6 +707,7 @@ class GainMatchDialog(StepDialog):
         if self.skip_check.isChecked():
             s.gain = None
             s.gain_skipped = True
+            self._store_peak_source()
             return None
         if self._anchor_pending:
             return ("The map is still being re-anchored to file 1's lines; "
@@ -674,6 +728,7 @@ class GainMatchDialog(StepDialog):
                         f"tracking off.")
         s.gain = self.gain
         s.gain_skipped = False
+        self._store_peak_source()
         return None
 
     # ----------------------------------------------- gain-shift tracking
@@ -682,9 +737,13 @@ class GainMatchDialog(StepDialog):
         """What the later files' shifts are measured against (7.4.1):
         gain_shift.FIRST_FILE -- file 1's own peaks -- when the peaks come
         from a loaded calibration run (whose lines the data need not
-        contain), else gain_shift.GAIN_PAIRS, the gain match's pairs."""
+        contain), else gain_shift.GAIN_PAIRS, the gain match's pairs. A
+        map re-anchored to file 1 is always measured against file 1: its
+        pairs are the calibration run's lines."""
         import gain_shift
         if self.calibration_radio.isChecked() and self._calibration is not None:
+            return gain_shift.FIRST_FILE
+        if self.gain is not None and self.gain.anchor is not None:
             return gain_shift.FIRST_FILE
         return gain_shift.GAIN_PAIRS
 
@@ -1443,7 +1502,7 @@ class GainMatchDialog(StepDialog):
     def _update_buttons(self):
         skipped = self.skip_check.isChecked()
         for widget in (self.this_run_radio, self.calibration_radio,
-                       self.load_sdata_button, self.load_spectra_button,
+                       self.anchor_check, self.load_sdata_button, self.load_spectra_button,
                        self.source_combo, self.sensitivity, self.cutoff,
                        self.order_combo, self.load_button, self.table):
             widget.setEnabled(not skipped)

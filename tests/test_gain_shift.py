@@ -468,6 +468,115 @@ def test_session_shift_key_in_pairs_mode_is_the_legacy_key(first):
     assert s.shift_key()[4] == pytest.approx(G.x_cutoff(gain, 300.0), abs=1e-6)
 
 
+# ------------------------------------- Back to step 3 (7.4.1 final review)
+
+
+def _back_visit(dlg):
+    """Next from step 3, then Back to it: listmode_operation shows a fresh
+    dialog on the session and loads it again (_show_step)."""
+    problem = dlg.apply_to_session()
+    assert problem is None, problem
+    again = D.GainMatchDialog(dlg.session)
+    again.load_from_session()
+    settle()
+    return again
+
+
+def test_back_keeps_the_calibration_run_and_its_shifts(calibration_dialog):
+    """The calibration run, the anchor box, the sensitivity and the
+    cutoff survive Back: the re-anchored map is not redone, the shifts
+    measured against file 1 stay current and Next is accepted. Before the
+    fix the fresh dialog fell back to This run, the reference to the
+    calibration run's pairs, and every shift went stale."""
+    dlg = calibration_dialog
+    dlg.sensitivity.setValue(dlg.sensitivity.value() + 1.0)   # not the defaults
+    dlg.cutoff.setValue(dlg.cutoff.value() + 50)
+    settle()
+    assert dlg.gain is not None and dlg.gain.anchor is not None, dlg.status.text()
+    dlg.track_check.setChecked(True)
+    wait_flow(dlg.open_shift_dialog(exec_=False))
+    assert dlg.unmeasured_files() == []
+    gain = dlg.gain
+    again = _back_visit(dlg)
+    assert again.calibration_radio.isChecked() and again.calibration_radio.isEnabled()
+    assert not again.this_run_radio.isChecked()
+    assert again.anchor_check.isChecked() and not again.anchor_check.isHidden()
+    assert again.gain is gain and not again._anchor_pending   # not re-anchored
+    assert again.sensitivity.value() == dlg.sensitivity.value()
+    assert again.cutoff.value() == dlg.cutoff.value()
+    assert "cal run" in again.peak_source_label.text()
+    assert again.calibration_gain is not None and again.calibration_gain.anchor is None
+    assert again.shift_reference_mode() == S.FIRST_FILE
+    assert again.unmeasured_files() == []
+    assert again.apply_to_session() is None
+    assert again.session.gain is gain
+
+
+def test_a_change_after_back_re_anchors(calibration_dialog):
+    """A cutoff change on the Back visit refits the calibration run's
+    pairs and re-anchors the fit -- it does not drop the anchor."""
+    dlg = calibration_dialog
+    assert dlg.gain.anchor is not None
+    again = _back_visit(dlg)
+    old = again.gain
+    again.cutoff.setValue(again.cutoff.value() + 50)
+    settle()
+    assert again.gain is not None and again.gain is not old
+    assert again.gain.anchor is not None, again.status.text()
+    assert again.shift_reference_mode() == S.FIRST_FILE
+
+
+def test_back_keeps_an_unticked_anchor_box(calibration_dialog):
+    dlg = calibration_dialog
+    dlg.anchor_check.setChecked(False)
+    settle()
+    assert dlg.gain.anchor is None
+    again = _back_visit(dlg)
+    assert again.calibration_radio.isChecked()
+    assert not again.anchor_check.isChecked()
+    assert again.gain.anchor is None and not again._anchor_pending
+    assert again.shift_reference_mode() == S.FIRST_FILE
+    assert "chosen before was not re-anchored" not in again.summary.text()
+
+
+def test_back_after_this_run_forgets_the_calibration_run(calibration_dialog):
+    dlg = calibration_dialog
+    assert dlg.apply_to_session() is None
+    assert dlg.session.calibration_spectra is not None
+    dlg.this_run_radio.setChecked(True)
+    settle()
+    assert dlg.session.calibration_spectra is not None   # kept until Next
+    again = _back_visit(dlg)
+    assert dlg.session.calibration_spectra is None
+    assert again.this_run_radio.isChecked() and again._calibration is None
+    assert again.gain.anchor is None
+    assert again.shift_reference_mode() == S.GAIN_PAIRS
+
+
+def test_an_anchored_map_is_measured_against_file_1(calibration_dialog):
+    """Backstop: a re-anchored map's pairs are the calibration run's
+    lines, so it is measured against file 1 even with This run shown."""
+    dlg = calibration_dialog
+    assert dlg.gain.anchor is not None
+    s = dlg.session
+    assert dlg.apply_to_session() is None
+    s.calibration_spectra = None
+    again = D.GainMatchDialog(s)
+    again.load_from_session()
+    assert again.this_run_radio.isChecked()
+    assert again.gain is s.gain and again.gain.anchor is not None
+    assert again.shift_reference_mode() == S.FIRST_FILE
+
+
+def test_skip_disables_the_anchor_box(calibration_dialog):
+    dlg = calibration_dialog
+    assert dlg.anchor_check.isEnabled()
+    dlg.skip_check.setChecked(True)
+    assert not dlg.anchor_check.isEnabled()
+    dlg.skip_check.setChecked(False)
+    assert dlg.anchor_check.isEnabled()
+
+
 # ---------------------------------------------------------- large windows
 
 

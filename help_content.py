@@ -945,9 +945,13 @@ Data — Step 1 of 5: Input" to "Step 5 of 5: Sort and Save", each with
 step with what you chose there when you last left it with Next; what you
 changed on the current step before pressing Back is not kept, except step
 5's file options, which are kept as long as the list of files is
-unchanged (a different list starts them from the defaults again). Step 3 keeps only the gain match itself -- its pairs,
-ticks and order; the peak source, the source file, the sensitivity and
-the cutoff start afresh. <b>Cancel</b> (or Escape) ends the operation at
+unchanged (a different list starts them from the defaults again). Step 3 keeps the gain match itself -- its pairs,
+ticks and order. Since 7.4.1 it also keeps the peak source and the
+re-anchor box as you left them with Next -- a calibration run stays
+loaded and selected, and its map is kept as it was (re-anchored or not)
+rather than re-anchored again, so gain shifts measured against file 1
+stay current -- and the sensitivity and the cutoff as last set. Only the
+source file starts afresh. <b>Cancel</b> (or Escape) ends the operation at
 any step.
 The main window stays usable while the steps are open (since 7.0.4): you
 can look at, zoom and fit the spectra the sort has sent, open matrices
@@ -1197,7 +1201,9 @@ each detector for the reference lines, pairs them by the same rules as
 <b>Find and pair peaks</b>, and fits a straight line per detector that
 puts the file onto the reference's scale. With <b>This run</b> the
 reference lines are those of the ticked pairs, where the gain match
-has them (the first file's own, unless coefficients were loaded). With <b>Calibration run</b> (since 7.4.1) they are file 1's
+has them (the first file's own, unless coefficients were loaded); a
+re-anchored map loaded with <b>This run</b> selected is measured like one
+made with Calibration run, since its pairs are a calibration run's. With <b>Calibration run</b> (since 7.4.1) they are file 1's
 own lines: the peaks found in file 1's CH0 and CH1 singles with this
 step's sensitivity and low-channel cutoff, since the data need not contain
 the calibration source's lines at all (before 7.4.1 the ticked pairs

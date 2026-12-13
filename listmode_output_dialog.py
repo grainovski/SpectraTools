@@ -83,7 +83,6 @@ from PySide6.QtWidgets import (
     QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout,
 )
 
-from json_matrix_io import axis_for_compression
 from json_matrix_io import (
     DENSE_MAX, axis_for_compression, compress_matrix, save_json_matrix,
 )

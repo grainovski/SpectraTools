@@ -173,6 +173,15 @@ class ListModeSession:
     shift_reference: str = "gain pairs"     # == gain_shift.GAIN_PAIRS
     shift_sensitivity: Optional[float] = None
     shift_cutoff: Optional[float] = None
+    # 7.4.1: the calibration run step 3 takes the peaks from, kept so that
+    # Back to step 3 (a fresh dialog) shows it again: its padded
+    # (CH1 counts, CH0 counts) and its description. None while the peaks
+    # come from this run. `gain_anchor_box` is the state of the step's
+    # "Re-anchor the map to this run's own lines" box. All three are
+    # written by step 3's Next, beside `gain`.
+    calibration_spectra: Optional[tuple] = None
+    calibration_description: Optional[str] = None
+    gain_anchor_box: bool = True
 
     # Step 4: time windows, in ps, inclusive; widths and weight from
     # listmode_sort.window_weight.
@@ -320,6 +329,10 @@ class ListModeSession:
             self.gain_skipped = False
             # Measured against the gain match's pairs (7.0.2).
             self.gain_shifts = {}
+            # Sorted with step 1's flags, channels and channel count, like
+            # the gain match made from it (7.4.1).
+            self.calibration_spectra = None
+            self.calibration_description = None
         if step <= 4:
             self.weight = None
             self.n_prompt_bins = None
