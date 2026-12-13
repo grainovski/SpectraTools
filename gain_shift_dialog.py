@@ -90,7 +90,7 @@ def sort_later_files(session, paths, progress, pairs_budget=0):
 
 
 def sort_and_measure(session, gain, paths, cached, sensitivity, cutoff, progress,
-                     pairs_budget=0):
+                     pairs_budget=0, mode=gain_shift.GAIN_PAIRS):
     """({path: Singles} newly sorted, {path: PackedPairs} newly cached,
     {path: FileShift}) for the later files at `paths`: the singles not in
     `cached` are sorted (step 1's flags and channels; their pairs too,
@@ -100,7 +100,20 @@ def sort_and_measure(session, gain, paths, cached, sensitivity, cutoff, progress
     sensitivity, on the GUI thread, with nothing on screen); it only
     reads the session, and the caller stores both results on the GUI
     thread. `progress(done, total)` counts files sorted plus files
-    measured."""
+    measured.
+
+    `mode` (7.4.1) is the reference: gain_shift.GAIN_PAIRS, the gain
+    match's included pairs, or gain_shift.FIRST_FILE, the peaks found in
+    file 1's own singles (session.singles), built once here; it raises
+    gain_shift.GainShiftError when file 1's singles are not sorted or show
+    too few peaks."""
+    if mode == gain_shift.FIRST_FILE:
+        reference = gain_shift.first_file_reference(
+            session.path, session.singles, gain, x_channel=session.x_channel,
+            y_channel=session.y_channel, nchan=int(session.nchan),
+            sensitivity=sensitivity, cutoff=cutoff)
+    else:
+        reference = gain_shift.pairs_reference(gain)
     to_sort = [p for p in paths if p not in cached]
     total = len(to_sort) + len(paths)
     sorted_, pairs = {}, {}
@@ -116,7 +129,7 @@ def sort_and_measure(session, gain, paths, cached, sensitivity, cutoff, progress
         measured[path] = gain_shift.measure_file(
             path, singles[path], gain, x_channel=session.x_channel,
             y_channel=session.y_channel, nchan=int(session.nchan),
-            sensitivity=sensitivity, cutoff=cutoff)
+            sensitivity=sensitivity, cutoff=cutoff, reference=reference)
     progress(total, total)
     return sorted_, pairs, measured
 
@@ -139,16 +152,9 @@ class GainShiftDialog(QDialog):
         self.setWindowModality(Qt.WindowModality.WindowModal)
         self.resize(1250, 800)
         layout = QVBoxLayout(self)
-        intro = QLabel(step_dialog._ch(
-            "Each later file is put onto the scale of the gain match's lines "
-            "before it is sorted (the first file's with This run): its CH0 and "
-            "CH1 peaks at the lines of the included pairs are found and a "
-            "straight line per detector maps them onto where the gain match "
-            "has them. A positive shift means the line sits lower in that file "
-            "than in the reference. A file whose lines cannot be found or "
-            "paired is sorted uncorrected unless you remove it."))
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
+        self.intro = QLabel(step_dialog._ch(_intro_text(step_dialog.shift_reference_mode())))
+        self.intro.setWordWrap(True)
+        layout.addWidget(self.intro)
         self.status = QLabel("")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -224,6 +230,10 @@ class GainShiftDialog(QDialog):
                  f"Measuring the gain shift of {len(paths)} later file(s)...")
         sensitivity = float(self.step.sensitivity.value())
         cutoff = float(self.step.cutoff.value())
+        # The reference on screen in step 3 (7.4.1), on the session too, so
+        # the stored keys and every later check agree.
+        mode = self.step.shift_reference_mode()
+        self.step.shift_key()
         # What is left of the pairs cache's budget (P5), after dropping
         # files no longer in the sort.
         s.keep_cached_pairs_of(f.path for f in s.more_files)
@@ -237,7 +247,7 @@ class GainShiftDialog(QDialog):
             parent, "Gain-Shift Tracking", label,
             lambda progress: sort_and_measure(s, gain, paths, cached,
                                               sensitivity, cutoff, progress,
-                                              pairs_budget))
+                                              pairs_budget, mode))
         if error:
             self.status.setText(f"The later files could not be read or measured: {error}")
             self.refresh()
@@ -311,7 +321,7 @@ class GainShiftDialog(QDialog):
     def _fill_table(self):
         s = self.session
         ch = self.step._ch
-        key = gain_shift.reference_key(self.step.gain)
+        key = self.step.shift_key()
         self._updating = True
         try:
             self.table.setRowCount(len(s.more_files))
@@ -349,7 +359,7 @@ class GainShiftDialog(QDialog):
     def _draw_plots(self):
         s = self.session
         ch = self.step._ch
-        key = gain_shift.reference_key(self.step.gain)
+        key = self.step.shift_key()
         for axes, name, attr in ((self.y_axes, ch("CH0"), "y"),
                                  (self.x_axes, ch("CH1"), "x")):
             axes.clear()
@@ -378,6 +388,30 @@ class GainShiftDialog(QDialog):
                 axes.legend(fontsize=7)
         self.figure.tight_layout()
         self.canvas.draw_idle()
+
+
+def _intro_text(mode):
+    """The window's intro for reference `mode` (gain_shift.GAIN_PAIRS or
+    FIRST_FILE)."""
+    tail = ("A positive shift means the line sits lower in that file than in "
+            "the reference. A file whose lines cannot be found or paired is "
+            "sorted uncorrected unless you remove it.")
+    if mode == gain_shift.FIRST_FILE:
+        return (
+            "The gain match comes from a calibration run, so the reference is "
+            "file 1's own lines: the peaks found in file 1's CH0 and CH1 singles "
+            "(step 3's sensitivity and low-channel cutoff). Each later file is "
+            "put onto file 1's scales before it is sorted: its peaks at those "
+            "lines are found and a straight line per detector maps them onto "
+            "where file 1 has them; then the calibration run's gain match is "
+            "applied. File 1 itself is assumed to share the calibration run's "
+            "detector gains; nothing checks that. " + tail)
+    return (
+        "Each later file is put onto the scale of the gain match's lines "
+        "before it is sorted (the first file's with This run): its CH0 and "
+        "CH1 peaks at the lines of the included pairs are found and a "
+        "straight line per detector maps them onto where the gain match "
+        "has them. " + tail)
 
 
 def _warn(parent, what, exc):

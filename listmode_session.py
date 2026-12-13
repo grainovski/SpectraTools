@@ -79,6 +79,11 @@ def step_title(step, name):
     return f"{OPERATION_TITLE} — Step {int(step)} of {STEP_COUNT}: {name}"
 
 
+#: ListModeSession.shift_key's default: the session's own gain (None is a
+#: gain too -- "no gain match").
+_SESSION_GAIN = object()
+
+
 @dataclass
 class InputFile:
     """One further list-mode file of a several-file sort: its description
@@ -159,6 +164,15 @@ class ListModeSession:
     # again. Only up to pairs_cache_budget() in all; a file left out is
     # read again in step 5, as before. Same lifetime as shift_singles.
     shift_pairs: dict = field(default_factory=dict)
+    # 7.4.1: what the shifts are measured against, set by step 3 from the
+    # peak source on screen -- gain_shift.GAIN_PAIRS (the gain match's
+    # included pairs; This run) or gain_shift.FIRST_FILE (file 1's own
+    # peaks; Calibration run) -- with the sensitivity and low-channel
+    # cutoff (CH0 channels) those peaks are searched with. shift_key()
+    # turns them into the key a measurement must carry to be current.
+    shift_reference: str = "gain pairs"     # == gain_shift.GAIN_PAIRS
+    shift_sensitivity: Optional[float] = None
+    shift_cutoff: Optional[float] = None
 
     # Step 4: time windows, in ps, inclusive; widths and weight from
     # listmode_sort.window_weight.
@@ -197,6 +211,19 @@ class ListModeSession:
         first = [] if self.path is None else [str(self.path)]
         return first + [f.path for f in self.more_files]
 
+    def shift_key(self, gain=_SESSION_GAIN):
+        """The gain_shift.reference_key a current measurement carries:
+        against `gain` (default: the session's) with the reference step 3
+        chose (shift_reference, shift_sensitivity, shift_cutoff; FIRST_FILE
+        is file 1 = `path`). Every key comparison goes through here."""
+        import gain_shift
+        if gain is _SESSION_GAIN:
+            gain = self.gain
+        if self.shift_reference == gain_shift.FIRST_FILE:
+            return gain_shift.reference_key(gain, gain_shift.FIRST_FILE, self.path,
+                                            self.shift_sensitivity, self.shift_cutoff)
+        return gain_shift.reference_key(gain)
+
     def tracked_shift(self, path):
         """The gain_shift.FileShift to apply to later file `path` in the
         sort, or None to sort it as it is.
@@ -209,7 +236,7 @@ class ListModeSession:
             return None
         import gain_shift
         shift = self.gain_shifts.get(str(path))
-        if shift is None or shift.key != gain_shift.reference_key(self.gain):
+        if shift is None or shift.key != self.shift_key():
             raise gain_shift.GainShiftError(
                 f"The gain shift of {path} has not been measured against the "
                 f"current gain match; go back to step 3 and measure it, or "

@@ -484,12 +484,8 @@ class GainMatchDialog(StepDialog):
         self.shift_box = QGroupBox(f"Later files ({n_more}): gain shift")
         shl = QGridLayout(self.shift_box)
         self.track_check = QCheckBox(self._track_text(n_more))
-        self.track_check.setToolTip(self._ch(
-            "The gain match above is made on the first file. With tracking on, "
-            "each later file's singles are searched for the included pairs' "
-            "lines, and a straight line per detector puts that file onto the "
-            "CH0 and CH1 scales of the lines the gain match was made from (the "
-            "first file's with This run) before it is sorted."))
+        # Says which reference is in use; _update_shift_status keeps it so.
+        self.track_check.setToolTip(self._tracking_tooltip())
         self.track_check.toggled.connect(self._on_track_toggled)
         shl.addWidget(self.track_check, 0, 0)
         self.measure_shift_button = QPushButton("Measure and review...")
@@ -504,6 +500,10 @@ class GainMatchDialog(StepDialog):
         shl.addWidget(self.shift_status, 1, 0, 1, 2)
         self.body.addWidget(self.shift_box)
         self.shift_box.setVisible(n_more > 0)
+        # 7.4.1: with Calibration run, file 1's own peaks are the tracking
+        # reference, found with this sensitivity -- a new value makes the
+        # measurements stale.
+        self.sensitivity.valueChanged.connect(self._on_sensitivity_changed)
 
         self._update_peak_source_label()
 
@@ -540,6 +540,7 @@ class GainMatchDialog(StepDialog):
 
     def apply_to_session(self):
         s = self.session
+        self._store_shift_reference()
         s.track_gain_shift = bool(self.track_check.isChecked()) and bool(s.more_files)
         if self.skip_check.isChecked():
             s.gain = None
@@ -565,17 +566,64 @@ class GainMatchDialog(StepDialog):
 
     # ----------------------------------------------- gain-shift tracking
 
+    def shift_reference_mode(self):
+        """What the later files' shifts are measured against (7.4.1):
+        gain_shift.FIRST_FILE -- file 1's own peaks -- when the peaks come
+        from a loaded calibration run (whose lines the data need not
+        contain), else gain_shift.GAIN_PAIRS, the gain match's pairs."""
+        import gain_shift
+        if self.calibration_radio.isChecked() and self._calibration is not None:
+            return gain_shift.FIRST_FILE
+        return gain_shift.GAIN_PAIRS
+
+    def _store_shift_reference(self):
+        """Put the reference on screen (mode, sensitivity, cutoff) on the
+        session, so that its shift_key -- the one every check uses --
+        follows what this step shows."""
+        s = self.session
+        s.shift_reference = self.shift_reference_mode()
+        s.shift_sensitivity = float(self.sensitivity.value())
+        s.shift_cutoff = float(self.cutoff.value())
+
+    def shift_key(self):
+        """The key a current measurement of a later file carries: the
+        session's shift_key against this step's gain match, with the
+        reference on screen."""
+        self._store_shift_reference()
+        return self.session.shift_key(self.gain)
+
     def unmeasured_files(self):
         """Later files with no gain-shift measurement against the current
-        gain match (paths)."""
-        import gain_shift
-        key = gain_shift.reference_key(self.gain)
+        gain match and reference (paths)."""
+        key = self.shift_key()
         out = []
         for f in self.session.more_files:
             shift = self.session.gain_shifts.get(f.path)
             if shift is None or shift.key != key:
                 out.append(f.path)
         return out
+
+    def _tracking_tooltip(self):
+        import gain_shift
+        if self.shift_reference_mode() == gain_shift.FIRST_FILE:
+            text = (
+                "The gain match above is made on the calibration run, whose lines "
+                "the data need not contain. With tracking on, the reference is "
+                "file 1's own lines: the peaks found in file 1's CH0 and CH1 "
+                "singles (this step's sensitivity and low-channel cutoff). Each "
+                "later file's singles are searched for them, and a straight line "
+                "per detector puts that file onto file 1's CH0 and CH1 scales "
+                "before the calibration run's gain match is applied. File 1 "
+                "itself is assumed to share the calibration run's detector "
+                "gains; nothing checks that.")
+        else:
+            text = (
+                "The gain match above is made on the first file. With tracking on, "
+                "each later file's singles are searched for the included pairs' "
+                "lines, and a straight line per detector puts that file onto the "
+                "CH0 and CH1 scales of the lines the gain match was made from (the "
+                "first file's with This run) before it is sorted.")
+        return self._ch(text)
 
     def _track_text(self, n_more):
         files = "file 2" if n_more == 1 else f"files 2–{n_more + 1}"
@@ -632,24 +680,39 @@ class GainMatchDialog(StepDialog):
             self.track_check.setChecked(False)
         self._update_shift_status()
 
+    def _on_sensitivity_changed(self, _value):
+        try:
+            self._update_shift_status()
+        except Exception as exc:   # noqa: BLE001 -- shown to the user
+            self._measure_failed(exc)
+
     def _update_shift_status(self):
+        import gain_shift
+        self.track_check.setToolTip(self._tracking_tooltip())
         if not self.session.more_files:
             self.shift_status.setText("")
             return
+        first_file = self.shift_reference_mode() == gain_shift.FIRST_FILE
         if not self.track_check.isChecked():
             self.shift_status.setText(
                 "Not tracked: the later files are sorted on their own scales, "
-                "with the first file's gain match.")
+                + ("with the calibration run's gain match." if first_file
+                   else "with the first file's gain match."))
             return
         if self.gain is None:
-            self.shift_status.setText("Make the gain match first; the shifts are "
-                                      "measured against its included pairs.")
+            self.shift_status.setText(
+                "Make the gain match first; the shifts are measured against "
+                + ("file 1's own lines." if first_file else "its included pairs."))
             return
         missing = self.unmeasured_files()
         if missing:
+            against = ("file 1's own lines (Calibration run)" if first_file
+                       else "this gain match")
+            not_sorted = (" File 1's singles are not sorted yet."
+                          if first_file and self.session.singles is None else "")
             self.shift_status.setText(
                 f"{len(missing)} of {len(self.session.more_files)} later file(s) "
-                f"not measured against this gain match yet.")
+                f"not measured against {against} yet.{not_sorted}")
             return
         shifts = [self.session.gain_shifts[f.path] for f in self.session.more_files]
         used = sum(sh.applied for sh in shifts)
@@ -657,8 +720,10 @@ class GainMatchDialog(StepDialog):
                    for v in (sh.x.largest_shift(), sh.y.largest_shift()) if v is not None]
         tail = (f"; largest shift at a line {max(largest):.1f} channels"
                 if largest else "")
+        onto = (" onto file 1's scales (file 1's own lines; file 1 is assumed to "
+                "share the calibration run's gains)" if first_file else "")
         self.shift_status.setText(
-            f"{used} of {len(shifts)} later file(s) will be corrected{tail}.")
+            f"{used} of {len(shifts)} later file(s) will be corrected{onto}{tail}.")
 
     # ---------------------------------------------------------- spectra
 
@@ -682,6 +747,8 @@ class GainMatchDialog(StepDialog):
         self._update_buttons()
         self._redraw()
         self._refresh_windows()
+        # The tracking reference follows the peak source (7.4.1).
+        self._update_shift_status()
 
     def _update_peak_source_label(self):
         if self.calibration_radio.isChecked() and self._calibration is not None:

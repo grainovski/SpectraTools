@@ -117,14 +117,21 @@ def test_the_reference_key_follows_the_included_pairs(first):
         gain.pairs[0].included = True
 
 
-def _other_source_gain():
-    """A gain match whose lines are absent from the data files."""
+def _other_source_singles():
+    """(CH1, CH0) of a calibration run whose lines are absent from the
+    data files."""
     c0 = [2000.0, 5000.0, 8000.0]
     rng = np.random.default_rng(7)
     f0 = 50.0 * np.sqrt(np.asarray(c0) / 2700.0)
     areas = AREAS[:len(c0)]
     ch0 = _spectrum(c0, f0, areas, rng)
     ch1 = _spectrum(_ch1_of(c0), f0 / 0.95, areas, rng)
+    return ch1, ch0
+
+
+def _other_source_gain():
+    """A gain match whose lines are absent from the data files."""
+    ch1, ch0 = _other_source_singles()
     return G.gain_match(ch1, ch0, order=1)
 
 
@@ -322,6 +329,112 @@ def test_the_measure_button_opens_the_review_window(tracked_dialog, monkeypatch)
     assert set(dlg.session.gain_shifts) == {"b.root", "c.root"}
     assert dlg.unmeasured_files() == []
     assert "not measured" not in dlg.shift_status.text()
+
+
+# ------------------------------------------- calibration run (7.4.1)
+
+
+@pytest.fixture
+def calibration_dialog(tracked_dialog):
+    """tracked_dialog with its gain match made from a calibration run of
+    another source: none of its lines is in the data files."""
+    dlg = tracked_dialog
+    ch1, ch0 = _other_source_singles()
+    dlg._set_calibration(ch1, ch0, "cal run")
+    assert wait_flow(dlg.find_and_pair()), dlg.status.text()
+    dlg._set_order(1)
+    dlg.refit()
+    assert dlg.gain is not None
+    assert dlg.shift_reference_mode() == S.FIRST_FILE
+    return dlg
+
+
+def _checkable(review, row):
+    return bool(review.table.item(row, 0).flags() & D.Qt.ItemFlag.ItemIsUserCheckable)
+
+
+def test_calibration_run_tracking_measures_against_file_1(calibration_dialog):
+    """The user's report (7.4.1): Eu-152 calibration run, Co-60 data --
+    every later file failed ("no straight line pairs ...") and its Use
+    box could not be ticked."""
+    dlg = calibration_dialog
+    dlg.track_check.setChecked(True)
+    review = wait_flow(dlg.open_shift_dialog(exec_=False))
+    s = dlg.session
+    assert set(s.gain_shifts) == {"b.root", "c.root"}
+    for row, path in enumerate(("b.root", "c.root")):
+        shift = s.gain_shifts[path]
+        assert shift.ok, shift.status()
+        assert shift.key == s.shift_key(dlg.gain)
+        assert _checkable(review, row)
+    a, b = s.gain_shifts["b.root"].y.shift.coefficients
+    assert b == pytest.approx(D0_TRUTH[1], abs=1e-3)
+    assert dlg.unmeasured_files() == []
+    assert dlg.apply_to_session() is None
+    assert s.shift_reference == S.FIRST_FILE
+    assert s.tracked_shift("b.root") is s.gain_shifts["b.root"]
+    # control: against the calibration run's pairs the same file fails
+    bug = S.measure_file("b.root", s.shift_singles["b.root"], dlg.gain, nchan=NCHAN,
+                         cutoff=float(dlg.cutoff.value()))
+    assert not bug.ok
+
+
+def test_switching_peak_source_marks_shifts_stale(calibration_dialog):
+    dlg = calibration_dialog
+    dlg.this_run_radio.setChecked(True)
+    assert dlg.shift_reference_mode() == S.GAIN_PAIRS
+    dlg.track_check.setChecked(True)
+    wait_flow(dlg.open_shift_dialog(exec_=False))
+    assert dlg.unmeasured_files() == []
+    dlg.calibration_radio.setChecked(True)
+    assert dlg.unmeasured_files() == ["b.root", "c.root"]
+    assert "not measured" in dlg.shift_status.text()
+    problem = dlg.apply_to_session()
+    assert problem and "not been measured" in problem
+    # the session's own check agrees: a sort would refuse these files
+    with pytest.raises(S.GainShiftError):
+        dlg.session.tracked_shift("b.root")
+
+
+def test_first_file_key_changes_with_sensitivity_in_calibration_mode(calibration_dialog):
+    dlg = calibration_dialog
+    dlg.track_check.setChecked(True)
+    wait_flow(dlg.open_shift_dialog(exec_=False))
+    assert dlg.unmeasured_files() == []
+    dlg.sensitivity.setValue(dlg.sensitivity.value() + 1.0)
+    assert dlg.unmeasured_files() == ["b.root", "c.root"]
+
+
+def test_texts_name_file_1_as_reference_in_calibration_mode(calibration_dialog):
+    import gain_shift_dialog
+    dlg = calibration_dialog
+    tip = dlg.track_check.toolTip()
+    assert "file 1" in tip and "calibration run" in tip
+    review = gain_shift_dialog.GainShiftDialog(dlg)
+    intro = review.intro.text()
+    assert "file 1" in intro and "calibration run" in intro
+    dlg.this_run_radio.setChecked(True)
+    assert "calibration run" not in dlg.track_check.toolTip()
+    assert "calibration run" not in gain_shift_dialog.GainShiftDialog(dlg).intro.text()
+
+
+def test_calibration_mode_without_file_1_singles_says_so(calibration_dialog):
+    dlg = calibration_dialog
+    dlg.session.singles = None
+    dlg.track_check.setChecked(True)
+    review = wait_flow(dlg.open_shift_dialog(exec_=False))
+    assert "not sorted" in review.status.text()
+    assert dlg.unmeasured_files() == ["b.root", "c.root"]
+
+
+def test_session_shift_key_in_pairs_mode_is_the_legacy_key(first):
+    _singles, gain = first
+    s = ListModeSession(gain=gain, path="a.root")
+    assert s.shift_reference == S.GAIN_PAIRS
+    assert s.shift_key() == S.reference_key(gain)
+    s.shift_reference = S.FIRST_FILE
+    s.shift_sensitivity, s.shift_cutoff = 4.0, 300.0
+    assert s.shift_key() == S.reference_key(gain, S.FIRST_FILE, "a.root", 4.0, 300.0)
 
 
 # ---------------------------------------------------------- large windows
