@@ -233,7 +233,7 @@ class GainShiftDialog(QDialog):
         # The reference on screen in step 3 (7.4.1), on the session too, so
         # the stored keys and every later check agree.
         mode = self.step.shift_reference_mode()
-        self.step.shift_key()
+        self.step._store_shift_reference()
         # What is left of the pairs cache's budget (P5), after dropping
         # files no longer in the sort.
         s.keep_cached_pairs_of(f.path for f in s.more_files)
@@ -322,6 +322,9 @@ class GainShiftDialog(QDialog):
         s = self.session
         ch = self.step._ch
         key = self.step.shift_key()
+        stale = ("Not measured against file 1 with these settings"
+                 if self.step.shift_reference_mode() == gain_shift.FIRST_FILE
+                 else "Not measured against this gain match")
         self._updating = True
         try:
             self.table.setRowCount(len(s.more_files))
@@ -337,7 +340,7 @@ class GainShiftDialog(QDialog):
                                   else Qt.CheckState.Unchecked)
                 self.table.setItem(row, 0, use)
                 if not current:
-                    cells = ("", "", "", "", "Not measured against this gain match")
+                    cells = ("", "", "", "", stale)
                 else:
                     cells = (_shifts_text(shift.y), _map_text(shift.y, ch("CH0")),
                              _shifts_text(shift.x), _map_text(shift.x, ch("CH1")),

@@ -681,10 +681,16 @@ class GainMatchDialog(StepDialog):
         self._update_shift_status()
 
     def _on_sensitivity_changed(self, _value):
+        self._guarded_shift_status()
+
+    def _guarded_shift_status(self):
+        """_update_shift_status from a slot: a failure is shown, not lost."""
         try:
             self._update_shift_status()
         except Exception as exc:   # noqa: BLE001 -- shown to the user
-            self._measure_failed(exc)
+            QMessageBox.warning(self, "Gain-Shift Tracking",
+                                f"Could not update the gain-shift status:\n\n"
+                                f"{type(exc).__name__}: {exc}")
 
     def _update_shift_status(self):
         import gain_shift
@@ -748,7 +754,7 @@ class GainMatchDialog(StepDialog):
         self._redraw()
         self._refresh_windows()
         # The tracking reference follows the peak source (7.4.1).
-        self._update_shift_status()
+        self._guarded_shift_status()
 
     def _update_peak_source_label(self):
         if self.calibration_radio.isChecked() and self._calibration is not None:
@@ -960,7 +966,12 @@ class GainMatchDialog(StepDialog):
             p.included = bool(p.matcher_ok and p.ch0 >= cutoff)
 
     def _on_cutoff_changed(self, _value):
-        if self._updating or not self.pairs:
+        if self._updating:
+            return
+        if not self.pairs:
+            # No refit to refresh it, but the cutoff is part of the
+            # calibration-run tracking key (7.4.1).
+            self._guarded_shift_status()
             return
         self._apply_default_ticks()
         self.refit()

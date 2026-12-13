@@ -405,6 +405,33 @@ def test_first_file_key_changes_with_sensitivity_in_calibration_mode(calibration
     assert dlg.unmeasured_files() == ["b.root", "c.root"]
 
 
+def test_first_file_key_follows_the_gain_straight_line_part(first, calibration_dialog):
+    """X peaks are kept above the cutoff carried through the gain's
+    straight-line part: another gain (new calibration run, refit,
+    re-anchor) must make the measurements stale."""
+    _singles, gain = first
+    other = G.GainMatch([gain.coefficients[0] + 40.0, gain.coefficients[1] * 1.02])
+    args = (S.FIRST_FILE, "a.root", 4.0, 300.0)
+    assert S.reference_key(gain, *args) != S.reference_key(other, *args)
+    dlg = calibration_dialog
+    dlg.track_check.setChecked(True)
+    wait_flow(dlg.open_shift_dialog(exec_=False))
+    assert dlg.unmeasured_files() == []
+    coeffs = list(dlg.gain.coefficients)
+    dlg.gain = G.GainMatch([coeffs[0] + 40.0, coeffs[1] * 1.02])
+    assert dlg.unmeasured_files() == ["b.root", "c.root"]
+
+
+def test_review_placeholder_follows_the_mode(calibration_dialog):
+    import gain_shift_dialog
+    dlg = calibration_dialog
+    review = gain_shift_dialog.GainShiftDialog(dlg)
+    assert "file 1" in review.table.item(0, 6).text()
+    dlg.this_run_radio.setChecked(True)
+    review = gain_shift_dialog.GainShiftDialog(dlg)
+    assert review.table.item(0, 6).text() == "Not measured against this gain match"
+
+
 def test_texts_name_file_1_as_reference_in_calibration_mode(calibration_dialog):
     import gain_shift_dialog
     dlg = calibration_dialog
@@ -435,6 +462,7 @@ def test_session_shift_key_in_pairs_mode_is_the_legacy_key(first):
     s.shift_reference = S.FIRST_FILE
     s.shift_sensitivity, s.shift_cutoff = 4.0, 300.0
     assert s.shift_key() == S.reference_key(gain, S.FIRST_FILE, "a.root", 4.0, 300.0)
+    assert s.shift_key()[4] == pytest.approx(S._x_cutoff(gain, 300.0), abs=1e-6)
 
 
 # ---------------------------------------------------------- large windows

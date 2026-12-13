@@ -80,14 +80,17 @@ def reference_key(gain, mode=GAIN_PAIRS, first_path=None, sensitivity=None,
     """What a measured shift depends on: in GAIN_PAIRS mode the included
     pairs' centroids of step 3's gain match, in FIRST_FILE mode file 1's
     path with the sensitivity and cutoff its peaks were searched with
-    (None: the defaults). A different key means the shifts were measured against other
+    (None: the defaults) and the X cutoff the gain's straight-line part
+    carries that cutoff to (file 1's and the later files' CH1 peaks are
+    kept above it, so a new gain match changes them). A different key means the shifts were measured against other
     reference peaks and must be measured again. None without a gain."""
     if gain is None:
         return None
     if mode == FIRST_FILE:
         sens = peak_search.DEFAULT_SENSITIVITY if sensitivity is None else sensitivity
-        return (FIRST_FILE, str(first_path), round(float(sens), 6),
-                round(float(0.0 if cutoff is None else cutoff), 6))
+        low = float(0.0 if cutoff is None else cutoff)
+        return (FIRST_FILE, str(first_path), round(float(sens), 6), round(low, 6),
+                round(float(_x_cutoff(gain, low)), 6))
     return tuple((round(float(p.ch1), 6), round(float(p.ch0), 6))
                  for p in gain.pairs if p.included)
 
