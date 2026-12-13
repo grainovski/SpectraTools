@@ -255,3 +255,91 @@ def test_matrix_meta_records_the_anchor(tmp_path):
     # control: an un-anchored gain records nothing
     s.gain.anchor = None
     assert "gain_anchor" not in _meta(s, o, 1)
+
+
+# ------------------------------------------------------ review round 1
+
+
+def test_a_raising_refresh_never_strands_the_waiting_flow(qapp, monkeypatch):
+    """An exception in the anchor flow, and then in its fallback's
+    _refresh, must still resume Find and pair (waiting on _AnchorWait)."""
+    import dialog_utils
+    monkeypatch.setattr(dialog_utils.QMessageBox, "critical", lambda *a, **k: None)
+    dlg = _dialog(qapp, _data_singles())
+    dlg._set_calibration(*_cal_singles(), "cal run")
+
+    def broken_apply(*_a):
+        raise RuntimeError("apply broke")
+
+    monkeypatch.setattr(dlg, "_apply_anchor", broken_apply)
+    real_refresh = dlg._refresh
+    raised = []
+
+    def refresh():
+        if (not raised and dlg.anchor_reason
+                and dlg.anchor_reason.startswith("RuntimeError")):
+            raised.append(True)
+            raise RuntimeError("refresh broke")
+        real_refresh()
+
+    monkeypatch.setattr(dlg, "_refresh", refresh)
+    flow = dlg.find_and_pair()
+    wait_flow(flow)
+    settle()
+    assert raised, "the fallback's _refresh was not reached"
+    assert flow.done and flow.value is True
+    assert not dialog_utils.unsettled_flows()
+    assert dlg._anchor_waiters == []
+    assert dlg.gain is dlg.calibration_gain and not dlg._anchor_pending
+
+
+def test_shift_status_says_re_anchoring_is_running(qapp):
+    more = [InputFile(SimpleNamespace(path="b.root", n_entries=0), None)]
+    dlg = _dialog(qapp, _data_singles(), more_files=more)
+    dlg._set_calibration(*_cal_singles(), "cal run")
+    assert wait_flow(dlg.find_and_pair())
+    dlg.track_check.setChecked(True)
+    dlg.anchor_check.setChecked(False)
+    dlg.anchor_check.setChecked(True)          # a job starts
+    assert dlg._anchor_pending
+    assert "Re-anchoring the map to file 1's lines is running" in dlg.shift_status.text()
+    settle()
+    assert "is running" not in dlg.shift_status.text()
+
+
+def test_failure_is_appended_to_the_pairing_status(qapp):
+    dlg = _dialog(qapp, _data_singles(DATA0[:1], areas=(40000.0,)))
+    dlg._set_calibration(*_cal_singles(), "cal run")
+    assert wait_flow(dlg.find_and_pair())
+    settle()
+    text = dlg.status.text()
+    assert "pairs found" in text and "not re-anchored" in text
+    dlg.refit()                               # again: replaced, not repeated
+    settle()
+    assert dlg.status.text().count("not re-anchored") == 1
+
+
+def test_re_anchoring_another_runs_fit_says_to_refit(qapp):
+    dlg = _dialog(qapp, _data_singles())
+    dlg._set_calibration(*_cal_singles(), "cal run")
+    dlg.this_run_radio.setChecked(True)
+    assert wait_flow(dlg.find_and_pair())    # fitted on this run
+    dlg.calibration_radio.setChecked(True)   # re-anchors that fit
+    settle()
+    assert "press Find and pair peaks to fit this calibration run" in dlg.status.text()
+    assert wait_flow(dlg.find_and_pair())    # now fitted on the calibration run
+    settle()
+    assert "fit this calibration run" not in dlg.status.text()
+
+
+def test_back_visit_with_an_unanchored_fallback_says_so(qapp):
+    dlg = _dialog(qapp, _data_singles(DATA0[:1], areas=(40000.0,)))
+    dlg._set_calibration(*_cal_singles(), "cal run")
+    assert wait_flow(dlg.find_and_pair())
+    settle()
+    assert dlg.apply_to_session() is None
+    dlg.gain = None                           # the step shows the session's again
+    dlg.load_from_session()
+    assert dlg.gain is dlg.session.gain and dlg.gain.anchor is None
+    assert "Not re-anchored" in dlg.summary.text()
+    assert "chosen before was not re-anchored" in dlg.summary.text()
