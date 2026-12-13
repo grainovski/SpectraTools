@@ -284,15 +284,26 @@ whether it's actually applied -- with it active, the plot's X axis and
 every fit parameter that has units (position, FWHM) switch from raw
 channels to keV. Calibration is shared across every loaded spectrum.</p>
 
-<p>The dialog's <b>Load from file...</b> takes either of two files. A
-plain coefficients file holds one number per line -- two for linear,
-three for quadratic -- and uses whichever of linear or quadratic is
-selected in the dialog, since the file cannot say. An efficiency you saved
-earlier (its <b>_bins</b> or <b>_peaks</b> file) works too, and is the
-more useful of the two: it records the exact energy calibration the
-efficiency was made under, kind included, so loading it sets linear or
-quadratic as well as the numbers. It is also the only place a calibration
-this program produced is ever written down.</p>
+<p>The dialog's <b>Save to file...</b> writes the coefficients in the
+fields to a plain text file, one number per line and nothing else: two
+lines (<i>a</i>, <i>b</i>) for a linear calibration, three (<i>a</i>,
+<i>b</i>, <i>c</i>) for a quadratic one, each at full precision so that
+loading the file gives back exactly the same numbers. The fields are
+checked as <b>OK</b> checks them; if they do not make a calibration the
+same warning appears and nothing is written. The file name offered is the
+spectrum's (or the matrix's) own, with <b>_calibration.txt</b> added, in
+its folder. Use it to keep a calibration and apply it to another spectrum
+later without calibrating again.</p>
+
+<p><b>Load from file...</b> takes either of two files. A plain
+coefficients file holds one number per line, and the count says the kind:
+two numbers are a linear calibration, three a quadratic one, and loading
+sets <b>Linear</b> or <b>Quadratic</b> to match, whatever was selected
+before. Any other count is refused with a message naming the file. An
+efficiency you saved earlier (its <b>_bins</b> or <b>_peaks</b> file)
+works too: it records the exact energy calibration the efficiency was made
+under, kind included, so loading it also sets linear or quadratic as well
+as the numbers.</p>
 
 <p>Two nearby entries sound alike and differ in the one way that matters,
 what happens to the coefficients. <b>Toggle Calibration Active</b>
@@ -856,7 +867,14 @@ already-activated cut are all left untouched. <b>Activate Cut</b>
 spectrum (weighted automatically by region width, same convention TV uses) and
 adds it to the main window like any other loaded spectrum -- you can
 fit, calibrate, or export it exactly the same way. Negative counts can
-appear in the result and are expected, not an error. <b>Show
+appear in the result and are expected, not an error. <b>Send
+Projection</b>, beside Activate Cut (since 7.4.1), adds the projection the
+dropdown shows, X or Y, to the main window as a spectrum of its own, with
+its variance when the matrix has one and its channel axis, so a rebinned
+matrix's projection keeps its binning. It is named after the matrix,
+<b>&lt;matrix&gt;_x_projection</b> or <b>&lt;matrix&gt;_y_projection</b>
+with the matrix file's extension; sending the same one again adds a
+copy ending " (2)". <b>Show
 Heatmap...</b> opens a separate, view-only 2D intensity map of the
 matrix with its own zoom/pan controls -- purely for visual reference;
 marking and cutting always happens on the projection, not the
@@ -1137,18 +1155,58 @@ and the table, the small plots and both windows follow. A click counts
 only when the window's zoom and pan buttons are off, so zooming never
 changes a tick. Both windows can stay open beside the step while you
 work, and close with it.</p>
+<p><b>Re-anchoring a calibration run's map</b> (since 7.4.1). A
+calibration run fixes the shape of the map well, but the detectors' gains
+during it need not be the data's: on a pair of LaBr3 detectors, an Eu-152
+calibration run's map put CH1's 1173 and 1332 keV lines of the Co-60 data
+33 and 35 channels below CH0's (45 and 58 at order 1). With <b>Calibration
+run</b> selected, the box <b>Re-anchor the map to this run's own
+lines</b> appears under <b>Peaks from</b>, ticked by default. With it
+ticked, the peaks both detectors show in file 1's singles (this step's
+<b>Sensitivity</b> and <b>Low-channel cutoff</b>) are found, CH1's are put
+through the calibration map P, they are paired with CH0's by the same rules
+as <b>Find and pair peaks</b>, and a straight line A, ch0 = a0 + a1
+&middot; P(ch1), is fitted to the pairs. The sort, the gain-matched singles
+and saved coefficients then use A after P, an ordinary polynomial of the
+same order as P. It runs behind a progress window, and again whenever
+the fit changes (<b>Find and pair peaks</b>, a tick, the order, the
+low-channel cutoff), the peak source changes, the box is ticked or
+coefficients are loaded; a change of <b>Sensitivity</b> alone does not
+redo it (press <b>Find and pair peaks</b>). <b>Next</b> is refused while
+it runs.
+It needs at least two lines both detectors show in file 1; with fewer, or
+if it fails, the calibration run's map is used as it is and the step says
+why: "Not re-anchored (<i>reason</i>); the calibration run's map is used
+as it is." When it works, a second line under the table reads
+"Re-anchored to file 1 at <i>N</i> lines: ch0 = a0 + a1 * P(ch1), rms ...
+ch. The sort uses ch0 = ...". The table, the residuals and the CH0/CH1
+overlay stay those of the calibration run's own fit; the map plot draws
+the re-anchored map beside it, dash-dotted, with the file-1 lines it was
+anchored to as open squares. Untick the box to use the calibration run's
+map unchanged. The sort log records "re-anchored to file 1: ... at
+<i>N</i> lines" with each file-1 line, and the JSON files keep A, its
+rms and the lines. With <b>This run</b> nothing is re-anchored: the map is
+already made on file 1.</p>
 <p><b>Later files (<i>n</i>): gain shift</b> appears when step 1 has more
-than one file. The gain match is always made on the first file; a later run of
-the same source can see the same lines a few channels away, because a
-detector's gain drifts. With <b>Track the gain shift of files 2&ndash;<i>n</i>
+than one file. The gain match is made on the first file (This run) or on a
+calibration run; a later run of the same source can see the same lines a
+few channels away, because a detector's gain drifts. With <b>Track the gain shift of files 2&ndash;<i>n</i>
 against file 1</b> ticked, <b>Measure and review...</b> sorts each later
 file's singles (once; they are kept for a second measurement), looks in
-each detector for the lines of the ticked pairs, pairs them with the
-first file's by the same rules as <b>Find and pair peaks</b>, and fits a
-straight line per detector that puts the file onto the scale of the
-lines the gain match was made from -- the first file's own with <b>This
-run</b>; with a calibration run or loaded coefficients, that run's, which
-is the scale the first file is then taken to share. Peaks below the low-channel cutoff are not used. A table then
+each detector for the reference lines, pairs them by the same rules as
+<b>Find and pair peaks</b>, and fits a straight line per detector that
+puts the file onto the reference's scale. With <b>This run</b> the
+reference lines are those of the ticked pairs, where the gain match
+has them (the first file's own, unless coefficients were loaded). With <b>Calibration run</b> (since 7.4.1) they are file 1's
+own lines: the peaks found in file 1's CH0 and CH1 singles with this
+step's sensitivity and low-channel cutoff, since the data need not contain
+the calibration source's lines at all (before 7.4.1 the ticked pairs
+were used here too, and later files of another source failed). Each later file is put onto file 1's scales and then the
+calibration run's gain match is applied; file 1 itself is tied to the
+data by re-anchoring, or, with the re-anchor box unticked, assumed to
+share the calibration run's detector gains, which nothing checks. The
+step's text and the review window's introduction say which reference is
+in use. Peaks below the low-channel cutoff are not used. A table then
 shows, per file, how far each line moved in CH0 and CH1 (positive: the
 line sits lower in that file than in the first), the two straight lines
 and the status, and a plot shows the shift at each line against the file
@@ -1163,11 +1221,20 @@ cannot be found or paired is shown as failed and is sorted uncorrected;
 <b>Remove file from the sort</b> leaves it out instead. Step 5 then sorts
 each corrected file with its CH0 put through its own line, and its CH1
 through its line and then the gain match, as one map, so each CH1 value is
-dithered once rather than twice. Changing the ticks of the gain match after measuring makes
-the measurements stale, and Next asks for them again.</p>
+dithered once rather than twice. Changing what the measurements were made
+against makes them stale, and Next asks for them again: with <b>This
+run</b>, the ticks of the gain match; with <b>Calibration run</b>, the
+sensitivity, the low-channel cutoff, or a new gain match that moves where
+that cutoff falls on CH1; and switching between the two peak sources.
+The review window then shows "Not measured against file 1 with these
+settings" (with This run: "Not measured against this gain match").</p>
 <p><b>Save coefficients...</b> writes the gain match to a small JSON
 file and <b>Load coefficients...</b> reads one back, so a later run on
-the same set-up can reuse it without finding peaks. <b>Skip gain matching
+the same set-up can reuse it without finding peaks. A re-anchored map is
+saved as the sort uses it, with its anchor. Loaded with <b>Calibration
+run</b> selected, the calibration run's own map is recovered from it and,
+with the re-anchor box ticked, re-anchored to the present file 1 (unticked,
+it is used un-anchored); with <b>This run</b> it is used as it is. <b>Skip gain matching
 (CH1 keeps its own scale)</b> sorts CH1 as it is; the two axes then have
 different gains, and such a matrix must not be symmetrized as it stands.
 With a gain match, each CH1 event is placed at random inside its
@@ -1334,12 +1401,22 @@ sort of several files finishes, the singles summed over all of them go to
 the main window by themselves, as in step 3: CH0's as they are and CH1's
 gain-matched (as they are, when gain matching was skipped), named as in
 step 3 with _<i>n</i>_files_summed added, so the summed spectra are
-matched like the matrix. The line under the buttons begins <b>Added to
+matched like the matrix. Since 7.4.1 they also follow the matrix's
+rebin (<b>Rebin X by</b> &hellip; <b>and Y by</b>): when X and Y are rebinned by the same factor (&times;2,
+&times;4, ...), both summed spectra are rebinned by it too, every bin the
+exact sum of the channels it covers, and they carry the rebinned channel
+axis, so the main window still shows detector channels, not bin numbers.
+When X and Y are rebinned by different factors one bin width cannot fit
+both, so they stay at full resolution, and the summary says so: "The
+summed singles are at full resolution: X and Y are rebinned differently."
+(when they were rebinned: "The summed singles are rebinned x<i>f</i>,
+like the matrix."). The line under the buttons begins <b>Added to
 the main window:</b>, names them (each ending "(<i>n</i> files summed)") and
-says what the gain map dropped;
+says what the gain map dropped and whether they were rebinned;
 sorting the same files again, in this Sort List-Mode γγ Data or a later
 one, replaces them. <b>Send summed singles</b>, offered only with several
-files, sends the same two gain-matched spectra again, replacing them --
+files, sends the same two gain-matched spectra again, by the same rebin
+rule, replacing them --
 use it to bring one back after closing it. (Before 7.0.4 it sent both
 detectors' summed singles unmatched.) The first file's own singles, raw,
 come from step 2's Send to main window.</p>

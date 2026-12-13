@@ -4,6 +4,59 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## Unreleased -- 7.4.1
+
+### Added
+
+- **Save to file... in the Calibration dialog.** It writes the energy
+  calibration in the fields to a plain text file, one number per line --
+  two lines for a linear calibration, three for a quadratic one -- at full
+  precision, so Load from file... gives back exactly the same numbers and
+  the calibration can be applied to another spectrum later without
+  calibrating again. The fields are checked as OK checks them. The file
+  name offered is the spectrum's (or the matrix's) with
+  `_calibration.txt`, in its folder.
+- **Re-anchor a calibration run's gain match to the data.** In Sort
+  List-Mode step 3, with Calibration run selected, a new box "Re-anchor
+  the map to this run's own lines", ticked by default, pairs the lines
+  both detectors show in file 1 after the calibration map P and fits a
+  straight line A to them; the sort uses A after P. On an Eu-152
+  calibration run and Co-60 data from two LaBr3 detectors, CH1's 1173 and
+  1332 keV lines landed 33 and 35 channels below CH0's without it and on
+  top of CH0's with it. With fewer than two common lines the calibration
+  run's map is used as it is and the step says why. The map plot, the
+  sort log and the JSON metadata show the anchoring.
+- **Send Projection in the matrix window.** A button beside Activate Cut
+  adds the projection shown (X or Y) to the main window as a spectrum,
+  with its variance and channel axis, so a rebinned matrix's projection
+  keeps its binning.
+
+### Changed
+
+- **Load from file... in the Calibration dialog reads the kind from the
+  file:** two numbers are a linear calibration, three a quadratic one,
+  and loading sets Linear or Quadratic to match. It used to follow
+  whichever was selected before. Any other count is refused, naming the
+  file.
+- **Summed singles follow the matrix's rebin.** After a sort of several
+  files, when X and Y are rebinned by the same factor the two summed
+  singles sent to the main window (and Send summed singles) are rebinned
+  by it too, with exact bin sums and the rebinned channel axis; with
+  different X and Y factors they stay at full resolution and the summary
+  says why.
+
+### Fixed
+
+- **Gain-shift tracking with a calibration run.** With peaks from a
+  Calibration run, Measure and review... looked for the calibration
+  source's lines in the later data files, which need not contain them, so
+  every later file failed and could not be used. The reference is now
+  file 1's own lines (its CH0 and CH1 peaks, with step 3's sensitivity and
+  low-channel cutoff); each later file is put onto file 1's scales and
+  then the calibration run's gain match is applied. Changing the
+  reference (peak source, sensitivity, cutoff) marks earlier measurements
+  stale. With This run nothing changes.
+
 ## [7.4.0] - 2026-12-10
 
 From the 7.3.0 audit (docs/audits/2026-12-10-v730-audit.md).
