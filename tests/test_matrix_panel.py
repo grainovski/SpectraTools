@@ -1599,3 +1599,21 @@ def test_send_projection_reports_a_failure(qapp, monkeypatch):
     monkeypatch.setattr(window, "_add_combined_spectrum", boom)
     panel._send_projection()
     assert shown and "no room" in shown[0]
+
+
+def test_send_projection_button_is_on_the_window_beside_activate_cut(qapp):
+    # The button must be placed in the window, not only exist: before the
+    # fix it was created but never added to the top bar.
+    window = MainWindow()
+    panel = _small_matrix_panel(window)
+    assert panel.send_projection_button.isVisibleTo(panel)
+    bar = panel.activate_cut_button.parentWidget().layout()
+    found = None
+    for i in range(bar.count()):
+        if bar.itemAt(i).layout() is not None:
+            row = bar.itemAt(i).layout()
+            widgets = [row.itemAt(j).widget() for j in range(row.count())]
+            if panel.activate_cut_button in widgets:
+                found = widgets
+    assert found is not None
+    assert found.index(panel.send_projection_button) == found.index(panel.activate_cut_button) + 1

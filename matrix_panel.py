@@ -489,6 +489,7 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
         top_bar.addWidget(self.clear_marks_button)
         top_bar.addWidget(self.calibrate_button)
         top_bar.addWidget(self.activate_cut_button)
+        top_bar.addWidget(self.send_projection_button)
         top_bar.addWidget(self.heatmap_button)
         top_bar.addWidget(self.symmetrize_button)
         top_bar.addWidget(self.rebin_button)
