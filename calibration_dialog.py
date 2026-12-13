@@ -88,14 +88,15 @@ class CalibrationDialog(QDialog):
 
     def _on_load_file(self, path=None):
         """Fill the fields from a file: either a plain coefficients file
-        (one number per line), or an efficiency saved by this program.
+        (one number per line; two numbers are a linear calibration, three a
+        quadratic one), or an efficiency saved by this program.
 
         The second matters because it is the only place an energy
         calibration the program produced is ever written down. A saved
         efficiency records the exact calibration it was made under, kind
         included, so loading one sets the linear/quadratic choice as well as
-        the numbers -- a plain coefficients file cannot say which it is and
-        still relies on the choice made above.
+        the numbers -- a plain coefficients file says its kind by how many
+        numbers it holds.
 
         `path` skips the file dialog, which is how the tests reach this.
         """
@@ -124,14 +125,18 @@ class CalibrationDialog(QDialog):
             self._update_c_field_visibility()
             return
         try:
-            values = read_coefficients_file(path, quadratic=self._quadratic_radio.isChecked())
+            values = read_coefficients_file(path)
         except CalibrationFileError as exc:
             QMessageBox.warning(self, "Calibration", str(exc))
             return
+        quadratic = len(values) == 3
+        self._quadratic_radio.setChecked(quadratic)
+        self._linear_radio.setChecked(not quadratic)
         self._a_field.setText(str(values[0]))
         self._b_field.setText(str(values[1]))
-        if len(values) > 2:
+        if quadratic:
             self._c_field.setText(str(values[2]))
+        self._update_c_field_visibility()
 
     def _on_accept(self):
         try:

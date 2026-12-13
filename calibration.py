@@ -508,11 +508,11 @@ def residuals(calibration, channels, energies):
     return energies - np.array([calibration.apply(ch) for ch in channels])
 
 
-def read_coefficients_file(path, quadratic):
-    """Reads a and b (and c if `quadratic`) from `path`, one coefficient
-    per line, blank lines ignored. Raises CalibrationFileError on a
-    wrong line count, non-numeric content, or an unreadable file."""
-    expected = 3 if quadratic else 2
+def read_coefficients_file(path):
+    """Reads a, b (and c) from `path`, one coefficient per line, blank
+    lines ignored. Two numbers mean a linear calibration, three a
+    quadratic one: the count says the kind. Raises CalibrationFileError on
+    any other count, non-numeric content, or an unreadable file."""
     try:
         with open(path, "r", encoding="utf-8-sig") as f:
             lines = [line.strip() for line in f if line.strip()]
@@ -521,11 +521,10 @@ def read_coefficients_file(path, quadratic):
         raise CalibrationFileError(f"Could not read {path}: {reason}") from exc
     except UnicodeDecodeError as exc:
         raise CalibrationFileError(f"Could not read {path}: not a text file ({exc})") from exc
-    if len(lines) != expected:
-        kind_name = "quadratic" if quadratic else "linear"
+    if len(lines) not in (2, 3):
         raise CalibrationFileError(
-            f"Expected {expected} coefficient(s) (one per line) for "
-            f"{kind_name} calibration, found {len(lines)} in {path}"
+            f"Expected 2 (linear) or 3 (quadratic) coefficients, one per "
+            f"line, found {len(lines)} in {path}"
         )
     try:
         values = [float(line) for line in lines]

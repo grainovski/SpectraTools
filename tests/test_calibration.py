@@ -104,21 +104,53 @@ def test_read_coefficients_file_linear(tmp_path):
     path = tmp_path / "cal.txt"
     path.write_text("10.5\n0.487\n")
     from calibration import read_coefficients_file
-    assert read_coefficients_file(str(path), quadratic=False) == [10.5, 0.487]
+    assert read_coefficients_file(str(path)) == [10.5, 0.487]
 
 
 def test_read_coefficients_file_quadratic(tmp_path):
     path = tmp_path / "cal.txt"
     path.write_text("10.5\n0.487\n0.0002\n")
     from calibration import read_coefficients_file
-    assert read_coefficients_file(str(path), quadratic=True) == [10.5, 0.487, 0.0002]
+    assert read_coefficients_file(str(path)) == [10.5, 0.487, 0.0002]
+
+
+def test_read_coefficients_two_numbers_is_linear(tmp_path):
+    from calibration import read_coefficients_file
+    path = tmp_path / "cal.txt"
+    path.write_text("10.5\n0.487\n")
+    assert read_coefficients_file(str(path)) == [10.5, 0.487]
+
+
+def test_read_coefficients_three_numbers_is_quadratic(tmp_path):
+    from calibration import read_coefficients_file
+    path = tmp_path / "cal.txt"
+    path.write_text("10.5\n0.487\n0.0002\n")
+    assert read_coefficients_file(str(path)) == [10.5, 0.487, 0.0002]
+
+
+@pytest.mark.parametrize("text,count", [("1\n", 1), ("1\n2\n3\n4\n", 4)])
+def test_read_coefficients_one_or_four_numbers_raise(tmp_path, text, count):
+    from calibration import read_coefficients_file
+    path = tmp_path / "cal.txt"
+    path.write_text(text)
+    with pytest.raises(CalibrationFileError) as info:
+        read_coefficients_file(str(path))
+    assert f"found {count}" in str(info.value)
+    assert "2 (linear) or 3 (quadratic)" in str(info.value)
+
+
+def test_read_coefficients_crlf_bom_spaces_and_exponent(tmp_path):
+    from calibration import read_coefficients_file
+    path = tmp_path / "cal.txt"
+    path.write_bytes(b"\xef\xbb\xbf 1.5 \r\n2e-1\r\n-3.25E-07 \r\n")
+    assert read_coefficients_file(str(path)) == [1.5, 0.2, -3.25e-07]
 
 
 def test_read_coefficients_file_ignores_blank_lines(tmp_path):
     path = tmp_path / "cal.txt"
     path.write_text("10.5\n\n0.487\n\n")
     from calibration import read_coefficients_file
-    assert read_coefficients_file(str(path), quadratic=False) == [10.5, 0.487]
+    assert read_coefficients_file(str(path)) == [10.5, 0.487]
 
 
 def test_read_coefficients_file_wrong_count_raises(tmp_path):
@@ -126,7 +158,7 @@ def test_read_coefficients_file_wrong_count_raises(tmp_path):
     path.write_text("10.5\n")  # only 1 line, linear needs 2
     with pytest.raises(CalibrationFileError):
         from calibration import read_coefficients_file
-        read_coefficients_file(str(path), quadratic=False)
+        read_coefficients_file(str(path))
 
 
 def test_read_coefficients_file_non_numeric_raises(tmp_path):
@@ -134,20 +166,20 @@ def test_read_coefficients_file_non_numeric_raises(tmp_path):
     path.write_text("10.5\nnot-a-number\n")
     with pytest.raises(CalibrationFileError):
         from calibration import read_coefficients_file
-        read_coefficients_file(str(path), quadratic=False)
+        read_coefficients_file(str(path))
 
 
 def test_read_coefficients_file_missing_file_raises(tmp_path):
     with pytest.raises(CalibrationFileError):
         from calibration import read_coefficients_file
-        read_coefficients_file(str(tmp_path / "does_not_exist.txt"), quadratic=False)
+        read_coefficients_file(str(tmp_path / "does_not_exist.txt"))
 
 
 def test_read_coefficients_file_strips_utf8_bom(tmp_path):
     from calibration import read_coefficients_file
     path = tmp_path / "cal.txt"
     path.write_bytes("10.5\n0.487\n".encode("utf-8-sig"))
-    assert read_coefficients_file(str(path), quadratic=False) == [10.5, 0.487]
+    assert read_coefficients_file(str(path)) == [10.5, 0.487]
 
 
 def test_read_coefficients_file_non_utf8_raises(tmp_path):
@@ -156,7 +188,7 @@ def test_read_coefficients_file_non_utf8_raises(tmp_path):
     # A byte sequence that's invalid UTF-8 (0xFF is never valid in UTF-8).
     path.write_bytes(b"10.5\n\xff\xfe0.487\n")
     with pytest.raises(CalibrationFileError):
-        read_coefficients_file(str(path), quadratic=False)
+        read_coefficients_file(str(path))
 
 
 def test_rescaled_linear_calibration():
@@ -254,7 +286,7 @@ def test_read_coefficients_file_rejects_non_finite(tmp_path, text):
     path = tmp_path / "cal.txt"
     path.write_text(f"10.5\n{text}\n")
     with pytest.raises(CalibrationFileError, match="finite"):
-        read_coefficients_file(str(path), quadratic=False)
+        read_coefficients_file(str(path))
 
 
 # --- X3: calibrating from assigned peak energies (v4.0.0) --------------

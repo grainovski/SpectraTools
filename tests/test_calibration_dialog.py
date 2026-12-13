@@ -149,3 +149,20 @@ def test_cancelled_file_dialog_leaves_fields_unchanged(qapp, monkeypatch):
     dialog._a_field.setText("unchanged")
     dialog._on_load_file()
     assert dialog._a_field.text() == "unchanged"
+
+
+def test_load_sets_the_kind_from_the_count(qapp, tmp_path):
+    three = tmp_path / "three.txt"
+    three.write_text("10.5\n0.487\n0.0002\n")
+    two = tmp_path / "two.txt"
+    two.write_text("1.5\n0.25\n")
+
+    dialog = CalibrationDialog(None)
+    assert dialog._linear_radio.isChecked()
+    dialog._on_load_file(str(three))
+    assert dialog._quadratic_radio.isChecked()
+    assert float(dialog._c_field.text()) == 0.0002
+
+    dialog._on_load_file(str(two))
+    assert dialog._linear_radio.isChecked()
+    assert float(dialog._a_field.text()) == 1.5
