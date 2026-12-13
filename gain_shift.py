@@ -90,7 +90,7 @@ def reference_key(gain, mode=GAIN_PAIRS, first_path=None, sensitivity=None,
         sens = peak_search.DEFAULT_SENSITIVITY if sensitivity is None else sensitivity
         low = float(0.0 if cutoff is None else cutoff)
         return (FIRST_FILE, str(first_path), round(float(sens), 6), round(low, 6),
-                round(float(_x_cutoff(gain, low)), 6))
+                round(float(gain_match.x_cutoff(gain, low)), 6))
     return tuple((round(float(p.ch1), 6), round(float(p.ch0), 6))
                  for p in gain.pairs if p.included)
 
@@ -135,7 +135,7 @@ def first_file_reference(path, singles, gain, x_channel=1, y_channel=0,
     if singles is None:
         raise GainShiftError("file 1's singles are not sorted yet")
     n = int(nchan)
-    x_cutoff = _x_cutoff(gain, cutoff)
+    x_cutoff = gain_match.x_cutoff(gain, cutoff)
     found = {}
     for axis, channel, low in (("y", y_channel, float(cutoff)),
                                ("x", x_channel, x_cutoff)):
@@ -268,19 +268,12 @@ def measure_file(path, singles, gain, x_channel=1, y_channel=0,
     n = int(nchan)
     xs = _padded(singles[int(x_channel)], n)
     ys = _padded(singles[int(y_channel)], n)
-    x_cutoff = _x_cutoff(gain, cutoff)
+    x_cutoff = gain_match.x_cutoff(gain, cutoff)
     y = measure_axis(ys, reference.y, sensitivity, cutoff, n)
     x = measure_axis(xs, reference.x, sensitivity, x_cutoff, n)
     shift = FileShift(path=str(path), x=x, y=y, key=reference.key)
     shift.use = shift.ok
     return shift
-
-
-def _x_cutoff(gain, cutoff):
-    """Step 3's low-channel cutoff (CH0 channels) in CH1 channels, through
-    the inverse of the gain's straight-line part."""
-    a0, a1 = gain.coefficients[0], gain.coefficients[1]
-    return max(0.0, (float(cutoff) - a0) / a1) if a1 > 0 else 0.0
 
 
 def _padded(counts, nchan):

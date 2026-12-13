@@ -58,14 +58,16 @@ def test_anchor_moves_data_lines_onto_ch0():
     for q in anchored.anchor.pairs:
         assert min(abs(q.ch1 - c) for c in c1) < 1.0
     assert anchored.source == "S1 re-anchored to file 1"
-    assert anchored.pairs == p.pairs
+    assert anchored.pairs == p.pairs and anchored.pairs[0] is not p.pairs[0]
+    anchored.pairs[0].included = not anchored.pairs[0].included
+    assert anchored.pairs[0].included != p.pairs[0].included
 
 
 def test_anchor_needs_two_common_lines():
     p = _calibration()
     s1, s0, _c1 = _data([3300.0], areas=(40000.0,))
     anchored, why = G.anchor_to_data(p, s1, s0, 3.0, 300, NCHAN)
-    assert anchored is None and "at least 2" in why
+    assert anchored is None and "at least 2" in why and "found 1 in CH1" in why
 
 
 def test_anchor_round_trips_through_json():

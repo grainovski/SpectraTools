@@ -462,7 +462,7 @@ def test_session_shift_key_in_pairs_mode_is_the_legacy_key(first):
     s.shift_reference = S.FIRST_FILE
     s.shift_sensitivity, s.shift_cutoff = 4.0, 300.0
     assert s.shift_key() == S.reference_key(gain, S.FIRST_FILE, "a.root", 4.0, 300.0)
-    assert s.shift_key()[4] == pytest.approx(S._x_cutoff(gain, 300.0), abs=1e-6)
+    assert s.shift_key()[4] == pytest.approx(G.x_cutoff(gain, 300.0), abs=1e-6)
 
 
 # ---------------------------------------------------------- large windows

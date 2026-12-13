@@ -46,6 +46,7 @@ identity map both forms give back E exactly.
 import datetime
 import json
 import math
+import dataclasses
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -957,7 +958,7 @@ def gain_match(spectrum_ch1, spectrum_ch0, source_lines=None, order=None,
     return fit_gain(paired, order=order, source=source, nchan=nchan)
 
 
-def _x_cutoff(gain, cutoff):
+def x_cutoff(gain, cutoff):
     """A CH0-channel `cutoff` in CH1 channels, through the inverse of the
     gain's straight-line part (the same rule as gain_shift's)."""
     a0, a1 = gain.coefficients[0], gain.coefficients[1]
@@ -974,13 +975,16 @@ def anchor_to_data(gain, ch1_counts, ch0_counts, sensitivity, cutoff, nchan):
     position ratios, and the straight line A, ch0 = a0 + a1 * P(ch1), is
     fitted to the pairs it trusts. The result maps ch1 by A after P: its
     coefficients are a0 + a1*p0, a1*p1[, a1*p2], so every consumer of a
-    GainMatch uses it unchanged. Its covariance adds A's and P's, taken
-    as independent. `pairs` and `residuals` stay the calibration run's,
-    re-evaluated through the new map; `anchor` holds the data's lines.
+    GainMatch uses it unchanged. Its covariance is Ja covA Ja^T +
+    a1^2 covP: a conservative upper bound, because A is fitted to P(ch1)
+    so the two are anti-correlated and dropping the cross term overstates
+    the errors. `pairs` (copies) and `residuals` stay the calibration
+    run's, re-evaluated through the new map; `anchor` holds the data's
+    lines.
     """
     try:
         peaks1 = [p for p in find_peaks(ch1_counts, sensitivity)
-                  if p.centroid >= _x_cutoff(gain, cutoff)]
+                  if p.centroid >= x_cutoff(gain, cutoff)]
         peaks0 = [p for p in find_peaks(ch0_counts, sensitivity)
                   if p.centroid >= float(cutoff)]
     except GainMatchError as exc:
@@ -989,11 +993,14 @@ def anchor_to_data(gain, ch1_counts, ch0_counts, sensitivity, cutoff, nchan):
     mapped = [replace(p, centroid=float(gain.map(p.centroid)),
                       centroid_err=p.centroid_err * s,
                       fwhm=p.fwhm * s) for p, s in zip(peaks1, slopes)]
-    raw_of = {m.centroid: p for m, p in zip(mapped, peaks1)}
-    found = pair_peaks(mapped, peaks0, None) if len(mapped) >= 2 and len(peaks0) >= 2 else None
-    trusted = [] if found is None or not found.ok else [p for p in found.pairs if p.included]
+    centres = np.array([m.centroid for m in mapped])
+    if len(mapped) < 2 or len(peaks0) < 2:
+        return None, (f"re-anchoring needs at least 2 lines both detectors see "
+                      f"in file 1; found {len(mapped)} in CH1 and {len(peaks0)} in CH0")
+    found = pair_peaks(mapped, peaks0, None)
+    trusted = [] if not found.ok else [p for p in found.pairs if p.included]
     if len(trusted) < 2:
-        why = "" if found is None or found.ok else f" ({found.reason})"
+        why = "" if found.ok else f" ({found.reason})"
         return None, (f"re-anchoring needs at least 2 lines both detectors see "
                       f"in file 1; found {len(trusted)}{why}")
     try:
@@ -1002,7 +1009,7 @@ def anchor_to_data(gain, ch1_counts, ch0_counts, sensitivity, cutoff, nchan):
         return None, f"re-anchoring: {exc}"
     pairs = []
     for m in trusted:
-        raw = raw_of[m.ch1]
+        raw = peaks1[int(np.argmin(np.abs(centres - m.ch1)))]
         pairs.append(replace(m, ch1=raw.centroid, ch1_err=raw.centroid_err,
                              fwhm1=raw.fwhm))
     a0, a1 = line.coefficients
@@ -1014,7 +1021,8 @@ def anchor_to_data(gain, ch1_counts, ch0_counts, sensitivity, cutoff, nchan):
     ja[0] = (1.0, p[0])
     ja[1:, 1] = p[1:]
     covariance = ja @ line.covariance @ ja.T + a1 ** 2 * gain.covariance
-    anchored = GainMatch(coefficients, pairs=gain.pairs, covariance=covariance,
+    anchored = GainMatch(coefficients, pairs=[dataclasses.replace(q) for q in gain.pairs],
+                         covariance=covariance,
                          source=f"{gain.source or 'gain match'} re-anchored to file 1",
                          nchan=nchan,
                          anchor=Anchor(list(line.coefficients), pairs, line.rms))
