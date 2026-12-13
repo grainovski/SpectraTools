@@ -192,3 +192,29 @@ def test_save_refuses_invalid_fields(qapp, tmp_path, monkeypatch):
         dialog._on_save_file(str(path))
         assert not path.exists()
     assert len(warnings) == 2
+
+
+def test_save_to_a_directory_warns_and_raises_nothing(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
+    dialog = CalibrationDialog(None)
+    dialog._a_field.setText("1")
+    dialog._b_field.setText("2")
+    dialog._on_save_file(str(tmp_path))
+    assert len(warnings) == 1
+    assert str(tmp_path) in warnings[0][2]
+
+
+import os
+
+import pytest
+
+
+@pytest.mark.parametrize("given, expected", [
+    ("d/a.spe (2)", os.path.join("d", "a_calibration.txt")),
+    ("d/gg.mtx", os.path.join("d", "gg_calibration.txt")),
+])
+def test_calibration_default_path_helper(given, expected):
+    from calibration_view import CalibrationViewMixin
+    assert CalibrationViewMixin._calibration_path_for(given) == expected

@@ -178,10 +178,10 @@ class CalibrationDialog(QDialog):
                 return
         try:
             write_coefficients_file(path, calibration)
-        except OSError as exc:
+        except Exception as exc:  # a slot must not let anything escape
             QMessageBox.warning(
                 self, "Calibration",
-                f"Could not write {path}: {exc.strerror or exc}")
+                f"Could not write {path}: {getattr(exc, 'strerror', None) or exc}")
 
     def _on_accept(self):
         calibration = self._calibration_from_fields()
