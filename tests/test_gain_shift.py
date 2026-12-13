@@ -117,6 +117,48 @@ def test_the_reference_key_follows_the_included_pairs(first):
         gain.pairs[0].included = True
 
 
+def _other_source_gain():
+    """A gain match whose lines are absent from the data files."""
+    c0 = [2000.0, 5000.0, 8000.0]
+    rng = np.random.default_rng(7)
+    f0 = 50.0 * np.sqrt(np.asarray(c0) / 2700.0)
+    areas = AREAS[:len(c0)]
+    ch0 = _spectrum(c0, f0, areas, rng)
+    ch1 = _spectrum(_ch1_of(c0), f0 / 0.95, areas, rng)
+    return G.gain_match(ch1, ch0, order=1)
+
+
+def test_first_file_reference_tracks_without_the_gain_lines(first):
+    singles, _gain = first
+    gain = _other_source_gain()
+    later = _drifted()
+    bug = S.measure_file("later.root", later, gain, nchan=NCHAN, cutoff=300)
+    assert not bug.ok
+    ref = S.first_file_reference("first.root", singles, gain, nchan=NCHAN, cutoff=300)
+    shift = S.measure_file("later.root", later, gain, nchan=NCHAN, cutoff=300,
+                           reference=ref)
+    assert shift.ok and shift.key == ref.key
+    for axis, truth in ((shift.y, D0_TRUTH), (shift.x, D1_TRUTH)):
+        a, b = axis.shift.coefficients
+        assert b == pytest.approx(truth[1], abs=1e-3)
+        for p in axis.pairs:
+            assert axis.shift.map(p.ch1) == pytest.approx(truth[0] + truth[1] * p.ch1, abs=1.0)
+
+
+def test_first_file_key_differs_from_pairs_key(first):
+    _singles, gain = first
+    keys = [S.reference_key(gain),
+            S.reference_key(gain, S.FIRST_FILE, "a.root"),
+            S.reference_key(gain, S.FIRST_FILE, "b.root")]
+    assert len(set(keys)) == 3
+
+
+def test_first_file_reference_needs_singles(first):
+    _singles, gain = first
+    with pytest.raises(S.GainShiftError, match="not sorted"):
+        S.first_file_reference("a.root", None, gain, nchan=NCHAN)
+
+
 def test_composed_x_map_is_p_of_d():
     gain = G.GainMatch([1.5, 0.93, 2e-6])
     d = G.GainMatch([-4.0, 1.002])

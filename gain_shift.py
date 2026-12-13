@@ -57,13 +57,33 @@ class GainShiftError(ValueError):
 # ---------------------------------------------------------------- reference
 
 
-def reference_key(gain):
-    """What a measured shift depends on in step 3's gain match: the
-    included pairs' centroids. A different key means the shifts were
-    measured against other reference peaks and must be measured again.
-    None without a gain."""
+#: Where the tracking reference comes from: the gain match's included
+#: pairs (the lines both detectors see) or file 1's own peaks (needed when
+#: the gain match was made on another source than the data files).
+GAIN_PAIRS = "gain pairs"
+FIRST_FILE = "first file"
+
+
+@dataclasses.dataclass
+class Reference:
+    """The peaks later files are measured against, per detector (x = CH1,
+    y = CH0), with the key that says what they were taken from."""
+
+    mode: str
+    key: tuple
+    x: list
+    y: list
+
+
+def reference_key(gain, mode=GAIN_PAIRS, first_path=None):
+    """What a measured shift depends on: in GAIN_PAIRS mode the included
+    pairs' centroids of step 3's gain match, in FIRST_FILE mode file 1's
+    path. A different key means the shifts were measured against other
+    reference peaks and must be measured again. None without a gain."""
     if gain is None:
         return None
+    if mode == FIRST_FILE:
+        return (FIRST_FILE, str(first_path))
     return tuple((round(float(p.ch1), 6), round(float(p.ch0), 6))
                  for p in gain.pairs if p.included)
 
@@ -88,6 +108,40 @@ def reference_peaks(gain, axis):
             area=float(a) if math.isfinite(a) else 1.0,
             area_err=float("nan")))
     return sorted(out, key=lambda q: q.centroid)
+
+
+def pairs_reference(gain):
+    """Reference of the gain match's included pairs."""
+    return Reference(GAIN_PAIRS, reference_key(gain),
+                     reference_peaks(gain, "x"), reference_peaks(gain, "y"))
+
+
+def first_file_reference(path, singles, gain, x_channel=1, y_channel=0,
+                         nchan=gain_match.DEFAULT_NCHAN,
+                         sensitivity=peak_search.DEFAULT_SENSITIVITY, cutoff=0.0):
+    """Reference of file 1's own peaks, found in its `singles` above the
+    cutoffs (the X cutoff carried through the gain's straight-line part,
+    as measure_file does)."""
+    if singles is None:
+        raise GainShiftError("file 1's singles are not sorted yet")
+    n = int(nchan)
+    a0, a1 = gain.coefficients[0], gain.coefficients[1]
+    x_cutoff = max(0.0, (float(cutoff) - a0) / a1) if a1 > 0 else 0.0
+    found = {}
+    for axis, channel, low in (("y", y_channel, float(cutoff)),
+                               ("x", x_channel, x_cutoff)):
+        try:
+            peaks = gain_match.find_peaks(_padded(singles[int(channel)], n), sensitivity)
+        except gain_match.GainMatchError as exc:
+            raise GainShiftError(f"file 1, {axis.upper()} detector: {exc}") from exc
+        found[axis] = sorted((p for p in peaks if p.centroid >= low),
+                             key=lambda q: q.centroid)
+        if len(found[axis]) < 2:
+            raise GainShiftError(
+                f"file 1 shows only {len(found[axis])} peak(s) above channel "
+                f"{low:g} in the {axis.upper()} detector; at least two are needed")
+    return Reference(FIRST_FILE, reference_key(gain, FIRST_FILE, path),
+                     found["x"], found["y"])
 
 
 # ---------------------------------------------------------------- measuring
@@ -166,8 +220,8 @@ def measure_axis(spectrum, reference, sensitivity=peak_search.DEFAULT_SENSITIVIT
     the pairs the matcher trusts are fitted; a doubted one is kept,
     unticked, for the table. Returns an AxisShift."""
     if len(reference) < 2:
-        return AxisShift(reason=(f"{len(reference)} reference line(s); at least "
-                                 f"two included pairs are needed in step 3"))
+        return AxisShift(reason=(f"{len(reference)} reference line(s); "
+                                 f"at least two reference lines are needed"))
     try:
         found = gain_match.find_peaks(spectrum, sensitivity)
     except gain_match.GainMatchError as exc:
@@ -190,22 +244,26 @@ def measure_axis(spectrum, reference, sensitivity=peak_search.DEFAULT_SENSITIVIT
 
 def measure_file(path, singles, gain, x_channel=1, y_channel=0,
                  nchan=gain_match.DEFAULT_NCHAN,
-                 sensitivity=peak_search.DEFAULT_SENSITIVITY, cutoff=0.0):
+                 sensitivity=peak_search.DEFAULT_SENSITIVITY, cutoff=0.0,
+                 reference=None):
     """FileShift of one later file from its `singles` ({channel:
     counts}), against step 3's `gain`. `cutoff` is step 3's low-channel
     cutoff in CH0 channels; on X it is carried to CH1 channels through
-    the inverse of the gain's straight-line part."""
+    the inverse of the gain's straight-line part. `reference` (a Reference)
+    defaults to the gain match's pairs."""
     if gain is None:
         raise GainShiftError("Gain shifts are measured against step 3's gain "
                              "match; there is none.")
+    if reference is None:
+        reference = pairs_reference(gain)
     n = int(nchan)
     xs = _padded(singles[int(x_channel)], n)
     ys = _padded(singles[int(y_channel)], n)
     a0, a1 = gain.coefficients[0], gain.coefficients[1]
     x_cutoff = max(0.0, (float(cutoff) - a0) / a1) if a1 > 0 else 0.0
-    y = measure_axis(ys, reference_peaks(gain, "y"), sensitivity, cutoff, n)
-    x = measure_axis(xs, reference_peaks(gain, "x"), sensitivity, x_cutoff, n)
-    shift = FileShift(path=str(path), x=x, y=y, key=reference_key(gain))
+    y = measure_axis(ys, reference.y, sensitivity, cutoff, n)
+    x = measure_axis(xs, reference.x, sensitivity, x_cutoff, n)
+    shift = FileShift(path=str(path), x=x, y=y, key=reference.key)
     shift.use = shift.ok
     return shift
 
