@@ -482,6 +482,9 @@ def _meta(session, outcome, compression, compression_y=None):
         "dropped": {"prompt": int(outcome.prompt.dropped),
                     "random": int(outcome.random.dropped)},
     }
+    anchor = _anchor_meta(s, x_name, y_name)
+    if anchor is not None:
+        meta["gain_anchor"] = anchor
     if len(outcome.per_file) > 1:
         # Several files: the totals above are their sums; each file with
         # its own counts and dither seeds. source_run is the first file,
@@ -492,6 +495,39 @@ def _meta(session, outcome, compression, compression_y=None):
         # file's scales; the per-file maps are in input_files.
         meta["gain_shift_tracking"] = bool(s.track_gain_shift and not s.gain_skipped)
     return meta
+
+
+def _anchor_meta(session, x_name, y_name):
+    """The re-anchoring of a calibration-run gain match (7.4.1) as JSON
+    metadata, or None when the gain carries none (or is skipped):
+    A's two coefficients, its rms, the file-1 lines it was fitted to
+    (raw X centroid, Y centroid) and a one-line description. The
+    "gain_coefficients" are already the map A after P."""
+    s = session
+    g = None if s.gain_skipped else s.gain
+    a = getattr(g, "anchor", None)
+    if a is None:
+        return None
+    a0, a1 = (float(c) for c in a.coefficients)
+    n = len(a.pairs)
+    rms = float(a.rms)
+    return {
+        "description": (f"re-anchored to file 1: {y_name} = {a0!r} + {a1!r} * "
+                        f"P({x_name}) at {n} lines"),
+        "coefficients": [a0, a1],
+        "rms": rms if np.isfinite(rms) else None,
+        "n_lines": n,
+        "lines": [[float(q.ch1), float(q.ch0)] for q in a.pairs],
+    }
+
+
+def anchor_sentence(meta):
+    """The meta's re-anchoring as the sort log's line, or None."""
+    a = meta.get("gain_anchor")
+    if not isinstance(a, dict):
+        return None
+    rms = "" if a.get("rms") is None else f" (rms {a['rms']:.6g} channels)"
+    return f"{a['description']}{rms}; the coefficients above are A after P"
 
 
 def _write_atomically(path, write):
@@ -843,6 +879,11 @@ def sort_log_text(session, outcome, choice, when=None):
             add(f"  reduced chi2: {g.reduced_chi2:.6g}")
         if getattr(g, "source", None):
             add(f"  source: {g.source}")
+        anchored = anchor_sentence(m)
+        if anchored:
+            add(f"  {anchored}")
+            for ch1, ch0 in m["gain_anchor"]["lines"]:
+                add(f"    file 1 line: {x_name} {ch1:.4f} -> {y_name} {ch0:.4f}")
         pairs = list(getattr(g, "pairs", []) or [])
         n_in = sum(1 for p in pairs if p.included)
         add(f"  peak pairs: {len(pairs)} ({n_in} included in the fit); "

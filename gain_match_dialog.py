@@ -259,6 +259,73 @@ def _fmt(value, digits=1):
     return f"{value:.{digits}f}"
 
 
+def _terms(coefficients):
+    """The polynomial's right-hand side, ``a + b ch1 + c ch1^2``."""
+    return " ".join(
+        f"{'+' if c >= 0 and k else ''}{c:.6g}{'' if k == 0 else ' ch1' if k == 1 else ' ch1^2'}"
+        for k, c in enumerate(coefficients))
+
+
+#: What anchor_to_data appends to the source of a re-anchored map.
+ANCHOR_SUFFIX = " re-anchored to file 1"
+
+
+def unanchored(gain, nchan):
+    """The calibration-run map P a re-anchored `gain` (A after P) was made
+    from; `gain` itself when it carries no anchor.
+
+    P is refitted from the gain's own pairs, which are the calibration
+    run's (anchor_to_data copies them unchanged), at the gain's order: the
+    same fit that made P. Only when they cannot be fitted (too few
+    included) is A inverted instead, p = (c - a0) / a1 term by term, with
+    the covariance divided by a1^2 -- an upper bound, because it still
+    holds A's own share."""
+    if gain is None or gain.anchor is None:
+        return gain
+    source = gain.source or ""
+    if source.endswith(ANCHOR_SUFFIX):
+        source = source[:-len(ANCHOR_SUFFIX)]
+    try:
+        return gain_match.fit_gain([dataclasses.replace(p) for p in gain.pairs],
+                                   order=gain.order, source=source or None,
+                                   nchan=int(nchan))
+    except gain_match.GainMatchError:
+        pass
+    a0, a1 = (float(c) for c in gain.anchor.coefficients)
+    p = np.asarray(gain.coefficients, dtype=float) / a1
+    p[0] -= a0 / a1
+    base = gain_match.GainMatch(p, pairs=[dataclasses.replace(q) for q in gain.pairs],
+                                covariance=np.asarray(gain.covariance) / a1 ** 2,
+                                source=source or None, nchan=int(nchan))
+    if base.pairs:
+        x = np.array([q.ch1 for q in base.pairs], dtype=float)
+        y = np.array([q.ch0 for q in base.pairs], dtype=float)
+        base.residuals = (y - base.map(x)).tolist()
+        used = np.array([q.included for q in base.pairs], dtype=bool)
+        if used.any():
+            base.rms = float(np.sqrt(np.mean(np.asarray(base.residuals)[used] ** 2)))
+    return base
+
+
+class _AnchorWait:
+    """A flow's wait for the dialog's re-anchoring flow to end (Find and
+    pair peaks and a calibration run's sort end only once the map they
+    lead to is anchored). Has start_wait, so a flow may yield it."""
+
+    def __init__(self, dialog):
+        self.dialog = dialog
+
+    def __repr__(self):
+        return "<wait for re-anchoring>"
+
+    def start_wait(self, resume):
+        flow = self.dialog._anchor_flow
+        if flow is None or flow.done:
+            resume(True)
+        else:
+            self.dialog._anchor_waiters.append(resume)
+
+
 # ------------------------------------------------------------------ dialog
 
 
@@ -269,7 +336,10 @@ class GainMatchDialog(StepDialog):
     ``exclude_values``, ``nchan`` and ``x_channel`` / ``y_channel``;
     writes ``session.gain`` and ``session.gain_skipped``. The current
     fit is ``self.gain`` (None until there is one), its pairs
-    ``self.pairs``.
+    ``self.pairs``. With peaks from a calibration run and the anchor box
+    ticked (7.4.1) ``self.gain`` is that fit re-anchored to file 1's lines
+    (gain_match.anchor_to_data) and ``self.calibration_gain`` the fit
+    itself; otherwise the two are the same object.
     """
 
     #: Table columns.
@@ -279,7 +349,17 @@ class GainMatchDialog(StepDialog):
     def __init__(self, session, parent=None):
         super().__init__(session, step_title(3, "Gain Matching"), parent)
         self._theme = getattr(parent, "_theme", "light")
-        self.gain = None            # the current GainMatch
+        self.gain = None            # the current GainMatch (what the sort uses)
+        # 7.4.1: the fit of the pairs, never re-anchored. Equal to `gain`
+        # unless the map is re-anchored to file 1 (Calibration run with
+        # the anchor box ticked); the residuals, the table and the
+        # calibration run's overlay show this one.
+        self.calibration_gain = None
+        self.anchor_reason = None   # why the last re-anchoring failed
+        self._anchor_flow = None    # the running re-anchoring flow
+        self._anchor_waiters = []   # flows waiting for it (_AnchorWait)
+        self._anchor_generation = 0  # bumped by every request; stale results dropped
+        self._anchor_pending = False
         self.linear = None          # order-1 fit of the same pairs (guard b)
         self.extrapolation = None   # Extrapolation or None
         self.pairs = []             # GainPair list shown in the table
@@ -347,6 +427,21 @@ class GainMatchDialog(StepDialog):
         self.peak_source_label = QLabel("")
         self.peak_source_label.setWordWrap(True)
         sl.addWidget(self.peak_source_label)
+        # 7.4.1: on by default (the user's choice); shown only with
+        # Calibration run, where the run's gains need not be the data's.
+        self.anchor_check = QCheckBox("Re-anchor the map to this run's own lines")
+        self.anchor_check.setChecked(True)
+        self.anchor_check.setToolTip(self._ch(
+            "The calibration run's detector gains need not be the data's. With "
+            "this ticked, the peaks both detectors show in file 1's singles "
+            "(this step's sensitivity and low-channel cutoff) are paired after "
+            "the calibration map P, and a straight line A, ch0 = a0 + a1 * "
+            "P(ch1), is fitted to them; the sort uses A after P. It needs at "
+            "least 2 such lines; with fewer the calibration map is used as it "
+            "is and the step says why."))
+        self.anchor_check.setVisible(False)
+        self.anchor_check.toggled.connect(self._on_anchor_toggled)
+        sl.addWidget(self.anchor_check)
         top.addWidget(source_box, 1)
         self.this_run_radio.toggled.connect(self._on_peak_source_toggled)
         self.load_sdata_button.clicked.connect(self._on_load_sdata_clicked)
@@ -546,6 +641,9 @@ class GainMatchDialog(StepDialog):
             s.gain = None
             s.gain_skipped = True
             return None
+        if self._anchor_pending:
+            return ("The map is still being re-anchored to file 1's lines; "
+                    "wait for it to finish.")
         if self.gain is None:
             why = self.fit_error or (
                 f"The peaks could not be paired: {self.pair_reason}"
@@ -613,9 +711,8 @@ class GainMatchDialog(StepDialog):
                 "singles (this step's sensitivity and low-channel cutoff). Each "
                 "later file's singles are searched for them, and a straight line "
                 "per detector puts that file onto file 1's CH0 and CH1 scales "
-                "before the calibration run's gain match is applied. File 1 "
-                "itself is assumed to share the calibration run's detector "
-                "gains; nothing checks that.")
+                "before the calibration run's gain match is applied. "
+                + self.file1_tie_text())
         else:
             text = (
                 "The gain match above is made on the first file. With tracking on, "
@@ -624,6 +721,26 @@ class GainMatchDialog(StepDialog):
                 "CH0 and CH1 scales of the lines the gain match was made from (the "
                 "first file's with This run) before it is sorted.")
         return self._ch(text)
+
+    def file1_anchored(self):
+        """Whether the map in use is re-anchored to file 1's lines."""
+        return self.gain is not None and self.gain.anchor is not None
+
+    def file1_tie_text(self):
+        """How file 1 itself is tied to the calibration run's gain match
+        (7.4.1): by re-anchoring, or by assumption -- and why, when the
+        anchor box is ticked but no anchor was made."""
+        if self.file1_anchored():
+            n = len(self.gain.anchor.pairs)
+            return (f"File 1 itself is tied to the data by re-anchoring: the map "
+                    f"is re-anchored to {n} lines both detectors show in file 1.")
+        assumed = ("file 1 itself is assumed to share the calibration run's "
+                   "detector gains; nothing checks that.")
+        if self.anchor_check.isChecked() and self._anchor_pending:
+            return "Re-anchoring to file 1 is still running; until it ends " + assumed
+        if self.anchor_check.isChecked() and self.anchor_reason:
+            return f"Re-anchoring failed ({self.anchor_reason}), so " + assumed
+        return assumed[0].upper() + assumed[1:]
 
     def _track_text(self, n_more):
         files = "file 2" if n_more == 1 else f"files 2–{n_more + 1}"
@@ -726,8 +843,14 @@ class GainMatchDialog(StepDialog):
                    for v in (sh.x.largest_shift(), sh.y.largest_shift()) if v is not None]
         tail = (f"; largest shift at a line {max(largest):.1f} channels"
                 if largest else "")
-        onto = (" onto file 1's scales (file 1's own lines; file 1 is assumed to "
-                "share the calibration run's gains)" if first_file else "")
+        if not first_file:
+            onto = ""
+        elif self.file1_anchored():
+            onto = (" onto file 1's scales (file 1's own lines; file 1 is tied to "
+                    "the data by re-anchoring)")
+        else:
+            onto = (" onto file 1's scales (file 1's own lines; file 1 is assumed to "
+                    "share the calibration run's gains)")
         self.shift_status.setText(
             f"{used} of {len(shifts)} later file(s) will be corrected{onto}{tail}.")
 
@@ -735,8 +858,13 @@ class GainMatchDialog(StepDialog):
 
     def peak_spectra(self):
         """(CH1 counts, CH0 counts) the peaks come from, or None."""
-        if self.calibration_radio.isChecked() and self._calibration is not None:
+        if self._calibration_mode():
             return self._calibration
+        return self.file1_singles()
+
+    def file1_singles(self):
+        """(CH1 counts, CH0 counts) of this run's (file 1's) singles, or
+        None when they are not sorted."""
         singles = self.session.singles
         if singles is None:
             return None
@@ -748,13 +876,124 @@ class GainMatchDialog(StepDialog):
         n = int(self.session.nchan)
         return _padded(ch1, n), _padded(ch0, n)
 
+    def _calibration_mode(self):
+        """The peaks come from a loaded calibration run."""
+        return self.calibration_radio.isChecked() and self._calibration is not None
+
+    def overlay_gain(self):
+        """The map to draw peak_spectra()'s CH1 with: the calibration run's
+        own fit for a calibration run's spectra, else the map in use."""
+        return self.calibration_gain if self._calibration_mode() else self.gain
+
     def _on_peak_source_toggled(self, _checked):
-        self._update_peak_source_label()
-        self._update_buttons()
-        self._redraw()
-        self._refresh_windows()
-        # The tracking reference follows the peak source (7.4.1).
-        self._guarded_shift_status()
+        try:
+            self._update_peak_source_label()
+            # The map follows the peak source (7.4.1): re-anchored with
+            # Calibration run and the box ticked, else the fit itself.
+            self._reanchor()
+            self._refresh()
+        except Exception as exc:   # noqa: BLE001 -- shown to the user
+            self._show_error(exc)
+
+    def _on_anchor_toggled(self, _checked):
+        try:
+            self._reanchor()
+            self._refresh()
+        except Exception as exc:   # noqa: BLE001 -- shown to the user
+            self._show_error(exc)
+
+    def _show_error(self, exc):
+        QMessageBox.warning(self, "Gain Matching", f"{type(exc).__name__}: {exc}")
+
+    # ------------------------------------------------- re-anchoring (7.4.1)
+
+    def _anchor_wanted(self):
+        """Re-anchor: peaks from a calibration run and the box ticked."""
+        return self._calibration_mode() and self.anchor_check.isChecked()
+
+    def _reanchor(self):
+        """Set self.gain from self.calibration_gain: re-anchored to file
+        1's lines (gain_match.anchor_to_data, on a worker) when wanted,
+        else the fit itself. Called after every change of the fit, the
+        peak source or the box. While the job runs self.gain is None, so
+        nothing can take the un-anchored map for the anchored one. One
+        re-anchoring flow at a time: a request while it runs makes it
+        start again with the new fit. Returns that flow, or None."""
+        self._anchor_generation += 1
+        if self.calibration_gain is None or not self._anchor_wanted():
+            self._anchor_pending = False
+            self.anchor_reason = None
+            self.gain = self.calibration_gain
+            return None
+        self._anchor_pending = True
+        self.anchor_reason = None
+        self.gain = None
+        if self._anchor_flow is not None and not self._anchor_flow.done:
+            return self._anchor_flow
+        self._anchor_flow = None
+        flow = start_flow(self._anchor_job_flow(), on_done=self._anchor_flow_done,
+                          error_parent=self, error_title="Gain Matching")
+        if not flow.done:
+            self._anchor_flow = flow
+        return flow
+
+    def _anchor_job_flow(self):
+        while True:
+            generation = self._anchor_generation
+            base = self.calibration_gain
+            if base is None or not self._anchor_wanted():
+                return False        # _reanchor has set the gain already
+            spectra = self.file1_singles()
+            if spectra is None:
+                self._apply_anchor(base, None, "file 1's singles are not sorted yet")
+                return False
+            ch1, ch0 = spectra
+            sensitivity = float(self.sensitivity.value())
+            cutoff = float(self.cutoff.value())
+            nchan = int(self.session.nchan)
+
+            def work(_progress, base=base, ch1=ch1, ch0=ch0):
+                return gain_match.anchor_to_data(base, ch1, ch0, sensitivity,
+                                                 cutoff, nchan)
+
+            outcome, error = yield from progress_job(
+                self, "Gain Matching", "Re-anchoring the map to file 1's lines...",
+                work)
+            if generation != self._anchor_generation:
+                continue            # the fit or the choice changed meanwhile
+            if error:
+                self._apply_anchor(base, None, error)
+                return False
+            anchored, why = outcome
+            self._apply_anchor(base, anchored, why)
+            return anchored is not None
+
+    def _apply_anchor(self, base, anchored, reason):
+        """Use `anchored`, or `base` (the calibration fit) with `reason`."""
+        self._anchor_pending = False
+        if anchored is not None:
+            self.gain = anchored
+            self.anchor_reason = None
+        else:
+            self.gain = base
+            self.anchor_reason = reason or "re-anchoring failed"
+            self.status.setText(
+                f"The map is not re-anchored to file 1 ({self.anchor_reason}); "
+                f"the calibration run's map is used as it is.")
+        self._refresh()
+
+    def _anchor_flow_done(self, flow):
+        if flow is self._anchor_flow or self._anchor_flow is None:
+            self._anchor_flow = None
+        if flow.error is not None and self._anchor_pending:
+            # The exception is shown by start_flow; the map falls back.
+            self._anchor_pending = False
+            self.gain = self.calibration_gain
+            self.anchor_reason = f"{type(flow.error).__name__}: {flow.error}"
+            self._refresh()
+        waiters, self._anchor_waiters = self._anchor_waiters, []
+        for resume in waiters:
+            resume(True)
 
     def _update_peak_source_label(self):
         if self.calibration_radio.isChecked() and self._calibration is not None:
@@ -764,16 +1003,21 @@ class GainMatchDialog(StepDialog):
         else:
             text = "In use: this run's singles."
         self.peak_source_label.setText(text)
+        self.anchor_check.setVisible(self.calibration_radio.isChecked())
 
     def _set_calibration(self, ch1, ch0, description):
         n = max(int(self.session.nchan), len(ch1), len(ch0))
         self._calibration = (_padded(ch1, n), _padded(ch0, n))
         self.source_description = description
         self.calibration_radio.setEnabled(True)
-        self.calibration_radio.setChecked(True)
-        self._update_peak_source_label()
-        self._update_buttons()
-        self._redraw()
+        if self.calibration_radio.isChecked():
+            # Already checked, so no toggled: a new calibration run
+            # re-anchors here (7.4.1).
+            self._update_peak_source_label()
+            self._reanchor()
+            self._refresh()
+        else:
+            self.calibration_radio.setChecked(True)   # toggled re-anchors
 
     def _on_load_sdata_clicked(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -821,9 +1065,11 @@ class GainMatchDialog(StepDialog):
         if error:
             self.status.setText(f"The calibration run could not be read: {error}")
             return False
+        # Status first: a re-anchoring failure below replaces it.
+        self.status.setText("Calibration run sorted. Press Find and pair peaks.")
         self._set_calibration(singles[s.x_channel], singles[s.y_channel],
                               f"calibration run {os.path.basename(path)}")
-        self.status.setText("Calibration run sorted. Press Find and pair peaks.")
+        yield _AnchorWait(self)
         return True
 
     def _on_load_spectra_clicked(self):
@@ -847,10 +1093,11 @@ class GainMatchDialog(StepDialog):
         except (ParseError, OSError) as exc:
             self.status.setText(f"The spectrum could not be read: {exc}")
             return False
+        # Status first: a re-anchoring failure below replaces it.
+        self.status.setText("Calibration spectra loaded. Press Find and pair peaks.")
         self._set_calibration(
             ch1, ch0, self._ch(f"spectra {os.path.basename(ch1_path)} (CH1) and "
                                f"{os.path.basename(ch0_path)} (CH0)"))
-        self.status.setText("Calibration spectra loaded. Press Find and pair peaks.")
         return True
 
     # ------------------------------------------------------------ source
@@ -901,6 +1148,9 @@ class GainMatchDialog(StepDialog):
                           error_title="Gain Matching")
 
     def _find_and_pair_flow(self):
+        # A re-anchoring job still running (a calibration run just loaded)
+        # would refuse this one: one job at a time.
+        yield _AnchorWait(self)
         spectra = self.peak_spectra()
         if spectra is None:
             self.status.setText("There are no singles to find peaks in.")
@@ -930,6 +1180,9 @@ class GainMatchDialog(StepDialog):
             return False
         self.set_pairs(paired.pairs, note=paired.note, counts=(len(p1), len(p0)),
                         method=paired.method)
+        # With a calibration run the fit is re-anchored on a worker; this
+        # flow ends when the map it leads to is ready (7.4.1).
+        yield _AnchorWait(self)
         return True
 
     def set_pairs(self, pairs, reason=None, note=None, counts=None, method=None):
@@ -937,6 +1190,7 @@ class GainMatchDialog(StepDialog):
         self.pairs = [dataclasses.replace(p) for p in pairs]
         self.pair_reason = reason
         self.gain = None
+        self.calibration_gain = None
         self.linear = None
         self.extrapolation = None
         self.fit_error = None
@@ -1029,9 +1283,12 @@ class GainMatchDialog(StepDialog):
 
     def refit(self):
         """Fit the included pairs at the selected order, and the order-1
-        comparison for guard (b). Called on every change."""
+        comparison for guard (b), then re-anchor the fit when wanted
+        (7.4.1). Called on every change. Returns the re-anchoring flow, or
+        None when there is none to wait for."""
         self._update_order_availability()
         self.gain = None
+        self.calibration_gain = None
         self.linear = None
         self.extrapolation = None
         self.fit_error = None
@@ -1040,27 +1297,36 @@ class GainMatchDialog(StepDialog):
             pairs = [dataclasses.replace(p) for p in self.pairs]
             nchan = int(self.session.nchan)
             try:
-                self.gain = gain_match.fit_gain(pairs, order=self.selected_order(),
-                                                source=source, nchan=nchan)
+                self.calibration_gain = gain_match.fit_gain(
+                    pairs, order=self.selected_order(), source=source, nchan=nchan)
             except gain_match.GainMatchError as exc:
                 self.fit_error = str(exc)
-            if self.gain is not None and self.gain.order == 2:
+            if self.calibration_gain is not None and self.calibration_gain.order == 2:
                 try:
                     self.linear = gain_match.fit_gain(pairs, order=1, nchan=nchan)
                 except gain_match.GainMatchError:
                     self.linear = None
                 self.extrapolation = extrapolation_check(
-                    self.gain, self.linear, self.pairs, nchan)
+                    self.calibration_gain, self.linear, self.pairs, nchan)
+        flow = self._reanchor()
         self._refresh()
+        return None if flow is None or flow.done else flow
 
-    def _show_gain(self, gain, note=""):
+    def _show_gain(self, gain, note="", anchor=False):
         """Show a gain that was not fitted here (loaded, or from the
-        session) exactly as it is, with its stored pairs and ticks."""
+        session) exactly as it is, with its stored pairs and ticks. A
+        re-anchored gain shows the calibration fit it was made from
+        (unanchored) beside it. With `anchor` (Load coefficients...) and
+        the peaks from a calibration run, the loaded map is re-anchored
+        to file 1 like a fitted one -- or used un-anchored with the box
+        unticked; with This run it is used as it is (7.4.1)."""
         self.pairs = [dataclasses.replace(p) for p in gain.pairs]
         self.pair_reason = None
         self.fit_error = None
         self.found_peaks = None
+        self.calibration_gain = unanchored(gain, int(self.session.nchan))
         self.gain = gain
+        self.anchor_reason = None
         self.linear = None
         self.extrapolation = None
         if self.pairs:
@@ -1074,9 +1340,11 @@ class GainMatchDialog(StepDialog):
             except gain_match.GainMatchError:
                 self.linear = None
             self.extrapolation = extrapolation_check(
-                gain, self.linear, self.pairs, int(self.session.nchan))
+                self.calibration_gain, self.linear, self.pairs, int(self.session.nchan))
         if note:
             self.status.setText(note)
+        if anchor and self._calibration_mode():
+            self._reanchor()
         self._refresh()
 
     # ------------------------------------------------- save / load / skip
@@ -1115,7 +1383,8 @@ class GainMatchDialog(StepDialog):
             self.status.setText(str(exc))
             return False
         self.skip_check.setChecked(False)
-        self._show_gain(gain, note=f"Coefficients loaded from {os.path.basename(path)}.")
+        self._show_gain(gain, note=f"Coefficients loaded from {os.path.basename(path)}.",
+                        anchor=True)
         return True
 
     def _on_skip_toggled(self, checked):
@@ -1186,7 +1455,11 @@ class GainMatchDialog(StepDialog):
     def _fill_table(self):
         self._updating = True
         try:
-            residuals = self.gain.residuals if self.gain is not None else []
+            # The calibration fit's own residuals (7.4.1): the anchored
+            # map's, at the calibration run's pairs, would mostly show
+            # the gain drift between that run and the data.
+            fit = self.calibration_gain
+            residuals = fit.residuals if fit is not None else []
             self.table.setRowCount(len(self.pairs))
             for row, p in enumerate(self.pairs):
                 use = QTableWidgetItem("")
@@ -1207,7 +1480,7 @@ class GainMatchDialog(StepDialog):
             self._updating = False
 
     def _update_summary(self):
-        g = self.gain
+        g = self.calibration_gain
         covered = pair_range(self.pairs)
         range_text = ("no included pairs" if covered is None else
                       f"pairs cover {self._ch('CH1')} channels "
@@ -1220,14 +1493,13 @@ class GainMatchDialog(StepDialog):
                 text = (text + " " if text else "") + f"({range_text})"
             self.summary.setText(text)
         else:
-            terms = " ".join(
-                f"{'+' if c >= 0 and k else ''}{c:.6g}{'' if k == 0 else ' ch1' if k == 1 else ' ch1^2'}"
-                for k, c in enumerate(g.coefficients))
             chi = ("" if g.reduced_chi2 is None
                    else f", reduced chi2 {g.reduced_chi2:.3g}")
             rms = "" if not np.isfinite(g.rms) else f"rms {g.rms:.3g} ch{chi}; "
-            formula = self._ch(f"ch0 = {terms}")
-            self.summary.setText(f"{formula}   ({rms}{range_text})")
+            formula = self._ch(f"ch0 = {_terms(g.coefficients)}")
+            anchor = self.anchor_summary()
+            self.summary.setText(f"{formula}   ({rms}{range_text})"
+                                 + (f"\n{anchor}" if anchor else ""))
         x = self.extrapolation
         if x is not None and x.warn:
             self.extrapolation_label.setText(
@@ -1241,6 +1513,29 @@ class GainMatchDialog(StepDialog):
         else:
             self.extrapolation_label.setText("")
             self.extrapolation_label.setVisible(False)
+
+    def anchor_summary(self):
+        """The coefficients line's second line (7.4.1): the re-anchoring
+        A, its lines and rms, and the map the sort uses; or why there is
+        none while it is wanted; or "" with nothing to say."""
+        g = self.gain
+        if g is not None and g.anchor is not None:
+            a0, a1 = (float(c) for c in g.anchor.coefficients)
+            n = len(g.anchor.pairs)
+            rms = ("" if not np.isfinite(g.anchor.rms)
+                   else f", rms {g.anchor.rms:.3g} ch")
+            return self._ch(
+                f"Re-anchored to file 1 at {n} lines: ch0 = {a0:.6g} "
+                f"{'+' if a1 >= 0 else '-'} {abs(a1):.6g} * P(ch1){rms}. "
+                f"The sort uses ch0 = {_terms(g.coefficients)}.")
+        if not self._anchor_wanted():
+            return ""
+        if self._anchor_pending:
+            return "Re-anchoring the map to file 1's lines..."
+        if self.anchor_reason:
+            return (f"Not re-anchored ({self.anchor_reason}); the calibration "
+                    f"run's map is used as it is.")
+        return ""
 
     def extrapolation_warning_shown(self):
         """Whether guard (b)'s warning is on screen (isVisible needs a
@@ -1257,7 +1552,7 @@ class GainMatchDialog(StepDialog):
         for axes in (self.residual_axes, self.map_axes, self.overlay_axes):
             axes.clear()
             style_axes(axes, theme)
-        g = self.gain
+        g = self.calibration_gain
 
         # (1) residuals per pair; excluded ones hollow, so the evidence
         # for leaving them out stays visible.
@@ -1284,8 +1579,9 @@ class GainMatchDialog(StepDialog):
         if spectra is not None:
             ch1, ch0 = spectra
             ax.plot(np.arange(ch0.size), ch0, color="C0", lw=0.8, label=self._ch("CH0"))
-            if g is not None:
-                mx, my = mapped_histogram(g, ch1)
+            shown = self.overlay_gain()
+            if shown is not None:
+                mx, my = mapped_histogram(shown, ch1)
                 ax.plot(mx, my, color="C1", lw=0.8, label=self._ch("CH1 mapped"))
             ax.set_yscale("symlog", linthresh=1.0)
             ax.set_xlim(0, nchan - 1)

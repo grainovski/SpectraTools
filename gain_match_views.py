@@ -40,6 +40,8 @@ PICK_TOLERANCE_PX = 10
 
 INCLUDED_COLOR = "C2"
 EXCLUDED_COLOR = "C3"
+#: The file-1 lines a re-anchored map was anchored to, and that map (7.4.1).
+ANCHOR_COLOR = "C4"
 
 
 def draw_gain_map(ax, d):
@@ -48,9 +50,12 @@ def draw_gain_map(ax, d):
     dashed beyond it, the extrapolated range shaded, the order-1 fit
     dotted, and each pair numbered, filled when included and hollow when
     left out. Drawn the same in step 3's own panel and in the fit window.
+    The curve is the calibration fit P (d.calibration_gain); a map
+    re-anchored to file 1 (7.4.1) is drawn beside it, dash-dotted, with
+    the file-1 lines it was anchored to as open squares (not pickable).
     Returns the pair markers as (xs, ys, rows) for picking."""
     import gain_match_dialog
-    g = d.gain
+    g = d.calibration_gain
     nchan = int(d.session.nchan)
     x = np.arange(nchan, dtype=float)
     covered = gain_match_dialog.pair_range(d.pairs)
@@ -72,6 +77,14 @@ def draw_gain_map(ax, d):
                            label="extrapolated")
         if d.linear is not None:
             ax.plot(x, d.linear.map(x), ":", color="C1", lw=1, label="order 1")
+    anchored = d.gain
+    if anchored is not None and anchored.anchor is not None:
+        ax.plot(x, anchored.map(x), "-.", color=ANCHOR_COLOR, lw=1,
+                label="re-anchored to file 1")
+        lines = anchored.anchor.pairs
+        ax.plot([q.ch1 for q in lines], [q.ch0 for q in lines], "s", ms=8,
+                color=ANCHOR_COLOR, mfc="none", mew=1.5, ls="none",
+                label="file 1 anchor lines")
     mx, my, mrows = [], [], []
     for row, p in enumerate(d.pairs):
         color = INCLUDED_COLOR if p.included else EXCLUDED_COLOR
@@ -248,9 +261,10 @@ class SpectraWindow(_View):
         ax.set_title(d._ch("CH0 and gain-matched CH1, CH0 channels"), fontsize=10)
         ax.step(np.arange(ch0.size), ch0, where="mid", lw=0.7, color="C0",
                 label=d._ch("CH0"))
-        if d.gain is not None:
+        shown = d.overlay_gain()
+        if shown is not None:
             import gain_match_dialog
-            mx, my = gain_match_dialog.mapped_histogram(d.gain, ch1)
+            mx, my = gain_match_dialog.mapped_histogram(shown, ch1)
             ax.plot(mx, my, lw=0.7, color="C1", label=d._ch("CH1 mapped"))
         for p in d.pairs:
             if p.included:
@@ -291,7 +305,7 @@ class FitWindow(_View):
 
     def _draw(self):
         d = self.dialog
-        g = d.gain
+        g = d.calibration_gain     # its own residuals, as in step 3 (7.4.1)
         self._markers = {}
         for axes in (self.residual_axes, self.map_axes):
             axes.clear()

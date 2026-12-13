@@ -344,6 +344,7 @@ def calibration_dialog(tracked_dialog):
     assert wait_flow(dlg.find_and_pair()), dlg.status.text()
     dlg._set_order(1)
     dlg.refit()
+    settle()            # the re-anchoring to file 1 (7.4.1) runs on a worker
     assert dlg.gain is not None
     assert dlg.shift_reference_mode() == S.FIRST_FILE
     return dlg
@@ -382,11 +383,13 @@ def test_calibration_run_tracking_measures_against_file_1(calibration_dialog):
 def test_switching_peak_source_marks_shifts_stale(calibration_dialog):
     dlg = calibration_dialog
     dlg.this_run_radio.setChecked(True)
+    settle()
     assert dlg.shift_reference_mode() == S.GAIN_PAIRS
     dlg.track_check.setChecked(True)
     wait_flow(dlg.open_shift_dialog(exec_=False))
     assert dlg.unmeasured_files() == []
     dlg.calibration_radio.setChecked(True)
+    settle()            # re-anchored again
     assert dlg.unmeasured_files() == ["b.root", "c.root"]
     assert "not measured" in dlg.shift_status.text()
     problem = dlg.apply_to_session()

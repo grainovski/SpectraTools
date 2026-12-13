@@ -152,7 +152,8 @@ class GainShiftDialog(QDialog):
         self.setWindowModality(Qt.WindowModality.WindowModal)
         self.resize(1250, 800)
         layout = QVBoxLayout(self)
-        self.intro = QLabel(step_dialog._ch(_intro_text(step_dialog.shift_reference_mode())))
+        self.intro = QLabel(step_dialog._ch(_intro_text(
+            step_dialog.shift_reference_mode(), step_dialog.file1_tie_text())))
         self.intro.setWordWrap(True)
         layout.addWidget(self.intro)
         self.status = QLabel("")
@@ -393,9 +394,14 @@ class GainShiftDialog(QDialog):
         self.canvas.draw_idle()
 
 
-def _intro_text(mode):
+def _intro_text(mode, file1=None):
     """The window's intro for reference `mode` (gain_shift.GAIN_PAIRS or
-    FIRST_FILE)."""
+    FIRST_FILE). `file1` says how file 1 itself is tied to the
+    calibration run's gain match (GainMatchDialog.file1_tie_text, 7.4.1:
+    by re-anchoring, or assumed)."""
+    if file1 is None:
+        file1 = ("File 1 itself is assumed to share the calibration run's "
+                 "detector gains; nothing checks that.")
     tail = ("A positive shift means the line sits lower in that file than in "
             "the reference. A file whose lines cannot be found or paired is "
             "sorted uncorrected unless you remove it.")
@@ -407,8 +413,7 @@ def _intro_text(mode):
             "put onto file 1's scales before it is sorted: its peaks at those "
             "lines are found and a straight line per detector maps them onto "
             "where file 1 has them; then the calibration run's gain match is "
-            "applied. File 1 itself is assumed to share the calibration run's "
-            "detector gains; nothing checks that. " + tail)
+            "applied. " + file1 + " " + tail)
     return (
         "Each later file is put onto the scale of the gain match's lines "
         "before it is sorted (the first file's with This run): its CH0 and "
