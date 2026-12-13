@@ -439,6 +439,13 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
         self.activate_cut_button.setShortcut("Ctrl+Alt+C")
         self.activate_cut_button.clicked.connect(self._activate_cut)
 
+        self.send_projection_button = QPushButton("Send Projection")
+        self.send_projection_button.setToolTip(
+            "Add the projection shown (X or Y) to the main window as a "
+            "spectrum, with its variance and channel axis")
+        self.send_projection_button.clicked.connect(
+            lambda _checked=False: self._send_projection())
+
         self.clear_marks_button = QPushButton("Clear Marks")
         self.clear_marks_button.clicked.connect(self._clear_marks)
 
@@ -907,6 +914,25 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
         other = "y" if self.working_axis == "x" else "x"
         self.main_window._add_combined_spectrum(
             path, result, variance=variance, axis=self.channel_axes[other])
+
+    def _send_projection(self):
+        """Send Projection: the projection selected in the axis box goes to
+        the main window as a spectrum of its own, with the variance and the
+        channel axis it has here. Named like the projection shown in this
+        window -- path-shaped, so the only dot is the real extension (see
+        _activate_cut); a second send is suffixed by _add_combined_spectrum."""
+        try:
+            axis = self.working_axis
+            root, ext = os.path.splitext(self.path)
+            variance = self.projection_variances.get(axis)
+            self.main_window._add_combined_spectrum(
+                f"{root}_{axis}_projection{ext}",
+                np.array(self.projections[axis]),
+                variance=None if variance is None else np.array(variance),
+                axis=self.channel_axes[axis])
+        except Exception as exc:
+            QMessageBox.critical(self, "Send Projection",
+                                 f"{type(exc).__name__}: {exc}")
 
     def _binning_mismatch(self):
         """The reason Symmetrize refuses a matrix whose X and Y are binned

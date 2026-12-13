@@ -1528,3 +1528,74 @@ def test_a_gated_spectrum_takes_the_next_colour_on_the_ramp(qapp, restore_theme)
     assert all(
         s.color == next_color(s.color_index, "light") for s in main_window.spectra
     )
+
+
+def _small_matrix_panel(window, path="C:/runs/synthetic.mtx", variance=None, axes=None):
+    rng = np.random.default_rng(8)
+    m = rng.integers(1, 20, size=(64, 128))
+    return window._open_matrix_panel(path, matrix=m, variance=variance, axes=axes)
+
+
+def test_send_projection_adds_the_selected_axis(qapp):
+    window = MainWindow()
+    var = np.full((64, 128), 2.5)
+    panel = _small_matrix_panel(window, variance=var)
+    assert panel.send_projection_button.text() == "Send Projection"
+    panel.axis_selector.setCurrentIndex(1)
+    before = len(window.spectra)
+
+    panel.send_projection_button.click()
+
+    assert len(window.spectra) == before + 1
+    added = window.spectra[-1]
+    assert os.path.basename(added.path) == "synthetic_y_projection.mtx"
+    np.testing.assert_array_equal(added.data, panel.projections["y"])
+    np.testing.assert_array_equal(added.variance, panel.projection_variances["y"])
+    assert added.axis == panel.channel_axes["y"]
+    assert added.active is True
+
+
+def test_send_projection_without_variance_sends_none(qapp):
+    window = MainWindow()
+    panel = _small_matrix_panel(window)
+    panel._send_projection()
+    added = window.spectra[-1]
+    assert os.path.basename(added.path) == "synthetic_x_projection.mtx"
+    np.testing.assert_array_equal(added.data, panel.projections["x"])
+    assert added.variance is None
+
+
+def test_send_projection_of_a_rebinned_matrix_keeps_its_axis(qapp):
+    from channel_axis import ChannelAxis
+    window = MainWindow()
+    axes = (ChannelAxis(1.5, 4.0), ChannelAxis(0.5, 2.0))
+    panel = _small_matrix_panel(window, axes=axes)
+    panel._send_projection()
+    assert window.spectra[-1].axis == ChannelAxis(1.5, 4.0)
+    panel.axis_selector.setCurrentIndex(1)
+    panel._send_projection()
+    assert window.spectra[-1].axis == ChannelAxis(0.5, 2.0)
+
+
+def test_sending_twice_gets_a_suffix(qapp):
+    window = MainWindow()
+    panel = _small_matrix_panel(window)
+    panel._send_projection()
+    panel._send_projection()
+    first, second = window.spectra[-2:]
+    assert second.path == first.path + " (2)"
+    np.testing.assert_array_equal(second.data, first.data)
+
+
+def test_send_projection_reports_a_failure(qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    window = MainWindow()
+    panel = _small_matrix_panel(window)
+    shown = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a, **k: shown.append(a[2]))
+
+    def boom(*a, **k):
+        raise RuntimeError("no room")
+    monkeypatch.setattr(window, "_add_combined_spectrum", boom)
+    panel._send_projection()
+    assert shown and "no room" in shown[0]
