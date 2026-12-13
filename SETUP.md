@@ -22,7 +22,7 @@ cd SpectraTools
 ```
 
 That brings the application, the tests, the packaging scripts, the docs, and
-all 56 tags (`v1.0.0` … `v7.4.0`). The repository is the source of truth for
+all 57 tags (`v1.0.0` … `v7.4.1`). The repository is the source of truth for
 everything under version control.
 
 **`master` is not always the released state.** Work is sometimes committed
@@ -90,12 +90,12 @@ Verify:
 .venv/Scripts/python.exe -m pytest -q
 ```
 
-Expect **2808 collected, 0 failed** (as of 7.4.0). A smaller
+Expect **2877 collected, 0 failed** (as of 7.4.1). A smaller
 number that still passes is the failure to watch for: a missing optional
 dependency makes pytest skip whole files rather than error, so read the
 count, not the colour.
 
-Two of the 2808 may report as **skipped** rather than passed, and that is
+Two of the 2877 may report as **skipped** rather than passed, and that is
 normal. The decode-speed guard and its control compare `lc_codec.decode_row`
 against a frozen copy of the pre-optimization decoder in the same process
 and assert a ratio, which cancels machine speed. It cannot cancel machine
@@ -107,9 +107,12 @@ resolve the question, not that the decoder regressed.
 
 Twenty more skip, each naming what is missing, when the untracked
 CoMPASS run `Na22_261126_ANI_STEF_180/` (the full 600 s two-detector
-Na-22 run) is not at the repository root -- 2788 passed. One more skips
+Na-22 run) is not at the repository root -- 2857 passed. One more skips
 when the untracked Co-60 run `Co60_021226/` (its subrun file
-`UNFILTERED/SData_Co60_021226_1.root`) is not there. The tests read its
+`UNFILTERED/SData_Co60_021226_1.root`) is not there. Three more skip when
+the untracked runs `Ani_Stefan_Eu152_031226/` and
+`Ani_Stefan_Co60_031226_180/` (the 7.4.1 re-anchoring and tracking checks)
+are not there. The tests read its
 files under their original names (`RAW/SDataR_…`, `FILTERED/SDataF_…`,
 `UNFILTERED/SData_…`, `…_info.txt`), so a renamed file skips the tests that
 read it: renaming only the RAW file skips 3. The committed 30 s fixture
@@ -133,7 +136,7 @@ while iterating.
 `tests/test_view_kept_on_add.py` skip without `uproot` (`pytest.importorskip`), so a
 virtualenv predating v4.0.0 — when `uproot` was added to `requirements.txt`
 — silently collects 133 fewer tests and still reports all-passed. If the count
-comes out 133 short (2675 rather than 2808), that is this, and the fix is to re-run the install step above. Note
+comes out 133 short (2744 rather than 2877), that is this, and the fix is to re-run the install step above. Note
 the Windows build needs `uproot` too: `build.ps1` passes
 `--collect-all awkward_cpp`, which fails outright without it.
 

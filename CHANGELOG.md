@@ -4,7 +4,12 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
-## Unreleased -- 7.4.1
+## [7.4.1] - 2026-12-13
+
+A calibration run's gain match now fits the data it sorts: CH1's Co-60
+lines, 33-35 channels below CH0's on the Eu-152 map, land on CH0's after
+re-anchoring, and every later file is tracked again instead of failing.
+Tests: 2877 (was 2808).
 
 ### Added
 
@@ -56,6 +61,12 @@ when individual pieces of work happened.
   then the calibration run's gain match is applied. Changing the
   reference (peak source, sensitivity, cutoff) marks earlier measurements
   stale. With This run nothing changes.
+- **Back to step 3 keeps the calibration run.** Going Back to step 3
+  after a sort started the step afresh with This run selected, so the
+  tracking measurements went stale, Measure and review... looked for the
+  calibration source's lines again, and any refit dropped the
+  re-anchoring. Step 3 now comes back with the calibration run, the
+  re-anchor box, and the sensitivity and cutoff as they were last set.
 
 ## [7.4.0] - 2026-12-10
 
