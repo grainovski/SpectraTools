@@ -876,3 +876,21 @@ def test_send_summed_singles_button_uses_the_same_rule(qapp, tmp_path, runs, mon
                    for sp in sent)
         for a, b in zip(sent, calls[0]):
             np.testing.assert_array_equal(a[1], b[1])
+
+
+def test_summed_single_axis_is_the_matrix_axis_for_every_factor():
+    import matrix_rebin
+    from json_matrix_io import axis_for_compression
+    from listmode_output_dialog import GainMatchedSingles, follow_rebin
+    for f in matrix_rebin.dividing_factors(NCHAN):
+        if f == 1:
+            continue
+        m = GainMatchedSingles([("a", np.arange(NCHAN))], nchan=NCHAN)
+        ax = follow_rebin(m, f, f).spectra[0][2]
+        assert ax == axis_for_compression(f) == matrix_rebin.rebinned_axis(None, f)
+
+
+def test_sort_log_says_how_the_summed_singles_were_rebinned(qapp, tmp_path, runs):
+    s, _full, o = _summed_pair(runs, (2, 2), tmp_path)
+    text = lod.sort_log_text(s, o, _rebin_choice(tmp_path, (2, 2)))
+    assert "The summed singles are rebinned x2, like the matrix." in text

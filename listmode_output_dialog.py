@@ -83,6 +83,7 @@ from PySide6.QtWidgets import (
     QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout,
 )
 
+from json_matrix_io import axis_for_compression
 from json_matrix_io import (
     DENSE_MAX, axis_for_compression, compress_matrix, save_json_matrix,
 )
@@ -93,7 +94,6 @@ from listmode_sort import (
     sort_matrix, sort_singles, stochastic_round, subtract_with_variance,
     to_dense, window_mask,
 )
-from channel_axis import rebinned as rebinned_axis
 from matrix_rebin import (
     binning_suffix, binning_text, dividing_factors, rebin_singles, rebin_sparse,
 )
@@ -475,7 +475,7 @@ def follow_rebin(matched, fx, fy):
     if fx != fy or fx == 1:
         out.spectra = [tuple(sp[:2]) for sp in matched.spectra]
         return out
-    axis = rebinned_axis(None, fx)
+    axis = axis_for_compression(fx)
     out.spectra = [(sp[0], rebin_singles(sp[1], fx), axis)
                    for sp in matched.spectra]
     out.axis = axis
@@ -1024,6 +1024,8 @@ def sort_log_text(session, outcome, choice, when=None):
     if o.summed_gain_matched is not None:
         for sp in o.summed_gain_matched.spectra:
             add(f"  {sp[0]}  (by this sort)")
+        if o.summed_gain_matched.rebin_text():
+            add("  " + o.summed_gain_matched.rebin_text())
     elif getattr(s, "gain_matched_sent_for", None) is not None:
         for name in gain_matched_names(s):
             add(f"  {name}  (by step 3)")

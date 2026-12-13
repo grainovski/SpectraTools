@@ -159,3 +159,25 @@ def test_a_send_with_an_axis_reaches_the_spectrum(window, tmp_path):
         [("rb", np.full(N // 2, 1.0), ax), ("plain", np.full(N, 1.0))], session)
     rb, plain = window.spectra[-2:]
     assert rb.axis == ax and plain.axis is None
+
+
+def test_a_deferred_send_keeps_its_axis(window, tmp_path):
+    """7.4.1: a (name, counts, axis) send that waits for a modal dialog
+    still reaches the spectrum with its axis."""
+    from channel_axis import rebinned
+    session, ax, seen = _Session(tmp_path), rebinned(None, 2), {}
+    window._add_combined_spectrum(str(tmp_path / "A.txt"), np.full(N, 1.0))
+    window._add_combined_spectrum(str(tmp_path / "B.txt"), np.full(N, 2.0))
+
+    def in_dialog():
+        dialog = QApplication.activeModalWidget()
+        window._add_listmode_spectra(
+            [("rb", np.full(N // 2, 1.0), ax)], session)
+        seen["waiting"] = len(window.spectra)
+        dialog.reject()
+
+    QTimer.singleShot(100, in_dialog)
+    window._open_add_dialog()
+    assert seen["waiting"] == 2
+    _spin_until(lambda: len(window.spectra) == 3)
+    assert window.spectra[-1].axis == ax
