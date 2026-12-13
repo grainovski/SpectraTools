@@ -153,6 +153,26 @@ def test_first_file_key_differs_from_pairs_key(first):
     assert len(set(keys)) == 3
 
 
+def test_first_file_key_follows_sensitivity_and_cutoff(first):
+    singles, gain = first
+    base = S.first_file_reference("a.root", singles, gain, nchan=NCHAN, cutoff=300)
+    other_s = S.first_file_reference("a.root", singles, gain, nchan=NCHAN, cutoff=300,
+                                     sensitivity=base.key[2] + 1.0)
+    other_c = S.first_file_reference("a.root", singles, gain, nchan=NCHAN, cutoff=400)
+    assert len({base.key, other_s.key, other_c.key}) == 3
+
+
+def test_first_file_reference_with_too_few_peaks_says_how_many(first):
+    _singles, gain = first
+    rng = np.random.default_rng(1)
+    flat = {0: rng.poisson(20.0, NCHAN), 1: rng.poisson(20.0, NCHAN)}
+    with pytest.raises(S.GainShiftError, match=r"\d+ peak|peak\(s\)|\d"):
+        S.first_file_reference("a.root", flat, gain, nchan=NCHAN, cutoff=300)
+    one = {0: _file_singles(C0[:1], _ch1_of(C0[:1]), 3)[0], 1: flat[1]}
+    with pytest.raises(S.GainShiftError, match="only 1 peak"):
+        S.first_file_reference("a.root", one, gain, nchan=NCHAN, cutoff=300)
+
+
 def test_first_file_reference_needs_singles(first):
     _singles, gain = first
     with pytest.raises(S.GainShiftError, match="not sorted"):

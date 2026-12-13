@@ -75,15 +75,19 @@ class Reference:
     y: list
 
 
-def reference_key(gain, mode=GAIN_PAIRS, first_path=None):
+def reference_key(gain, mode=GAIN_PAIRS, first_path=None, sensitivity=None,
+                  cutoff=None):
     """What a measured shift depends on: in GAIN_PAIRS mode the included
     pairs' centroids of step 3's gain match, in FIRST_FILE mode file 1's
-    path. A different key means the shifts were measured against other
+    path with the sensitivity and cutoff its peaks were searched with
+    (None: the defaults). A different key means the shifts were measured against other
     reference peaks and must be measured again. None without a gain."""
     if gain is None:
         return None
     if mode == FIRST_FILE:
-        return (FIRST_FILE, str(first_path))
+        sens = peak_search.DEFAULT_SENSITIVITY if sensitivity is None else sensitivity
+        return (FIRST_FILE, str(first_path), round(float(sens), 6),
+                round(float(0.0 if cutoff is None else cutoff), 6))
     return tuple((round(float(p.ch1), 6), round(float(p.ch0), 6))
                  for p in gain.pairs if p.included)
 
@@ -122,11 +126,13 @@ def first_file_reference(path, singles, gain, x_channel=1, y_channel=0,
     """Reference of file 1's own peaks, found in its `singles` above the
     cutoffs (the X cutoff carried through the gain's straight-line part,
     as measure_file does)."""
+    if gain is None:
+        raise GainShiftError("Gain shifts are measured against step 3's gain "
+                             "match; there is none.")
     if singles is None:
         raise GainShiftError("file 1's singles are not sorted yet")
     n = int(nchan)
-    a0, a1 = gain.coefficients[0], gain.coefficients[1]
-    x_cutoff = max(0.0, (float(cutoff) - a0) / a1) if a1 > 0 else 0.0
+    x_cutoff = _x_cutoff(gain, cutoff)
     found = {}
     for axis, channel, low in (("y", y_channel, float(cutoff)),
                                ("x", x_channel, x_cutoff)):
@@ -140,7 +146,7 @@ def first_file_reference(path, singles, gain, x_channel=1, y_channel=0,
             raise GainShiftError(
                 f"file 1 shows only {len(found[axis])} peak(s) above channel "
                 f"{low:g} in the {axis.upper()} detector; at least two are needed")
-    return Reference(FIRST_FILE, reference_key(gain, FIRST_FILE, path),
+    return Reference(FIRST_FILE, reference_key(gain, FIRST_FILE, path, sensitivity, cutoff),
                      found["x"], found["y"])
 
 
@@ -259,13 +265,19 @@ def measure_file(path, singles, gain, x_channel=1, y_channel=0,
     n = int(nchan)
     xs = _padded(singles[int(x_channel)], n)
     ys = _padded(singles[int(y_channel)], n)
-    a0, a1 = gain.coefficients[0], gain.coefficients[1]
-    x_cutoff = max(0.0, (float(cutoff) - a0) / a1) if a1 > 0 else 0.0
+    x_cutoff = _x_cutoff(gain, cutoff)
     y = measure_axis(ys, reference.y, sensitivity, cutoff, n)
     x = measure_axis(xs, reference.x, sensitivity, x_cutoff, n)
     shift = FileShift(path=str(path), x=x, y=y, key=reference.key)
     shift.use = shift.ok
     return shift
+
+
+def _x_cutoff(gain, cutoff):
+    """Step 3's low-channel cutoff (CH0 channels) in CH1 channels, through
+    the inverse of the gain's straight-line part."""
+    a0, a1 = gain.coefficients[0], gain.coefficients[1]
+    return max(0.0, (float(cutoff) - a0) / a1) if a1 > 0 else 0.0
 
 
 def _padded(counts, nchan):
