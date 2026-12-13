@@ -71,7 +71,7 @@ that cannot be written never fails the sort; the summary says so.
 
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -93,7 +93,10 @@ from listmode_sort import (
     sort_matrix, sort_singles, stochastic_round, subtract_with_variance,
     to_dense, window_mask,
 )
-from matrix_rebin import binning_suffix, binning_text, dividing_factors, rebin_sparse
+from channel_axis import rebinned as rebinned_axis
+from matrix_rebin import (
+    binning_suffix, binning_text, dividing_factors, rebin_singles, rebin_sparse,
+)
 from matrix_symmetrize import DEFAULT_SEED
 from matrix_variance import CellVariance, estimate_bytes as variance_bytes
 from mtx_io import save_mtx
@@ -319,6 +322,9 @@ class SortOutcome:
     summed_singles: object = None   # Singles over all files (several only)
     # GainMatchedSingles of summed_singles (several files only, 7.0.1).
     summed_gain_matched: object = None
+    # The (fx, fy) the matrix was written at; the summed singles follow it
+    # when the two are equal (follow_rebin, 7.4.1).
+    rebin: tuple = (1, 1)
     # The settings log (<base>_sort_log.txt) this sort appended to, or
     # why it could not be written (the sort itself still stands).
     log_path: object = None
@@ -349,8 +355,9 @@ def channel_name(channel):
 @dataclass
 class GainMatchedSingles:
     """What the main window is sent when step 3 is left with Next (7.0.1),
-    or after step 5 sorts several files: `spectra` [(name, counts)], Y's
-    raw singles first, then X's on Y's scale; `below` / `above` are X
+    or after step 5 sorts several files: `spectra` [(name, counts)] --
+    (name, counts, axis) when the counts were rebinned (follow_rebin) --
+    Y's raw singles first, then X's on Y's scale; `below` / `above` are X
     counts the gain map sent below channel 0 / above nchan - 1 (dropped,
     as the sort drops them); `skipped` when gain matching was skipped and
     X is raw."""
@@ -361,6 +368,20 @@ class GainMatchedSingles:
     nchan: int = 0
     x_name: str = "CH1"
     y_name: str = "CH0"
+    # ChannelAxis of the rebinned spectra, None at full resolution (7.4.1).
+    axis: object = None
+    # (fx, fy) of the matrix the singles were asked to follow (7.4.1).
+    rebin: tuple = (1, 1)
+
+    def rebin_text(self):
+        """Whether and why the singles were rebinned, for the summary."""
+        fx, fy = self.rebin
+        if self.axis is not None:
+            return (f"The summed singles are rebinned x{fx}, like the matrix.")
+        if fx != fy:
+            return ("The summed singles are at full resolution: X and Y are "
+                    "rebinned differently.")
+        return ""
 
     def dropped_text(self):
         """What the gain map dropped, as a sentence."""
@@ -440,6 +461,25 @@ def gain_matched_singles(session, singles, seed=DEFAULT_SEED, n_summed=None):
     return GainMatchedSingles(
         [(y_label, y_counts), (x_label, mapped)],
         below=below, above=above, nchan=nchan, x_name=x_name, y_name=y_name)
+
+
+def follow_rebin(matched, fx, fy):
+    """`matched` with its spectra rebinned like the matrix (7.4.1): by the
+    common factor when X and Y are rebinned equally, left at full
+    resolution when they differ (one bin width would not fit both axes) or
+    when there is no rebin. Rebinned spectra are (name, counts, axis); the
+    dropped-counts note is unchanged. The one place the rule lives -- the
+    sort and Send summed singles both call it."""
+    fx, fy = int(fx), int(fy)
+    out = replace(matched, rebin=(fx, fy), axis=None)
+    if fx != fy or fx == 1:
+        out.spectra = [tuple(sp[:2]) for sp in matched.spectra]
+        return out
+    axis = rebinned_axis(None, fx)
+    out.spectra = [(sp[0], rebin_singles(sp[1], fx), axis)
+                   for sp in matched.spectra]
+    out.axis = axis
+    return out
 
 
 def _meta(session, outcome, compression, compression_y=None):
@@ -722,8 +762,11 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
         del singles
     outcome.prompt, outcome.random = prompt, random
     if outcome.summed_singles is not None:
-        outcome.summed_gain_matched = gain_matched_singles(
-            s, outcome.summed_singles, seed=seed, n_summed=count)
+        outcome.summed_gain_matched = follow_rebin(
+            gain_matched_singles(
+                s, outcome.summed_singles, seed=seed, n_summed=count),
+            *(int(v) for v in choice.rebin))
+    outcome.rebin = tuple(int(v) for v in choice.rebin)
     # One np.unique of the union of P's and R's cells serves both.
     outcome.result, outcome.variance = subtract_with_variance(
         outcome.prompt.matrix, outcome.random.matrix, outcome.w)
@@ -979,8 +1022,8 @@ def sort_log_text(session, outcome, choice, when=None):
 
     add("Singles sent to the main window:")
     if o.summed_gain_matched is not None:
-        for name, _c in o.summed_gain_matched.spectra:
-            add(f"  {name}  (by this sort)")
+        for sp in o.summed_gain_matched.spectra:
+            add(f"  {sp[0]}  (by this sort)")
     elif getattr(s, "gain_matched_sent_for", None) is not None:
         for name in gain_matched_names(s):
             add(f"  {name}  (by step 3)")
@@ -1369,8 +1412,9 @@ class ListModeOutputDialog(StepDialog):
         s.summed_gain_matched_dropped = (matched.below, matched.above)
         self.gain_matched_label.setText(
             "Added to the main window: "
-            + ", ".join(name for name, _ in matched.spectra) + ". "
-            + matched.dropped_text())
+            + ", ".join(sp[0] for sp in matched.spectra) + ". "
+            + matched.dropped_text()
+            + (" " + matched.rebin_text() if matched.rebin_text() else ""))
         return True
 
     # ------------------------------------------------------- summed singles
@@ -1395,8 +1439,10 @@ class ListModeOutputDialog(StepDialog):
                 and o.summed_singles is s.summed_singles):
             return o.summed_gain_matched
         seed = self.outcome.seed if self.outcome is not None else DEFAULT_SEED
-        return gain_matched_singles(s, s.summed_singles, seed=seed,
-                                    n_summed=n_files(s))
+        rebin = self.outcome.rebin if self.outcome is not None else (1, 1)
+        return follow_rebin(
+            gain_matched_singles(s, s.summed_singles, seed=seed,
+                                 n_summed=n_files(s)), *rebin)
 
     def send_summed_singles(self):
         """Send summed singles: the singles summed over every file, gain
@@ -1423,7 +1469,8 @@ class ListModeOutputDialog(StepDialog):
         # left stale before 7.3.0's audit (C8).
         s.summed_gain_matched_dropped = (matched.below, matched.above)
         self.sent_label.setText(
-            "Sent: " + ", ".join(name for name, _ in spectra))
+            "Sent: " + ", ".join(sp[0] for sp in spectra)
+            + (" " + matched.rebin_text() if matched.rebin_text() else ""))
         return True
 
     @staticmethod
@@ -1459,6 +1506,9 @@ class ListModeOutputDialog(StepDialog):
                 f"{float(o.variance.total()):,.2f} (σ = "
                 f"{float(o.variance.total()) ** 0.5:,.2f}); stored in each JSON, "
                 f"not in the .mtx.")
+        matched = getattr(o, "summed_gain_matched", None)
+        if matched is not None and matched.rebin_text():
+            lines.append(matched.rebin_text())
         if o.written:
             lines.append("Written:")
             lines += [f"    {p}  ({_size(n)})" for p, n in o.written]

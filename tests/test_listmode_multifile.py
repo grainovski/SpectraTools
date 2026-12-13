@@ -802,3 +802,77 @@ def test_an_unreadable_first_pick_says_who_is_first_now(qapp, tmp_path):
     d2 = ListModeInputDialog(ListModeSession())
     assert wait_flow(d2.open_paths([good, str(bad)])) is False
     assert "is now the first file" not in d2.error_label.text()
+
+
+# ----------------------------------------------------------------------
+# Summed singles follow an equal X/Y rebin (7.4.1)
+# ----------------------------------------------------------------------
+
+def _rebin_choice(tmp_path, rebin):
+    return OutputChoice(tmp_path, "m", write_mtx=False, write_sparse=False,
+                        rebin=rebin)
+
+
+def _summed_pair(runs, rebin, tmp_path):
+    s = _session([runs[0][0], runs[1][0]])
+    base = sort_and_write(s, _no_files(tmp_path))
+    o = sort_and_write(s, _rebin_choice(tmp_path, rebin))
+    return s, base.summed_gain_matched, o
+
+
+def test_summed_singles_rebinned_with_equal_factors(qapp, tmp_path, runs):
+    from channel_axis import rebinned
+    s, full, o = _summed_pair(runs, (2, 2), tmp_path)
+    got = o.summed_gain_matched
+    assert len(got.spectra) == 2
+    for (n, c, ax), (m, c0) in zip(got.spectra, full.spectra):
+        assert n == m
+        assert len(c) == NCHAN // 2 and int(c.sum()) == int(c0.sum()) > 0
+        np.testing.assert_array_equal(c, np.asarray(c0).reshape(-1, 2).sum(axis=1))
+        assert ax == rebinned(None, 2)
+    assert (got.below, got.above) == (full.below, full.above)
+    assert "rebinned x2" in lod.ListModeOutputDialog.summary_text(o)
+
+
+def test_summed_singles_full_resolution_with_unequal_factors(qapp, tmp_path, runs):
+    s, full, o = _summed_pair(runs, (2, 4), tmp_path)
+    for sp, ref in zip(o.summed_gain_matched.spectra, full.spectra):
+        assert len(sp) == 2 and len(sp[1]) == NCHAN
+        np.testing.assert_array_equal(sp[1], ref[1])
+    assert o.summed_gain_matched.axis is None
+    assert "X and Y are rebinned differently" in \
+        lod.ListModeOutputDialog.summary_text(o)
+
+
+def test_summed_singles_unchanged_without_rebin(qapp, tmp_path, runs):
+    s, full, o = _summed_pair(runs, (1, 1), tmp_path)
+    for sp, ref in zip(o.summed_gain_matched.spectra, full.spectra):
+        assert len(sp) == 2
+        np.testing.assert_array_equal(sp[1], ref[1])
+    assert "rebinned" not in lod.ListModeOutputDialog.summary_text(o)
+
+
+def test_send_summed_singles_button_uses_the_same_rule(qapp, tmp_path, runs, monkeypatch):
+    from channel_axis import rebinned
+    monkeypatch.setattr(lod.QMessageBox, "warning", lambda *a, **k: None)
+    s = _session([runs[0][0], runs[1][0]])
+    calls = []
+    s.send_spectra = lambda spectra, **kw: calls.append(list(spectra))
+    d = ListModeOutputDialog(s)
+    d.folder_edit.setText(str(tmp_path))
+    d.mtx_check.setChecked(False)
+    d.x_rebin_combo.setCurrentIndex(d.x_rebin_combo.findData(2))
+    d.y_rebin_combo.setCurrentIndex(d.y_rebin_combo.findData(2))
+    assert wait_flow(d.sort_and_save())
+    assert d.send_singles_button.isEnabled()
+    # Force the fresh (non-reused) route too: both give the same send.
+    d.send_singles_button.click()
+    d.outcome.summed_gain_matched = None
+    d.send_singles_button.click()
+    assert len(calls) == 3
+    for sent in calls[1:]:
+        assert [len(sp) for sp in sent] == [3, 3]
+        assert all(len(sp[1]) == NCHAN // 2 and sp[2] == rebinned(None, 2)
+                   for sp in sent)
+        for a, b in zip(sent, calls[0]):
+            np.testing.assert_array_equal(a[1], b[1])

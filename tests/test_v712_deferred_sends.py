@@ -147,3 +147,15 @@ def test_sends_still_waiting_when_the_window_closes_are_dropped(window, tmp_path
     _spin_until(lambda: not window._pending_sends_timer.isActive()
                 and not window._pending_listmode_sends, timeout=5)
     assert len(window.spectra) == 2               # nothing added after close
+
+
+def test_a_send_with_an_axis_reaches_the_spectrum(window, tmp_path):
+    """7.4.1: (name, counts, axis) sets the spectrum's axis; (name, counts)
+    leaves it None."""
+    from channel_axis import rebinned
+    session = _Session(tmp_path)
+    ax = rebinned(None, 2)
+    window._add_listmode_spectra(
+        [("rb", np.full(N // 2, 1.0), ax), ("plain", np.full(N, 1.0))], session)
+    rb, plain = window.spectra[-2:]
+    assert rb.axis == ax and plain.axis is None

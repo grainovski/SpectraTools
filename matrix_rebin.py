@@ -87,6 +87,20 @@ def check_factors(shape, fx, fy):
     return fx, fy
 
 
+def rebin_singles(counts, factor):
+    """A 1-D spectrum rebinned by summing every `factor` bins (7.4.1): exact
+    block sums, the same as the matrix's. The factors Sort List-Mode offers
+    all divide the ADC's channel count, so a length that `factor` does not
+    divide is a mistake and raises rather than dropping counts. Its axis is
+    channel_axis.rebinned(None, factor)."""
+    factor = check_factor(factor)
+    counts = np.asarray(counts)
+    if counts.ndim != 1 or counts.size % factor:
+        raise RebinError(f"A spectrum of {counts.size} bins cannot be "
+                         f"rebinned by {factor}: {factor} does not divide it.")
+    return counts.reshape(-1, factor).sum(axis=1, dtype=counts.dtype)
+
+
 def rebin_dense(matrix, fx, fy, progress=None):
     """(rebinned [y][x] array, counts left out in the remainder).
 

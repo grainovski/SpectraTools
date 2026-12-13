@@ -2218,10 +2218,12 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
     def _add_listmode_spectra(self, spectra, session, replace=None, sent=None,
                               note=None):
         """The singles of step 2 (and, from 7.0.1, the gain-matched singles
-        of steps 3 and 5), as ordinary spectra: (name, counts) each.
+        of steps 3 and 5), as ordinary spectra: (name, counts) each, or
+        (name, counts, ChannelAxis) when step 5 rebinned the matrix by one
+        factor for X and Y and the summed singles follow it (7.4.1).
         Counts, so no variance is attached (Poisson is right -- a
         gain-matched count is still one count, moved), and one bin per
-        ADC channel, so no channel axis either.
+        ADC channel unless an axis says otherwise.
 
         `replace` is a send's tag (listmode_output_dialog.gain_matched_tag:
         the kind, the run, the channels, the number of files); the spectra
@@ -2284,10 +2286,14 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 if any(s is old for s in self.spectra):
                     self._remove_spectrum(old.path)
         added = []
-        for name, counts in spectra:
+        for item in spectra:
+            # (name, counts), or (name, counts, axis) when the counts were
+            # rebinned like the matrix (7.4.1).
+            name, counts = item[0], item[1]
+            axis = item[2] if len(item) > 2 else None
             self._add_combined_spectrum(
                 self._listmode_output_path(name, session, ".txt"),
-                np.asarray(counts))
+                np.asarray(counts), axis=axis)
             added.append(self.spectra[-1])
         if replace is not None and sent is not None:
             sent[replace] = added
