@@ -584,6 +584,9 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
         spectrum.active = True
         self.spectra = [spectrum]
 
+    def _calibration_default_path(self):
+        return self._calibration_path_for(self.path)
+
     def _projection_color(self):
         """A projection is a spectrum, so in light theme it takes the first
         colour off the same ramp the main window's first spectrum gets.

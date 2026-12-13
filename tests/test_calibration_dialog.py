@@ -166,3 +166,29 @@ def test_load_sets_the_kind_from_the_count(qapp, tmp_path):
     dialog._on_load_file(str(two))
     assert dialog._linear_radio.isChecked()
     assert float(dialog._a_field.text()) == 1.5
+
+
+def test_save_button_writes_what_is_in_the_fields(qapp, tmp_path):
+    from calibration import read_coefficients_file
+    dialog = CalibrationDialog(None)
+    dialog._quadratic_radio.setChecked(True)
+    dialog._a_field.setText("0.1")
+    dialog._b_field.setText("0.987274")
+    dialog._c_field.setText("2.5048e-06")
+    path = tmp_path / "out.txt"
+    dialog._on_save_file(str(path))
+    assert read_coefficients_file(str(path)) == [0.1, 0.987274, 2.5048e-06]
+
+
+def test_save_refuses_invalid_fields(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
+    for a, b in (("1", "0"), ("abc", "1")):
+        dialog = CalibrationDialog(None)
+        dialog._a_field.setText(a)
+        dialog._b_field.setText(b)
+        path = tmp_path / "bad.txt"
+        dialog._on_save_file(str(path))
+        assert not path.exists()
+    assert len(warnings) == 2

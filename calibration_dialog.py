@@ -16,7 +16,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from calibration import Calibration, CalibrationError, CalibrationFileError, read_coefficients_file
+from calibration import (
+    Calibration, CalibrationError, CalibrationFileError, read_coefficients_file,
+    write_coefficients_file)
 
 
 class CalibrationDialog(QDialog):
@@ -25,8 +27,9 @@ class CalibrationDialog(QDialog):
     their initial `None`/`False` if the dialog is cancelled or closed
     without a valid OK."""
 
-    def __init__(self, parent, initial=None, initially_active=False):
+    def __init__(self, parent, initial=None, initially_active=False, default_path=""):
         super().__init__(parent)
+        self._default_path = default_path
         self.setWindowTitle("Calibration")
         self.result_calibration = None
         self.result_active = False
@@ -47,6 +50,8 @@ class CalibrationDialog(QDialog):
         # land in _on_load_file's optional `path` -- and open(False) opens
         # file descriptor 0, standard input.
         self._load_button.clicked.connect(lambda: self._on_load_file())
+        self._save_button = QPushButton("Save to file...")
+        self._save_button.clicked.connect(lambda: self._on_save_file())
 
         self._active_checkbox = QCheckBox("Active")
 
@@ -68,7 +73,10 @@ class CalibrationDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(type_row)
         layout.addLayout(form)
-        layout.addWidget(self._load_button)
+        file_row = QHBoxLayout()
+        file_row.addWidget(self._load_button)
+        file_row.addWidget(self._save_button)
+        layout.addLayout(file_row)
         layout.addWidget(self._active_checkbox)
         layout.addWidget(button_box)
 
@@ -138,19 +146,46 @@ class CalibrationDialog(QDialog):
             self._c_field.setText(str(values[2]))
         self._update_c_field_visibility()
 
-    def _on_accept(self):
+    def _calibration_from_fields(self):
+        """The Calibration the fields describe, or None after showing why
+        they do not describe one."""
         try:
             a = float(self._a_field.text())
             b = float(self._b_field.text())
             c = float(self._c_field.text()) if self._quadratic_radio.isChecked() else 0.0
         except ValueError:
             QMessageBox.warning(self, "Calibration", "Coefficients must be valid numbers.")
-            return
+            return None
         kind = "quadratic" if self._quadratic_radio.isChecked() else "linear"
         try:
-            calibration = Calibration(kind=kind, a=a, b=b, c=c)
+            return Calibration(kind=kind, a=a, b=b, c=c)
         except CalibrationError as exc:
             QMessageBox.warning(self, "Calibration", str(exc))
+            return None
+
+    def _on_save_file(self, path=None):
+        """Write the coefficients in the fields to a file that Load from
+        file... reads back. `path` skips the file dialog (tests)."""
+        calibration = self._calibration_from_fields()
+        if calibration is None:
+            return
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Save Calibration Coefficients", self._default_path,
+                "Text files (*.txt);;All files (*)"
+            )
+            if not path:
+                return
+        try:
+            write_coefficients_file(path, calibration)
+        except OSError as exc:
+            QMessageBox.warning(
+                self, "Calibration",
+                f"Could not write {path}: {exc.strerror or exc}")
+
+    def _on_accept(self):
+        calibration = self._calibration_from_fields()
+        if calibration is None:
             return
         self.result_calibration = calibration
         self.result_active = self._active_checkbox.isChecked()

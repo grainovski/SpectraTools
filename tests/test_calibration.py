@@ -497,3 +497,18 @@ def test_turning_point_reproduces_the_folded_case_a_sweep_found():
     # inverting is ambiguous rather than wrong.
     left, right = turning - 500.0, turning + 500.0
     assert calibration.apply(left) == pytest.approx(calibration.apply(right))
+
+
+@pytest.mark.parametrize("calibration, lines", [
+    (Calibration("linear", a=-0.3125, b=0.36521, c=0.0), 2),
+    (Calibration("quadratic", a=0.1, b=0.987274, c=2.5048e-06), 3),
+])
+def test_write_then_read_round_trips_bit_exactly(tmp_path, calibration, lines):
+    from calibration import read_coefficients_file, write_coefficients_file
+    path = tmp_path / "cal.txt"
+    write_coefficients_file(str(path), calibration)
+    assert len([ln for ln in path.read_text().splitlines() if ln.strip()]) == lines
+    expected = [calibration.a, calibration.b]
+    if lines == 3:
+        expected.append(calibration.c)
+    assert read_coefficients_file(str(path)) == expected

@@ -1930,6 +1930,10 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         if failures:
             QMessageBox.warning(self, "Some fits could not be refitted", "\n".join(failures))
 
+    def _calibration_default_path(self):
+        active = active_spectrum(self.spectra)
+        return self._calibration_path_for(active.path) if active is not None else ""
+
     def _reload_active_spectrum(self):
         """Re-read the active spectrum's file in place, keeping its
         calibration, fits and marks.

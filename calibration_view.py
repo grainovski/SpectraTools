@@ -25,6 +25,9 @@ Requires of its host: `_calibration`, `_calibration_active`, and an
 the Y autoscale, which were also written once per window.
 """
 
+import os
+import re
+
 import numpy as np
 from PySide6.QtWidgets import QDialog
 
@@ -86,9 +89,23 @@ class CalibrationViewMixin:
             return display_x
         return self._calibration.invert(display_x)
 
+    def _calibration_default_path(self):
+        """Where Save to file... starts: next to the current spectrum's
+        file, named for it. "" when there is none (the host overrides)."""
+        return ""
+
+    @staticmethod
+    def _calibration_path_for(spectrum_path):
+        """<folder>/<stem>_calibration.txt for a spectrum's path. A derived
+        spectrum's name can carry a " (2)" suffix, dropped first."""
+        folder, name = os.path.split(spectrum_path)
+        stem = os.path.splitext(re.sub(r" \(\d+\)$", "", name))[0]
+        return os.path.join(folder, stem + "_calibration.txt")
+
     def _open_calibration_dialog(self):
         dialog = CalibrationDialog(
-            self, initial=self._calibration, initially_active=self._calibration_active
+            self, initial=self._calibration, initially_active=self._calibration_active,
+            default_path=self._calibration_default_path(),
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._apply_calibration_change(dialog.result_calibration, dialog.result_active)

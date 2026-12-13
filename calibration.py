@@ -508,6 +508,17 @@ def residuals(calibration, channels, energies):
     return energies - np.array([calibration.apply(ch) for ch in channels])
 
 
+def write_coefficients_file(path, calibration):
+    """Writes a, b (and c for a quadratic) to `path`, one per line, with
+    repr() so read_coefficients_file gets back the very same floats. The
+    line count carries the kind; there is no header. Raises OSError."""
+    values = [calibration.a, calibration.b]
+    if calibration.kind == "quadratic":
+        values.append(calibration.c)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write("".join(f"{repr(float(v))}\n" for v in values))
+
+
 def read_coefficients_file(path):
     """Reads a, b (and c) from `path`, one coefficient per line, blank
     lines ignored. Two numbers mean a linear calibration, three a
