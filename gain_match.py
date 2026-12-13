@@ -46,7 +46,7 @@ identity map both forms give back E exactly.
 import datetime
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -641,6 +641,31 @@ def _pair(q1, q0, energy, included):
 # ---------------------------------------------------------------- fitting
 
 
+@dataclass
+class Anchor:
+    """A calibration-run gain match P re-anchored to the data (7.4.1):
+    the straight line A, ch0 = a0 + a1 * P(ch1), fitted to the lines both
+    detectors show in the data's first file. `pairs` keep that file's raw
+    CH1 centroid in `ch1` and its CH0 centroid in `ch0`; `rms` is A's
+    residual scatter in channels."""
+
+    coefficients: list
+    pairs: list = field(default_factory=list)
+    rms: float = float("nan")
+
+    def to_dict(self):
+        return {"coefficients": [float(c) for c in self.coefficients],
+                "rms": _json_float(self.rms),
+                "pairs": [p.to_dict() for p in self.pairs]}
+
+    @classmethod
+    def from_dict(cls, d):
+        rms = d.get("rms")
+        return cls(coefficients=[float(c) for c in d["coefficients"]],
+                   pairs=[GainPair.from_dict(p) for p in d.get("pairs", [])],
+                   rms=float("nan") if rms is None else float(rms))
+
+
 class GainMatch:
     """The fitted map ch0' = P(ch1), coefficients in increasing power.
 
@@ -653,7 +678,7 @@ class GainMatch:
 
     def __init__(self, coefficients, pairs=(), covariance=None, residuals=None,
                  rms=float("nan"), reduced_chi2=None, source=None, date=None,
-                 nchan=DEFAULT_NCHAN):
+                 nchan=DEFAULT_NCHAN, anchor=None):
         self.coefficients = [float(c) for c in coefficients]
         if len(self.coefficients) not in (2, 3):
             raise GainMatchError("A gain map has order 1 or 2.")
@@ -667,6 +692,7 @@ class GainMatch:
         self.source = source
         self.date = date or datetime.datetime.now().isoformat(timespec="seconds")
         self.nchan = int(nchan)
+        self.anchor = anchor
 
     @property
     def order(self):
@@ -788,6 +814,7 @@ class GainMatch:
             "date": self.date,
             "pairs": [p.to_dict() for p in self.pairs],
             "residuals": self.residuals,
+            **({"anchor": self.anchor.to_dict()} if self.anchor is not None else {}),
         }
 
     @classmethod
@@ -805,6 +832,7 @@ class GainMatch:
         if not all(math.isfinite(c) for c in coefficients):
             raise GainMatchError("The gain-match file has a non-finite coefficient.")
         rms = d.get("rms")
+        anchor = d.get("anchor")
         return cls(coefficients,
                    pairs=[GainPair.from_dict(p) for p in d.get("pairs", [])],
                    covariance=d.get("covariance"),
@@ -812,7 +840,8 @@ class GainMatch:
                    rms=float("nan") if rms is None else rms,
                    reduced_chi2=d.get("reduced_chi2"),
                    source=d.get("source"), date=d.get("date"),
-                   nchan=d.get("nchan", DEFAULT_NCHAN))
+                   nchan=d.get("nchan", DEFAULT_NCHAN),
+                   anchor=None if anchor is None else Anchor.from_dict(anchor))
 
     def save(self, path):
         with open(path, "w", encoding="utf-8", newline="") as handle:
@@ -926,3 +955,74 @@ def gain_match(spectrum_ch1, spectrum_ch0, source_lines=None, order=None,
     if not paired.ok:
         raise GainMatchError(f"The peaks could not be paired: {paired.reason}")
     return fit_gain(paired, order=order, source=source, nchan=nchan)
+
+
+def _x_cutoff(gain, cutoff):
+    """A CH0-channel `cutoff` in CH1 channels, through the inverse of the
+    gain's straight-line part (the same rule as gain_shift's)."""
+    a0, a1 = gain.coefficients[0], gain.coefficients[1]
+    return max(0.0, (float(cutoff) - a0) / a1) if a1 > 0 else 0.0
+
+
+def anchor_to_data(gain, ch1_counts, ch0_counts, sensitivity, cutoff, nchan):
+    """`gain` (fitted on a calibration run) re-anchored to the lines both
+    detectors show in the data's first file: (GainMatch, None), or
+    (None, reason).
+
+    The CH1 peaks go through P onto CH0's scale (centroid P(c), error and
+    width scaled by |P'(c)|), pair_peaks pairs them with CH0's by their
+    position ratios, and the straight line A, ch0 = a0 + a1 * P(ch1), is
+    fitted to the pairs it trusts. The result maps ch1 by A after P: its
+    coefficients are a0 + a1*p0, a1*p1[, a1*p2], so every consumer of a
+    GainMatch uses it unchanged. Its covariance adds A's and P's, taken
+    as independent. `pairs` and `residuals` stay the calibration run's,
+    re-evaluated through the new map; `anchor` holds the data's lines.
+    """
+    try:
+        peaks1 = [p for p in find_peaks(ch1_counts, sensitivity)
+                  if p.centroid >= _x_cutoff(gain, cutoff)]
+        peaks0 = [p for p in find_peaks(ch0_counts, sensitivity)
+                  if p.centroid >= float(cutoff)]
+    except GainMatchError as exc:
+        return None, f"re-anchoring: {exc}"
+    slopes = [abs(float(gain.derivative(p.centroid))) for p in peaks1]
+    mapped = [replace(p, centroid=float(gain.map(p.centroid)),
+                      centroid_err=p.centroid_err * s,
+                      fwhm=p.fwhm * s) for p, s in zip(peaks1, slopes)]
+    raw_of = {m.centroid: p for m, p in zip(mapped, peaks1)}
+    found = pair_peaks(mapped, peaks0, None) if len(mapped) >= 2 and len(peaks0) >= 2 else None
+    trusted = [] if found is None or not found.ok else [p for p in found.pairs if p.included]
+    if len(trusted) < 2:
+        why = "" if found is None or found.ok else f" ({found.reason})"
+        return None, (f"re-anchoring needs at least 2 lines both detectors see "
+                      f"in file 1; found {len(trusted)}{why}")
+    try:
+        line = fit_gain(trusted, order=1, nchan=nchan)
+    except GainMatchError as exc:
+        return None, f"re-anchoring: {exc}"
+    pairs = []
+    for m in trusted:
+        raw = raw_of[m.ch1]
+        pairs.append(replace(m, ch1=raw.centroid, ch1_err=raw.centroid_err,
+                             fwhm1=raw.fwhm))
+    a0, a1 = line.coefficients
+    p = np.asarray(gain.coefficients, dtype=float)
+    n = p.size
+    coefficients = a1 * p
+    coefficients[0] += a0
+    ja = np.zeros((n, 2))
+    ja[0] = (1.0, p[0])
+    ja[1:, 1] = p[1:]
+    covariance = ja @ line.covariance @ ja.T + a1 ** 2 * gain.covariance
+    anchored = GainMatch(coefficients, pairs=gain.pairs, covariance=covariance,
+                         source=f"{gain.source or 'gain match'} re-anchored to file 1",
+                         nchan=nchan,
+                         anchor=Anchor(list(line.coefficients), pairs, line.rms))
+    if gain.pairs:
+        x = np.array([q.ch1 for q in gain.pairs], dtype=float)
+        y = np.array([q.ch0 for q in gain.pairs], dtype=float)
+        anchored.residuals = (y - anchored.map(x)).tolist()
+        used = np.array([q.included for q in gain.pairs], dtype=bool)
+        if used.any():
+            anchored.rms = float(np.sqrt(np.mean(np.asarray(anchored.residuals)[used] ** 2)))
+    return anchored, None
