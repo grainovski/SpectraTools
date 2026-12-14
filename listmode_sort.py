@@ -491,14 +491,6 @@ class SparseMatrix(NamedTuple):
     def total(self):
         return self.values.sum()
 
-    def x_projection(self):
-        """Sum over rows: a spectrum indexed by X (column)."""
-        return np.bincount(self.cols, weights=self.values, minlength=self.shape[1])
-
-    def y_projection(self):
-        """Sum over columns: a spectrum indexed by Y (row)."""
-        return np.bincount(self.rows, weights=self.values, minlength=self.shape[0])
-
 
 def _group(index):
     """(np.unique(index), inverse) -- what np.unique(index,

@@ -171,12 +171,6 @@ class GainPeak:
     compression: int = 1
 
 
-def _compress(counts, factor):
-    """Sum `factor` adjacent channels; a tail shorter than `factor` is
-    dropped (at most 7 channels of 16384, at the very top)."""
-    return peak_search.compress(counts, factor)
-
-
 def _peaks_at(counts, factor, sensitivity, variance=None, variance_floor=1.0):
     """Fitted peaks of `counts` compressed by `factor`, converted back to
     full-resolution channels. `variance` (or None) is compressed with the
@@ -987,9 +981,10 @@ def anchor_to_data(gain, ch1_counts, ch0_counts, sensitivity, cutoff, nchan):
     fitted to the pairs it trusts. The result maps ch1 by A after P: its
     coefficients are a0 + a1*p0, a1*p1[, a1*p2], so every consumer of a
     GainMatch uses it unchanged. Its covariance is Ja covA Ja^T +
-    a1^2 covP: a conservative upper bound, because A is fitted to P(ch1)
-    so the two are anti-correlated and dropping the cross term overstates
-    the errors. `pairs` (copies) and `residuals` stay the calibration
+    a1^2 covP: approximate, because A is fitted to P(ch1) so the two are
+    anti-correlated and the cross term is dropped. Measured, it is a few
+    percent low near the data's lines and up to 1.7x high where
+    extrapolated; it is only displayed and saved. `pairs` (copies) and `residuals` stay the calibration
     run's, re-evaluated through the new map; `anchor` holds the data's
     lines.
     """

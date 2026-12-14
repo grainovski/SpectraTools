@@ -33,18 +33,6 @@ def available_bytes():
         return None
 
 
-def total_bytes():
-    """Installed physical memory, or None."""
-    try:
-        if sys.platform == "win32":
-            return _windows_status().ullTotalPhys
-        if os.path.exists("/proc/meminfo"):
-            return _proc_meminfo("MemTotal")
-        return int(os.sysconf("SC_PHYS_PAGES")) * int(os.sysconf("SC_PAGE_SIZE"))
-    except Exception:  # noqa: BLE001
-        return None
-
-
 def process_rss_bytes():
     """This process's resident memory (Windows working set), or None."""
     try:

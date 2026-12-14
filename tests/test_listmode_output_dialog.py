@@ -205,7 +205,8 @@ def test_gain_skipped_is_identity_and_counts_off_edge(qapp, tmp_path, no_dialogs
     assert o.prompt.dropped == off > 0
     # Identity: the prompt X projection is the raw ex histogram.
     ex_in = s.pairs.ex[pm][s.pairs.ex[pm] < NCHAN]
-    np.testing.assert_array_equal(o.prompt.matrix.x_projection(),
+    np.testing.assert_array_equal(np.bincount(o.prompt.matrix.cols, weights=o.prompt.matrix.values,
+                                  minlength=o.prompt.matrix.shape[1]),
                                   np.bincount(ex_in, minlength=NCHAN))
     assert o.written == []
 

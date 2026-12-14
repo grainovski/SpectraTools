@@ -16,6 +16,7 @@ import pytest
 
 import auto_calibrate
 import gain_match
+import peak_search
 from sou_io import load_sou
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -87,7 +88,7 @@ def test_control_the_hpge_list_fails_the_gain_match_source_route():
 @pytest.mark.parametrize("channel", ["ch0", "ch1"])
 @pytest.mark.parametrize("factor", [1, 2, 4, 8])
 def test_automatic_calibration_assigns_every_peak_correctly(channel, factor):
-    y = gain_match._compress(spectrum(channel), factor)
+    y = peak_search.compress(spectrum(channel), factor)
     outcome = auto_calibrate.calibrate(np.arange(y.size, dtype=float), y,
                                        load_sou(LABR_SOU))
     assert outcome.match.ok, outcome.match.reason

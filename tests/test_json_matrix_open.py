@@ -204,10 +204,10 @@ def test_sparse_loader_makes_no_full_size_temporaries(tmp_path):
 
 
 def test_system_memory_reports_this_machine():
-    avail, total = system_memory.available_bytes(), system_memory.total_bytes()
+    avail = system_memory.available_bytes()
     rss = system_memory.process_rss_bytes()
-    assert avail is not None and total is not None and rss is not None
-    assert 0 < avail <= total and 0 < rss < total
+    assert avail is not None and rss is not None
+    assert 0 < avail and 0 < rss
     before = system_memory.process_rss_bytes()
     block = np.ones(64 * 2**20 // 8)             # 64 MiB, every page touched
     grew = system_memory.process_rss_bytes() - before

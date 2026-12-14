@@ -44,13 +44,6 @@ from listmode_session import pairs_cache_budget, progress_job
 from theme import style_axes
 
 
-def sort_later_singles(session, paths, progress):
-    """{path: Singles} of the later files at `paths`, sorted with step 1's
-    flags and channels (the function step 5 uses, singles only). Runs on
-    a worker; `progress(done, total)` counts files."""
-    return sort_later_files(session, paths, progress)[0]
-
-
 def sort_later_files(session, paths, progress, pairs_budget=0):
     """({path: Singles}, {path: listmode_sort.PackedPairs}) of the later
     files at `paths`, sorted with step 1's choices on a worker.

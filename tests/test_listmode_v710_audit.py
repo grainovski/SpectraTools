@@ -137,8 +137,8 @@ def _tracked_session(tmp_path, cache=False):
         y=S.AxisShift(shift=G.GainMatch([0.0, 2000.0 / 2100.0])),
         key=S.reference_key(s.gain))
     if cache:
-        s.shift_singles.update(gain_shift_dialog.sort_later_singles(
-            s, [path], lambda d, t: None))
+        s.shift_singles.update(gain_shift_dialog.sort_later_files(
+            s, [path], lambda d, t: None)[0])
     return s, path
 
 
@@ -163,8 +163,8 @@ def test_log_and_metadata_hold_the_singles_correction_seeds(tmp_path):
     assert "shift_singles_y" not in out.per_file[0]["seeds"]
     # Those seeds are the ones the correction used: redoing it with them
     # gives the summed singles exactly.
-    raw = gain_shift_dialog.sort_later_singles(s, [s.more_files[0].path],
-                                               lambda d, t: None)
+    raw = gain_shift_dialog.sort_later_files(s, [s.more_files[0].path],
+                                              lambda d, t: None)[0]
     corrected = S.corrected_singles(raw[s.more_files[0].path],
                                     s.gain_shifts[s.more_files[0].path],
                                     s.x_channel, s.y_channel, NCHAN, y_seed)

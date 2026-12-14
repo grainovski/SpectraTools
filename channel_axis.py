@@ -189,9 +189,8 @@ def compose(calibration, axis):
 
 def decompose(calibration, axis):
     """Inverse of compose: a calibration in BIN units -> the same
-    calibration as a function of the CHANNEL. Used where a calibration is
-    derived from bin-space positions and has to be stored the way every
-    other calibration is.
+    calibration as a function of the CHANNEL. Not used by the app; the
+    inverse of compose, kept for tests.
 
     The map is linear in (a, b, c), with Jacobian
 

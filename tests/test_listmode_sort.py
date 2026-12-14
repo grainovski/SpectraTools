@@ -384,6 +384,14 @@ def read_root_chunks(path, tree, chunk_size=100_000):
 
 
 @needs_run
+def _projection(matrix, by_column):
+    """A SparseMatrix summed to a spectrum indexed by column (X) or by
+    row (Y)."""
+    index, n = ((matrix.cols, matrix.shape[1]) if by_column
+                else (matrix.rows, matrix.shape[0]))
+    return np.bincount(index, weights=matrix.values, minlength=n)
+
+
 def test_real_filtered_exact_time_pairs_equal_compass_ee_json():
     pairs = pair_events(read_root_chunks(FILTERED_ROOT, "Data_F"), max_dt_ps=0)
     with open(EE_JSON) as f:
@@ -394,8 +402,8 @@ def test_real_filtered_exact_time_pairs_equal_compass_ee_json():
     prompt = sort_matrix(pairs.ex, pairs.ey).matrix
     # CoMPASS's 2-D grid: 1023 bins over [0, 16383] plus an overflow bin.
     xb = np.minimum(np.arange(16384) * 1023 // 16383, 1023)
-    x_proj = np.bincount(xb, weights=prompt.x_projection(), minlength=1024)
-    y_proj = np.bincount(xb, weights=prompt.y_projection(), minlength=1024)
+    x_proj = np.bincount(xb, weights=_projection(prompt, True), minlength=1024)
+    y_proj = np.bincount(xb, weights=_projection(prompt, False), minlength=1024)
     np.testing.assert_array_equal(x_proj, data.sum(axis=1))  # X = first index = CH1
     np.testing.assert_array_equal(y_proj, data.sum(axis=0))
     # Cell for cell: row = Y bin, column = X bin, so the JSON is its transpose.
