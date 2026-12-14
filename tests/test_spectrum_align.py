@@ -89,3 +89,22 @@ def test_gain_factor():
     assert gain_factor(1000.0, 980.0) == pytest.approx(1000/980)
     with pytest.raises(AlignError):
         gain_factor(1000.0, 0.0)
+
+
+def test_find_line_near_the_spectrum_edge_has_no_background():
+    c = _spectrum([(995, 3, 800)])
+    with pytest.raises(AlignError, match="no background"):
+        find_line(c, None, near=995)
+
+
+def test_gain_factor_rejects_negative_and_nan():
+    for bad in (-5.0, float("nan")):
+        with pytest.raises(AlignError):
+            gain_factor(1000.0, bad)
+
+
+def test_find_line_with_supplied_variance_agrees():
+    c = _spectrum([(400.3, 3.0, 800)])
+    a = find_line(c, None, near=402)
+    b = find_line(c, c.copy(), near=402)
+    assert abs(a.centroid - b.centroid) < 0.01

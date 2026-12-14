@@ -32,6 +32,7 @@ from peak_fit import channel_indices
 from spectrum_operations import poisson_variance
 
 SEARCH_HALF_WIDTH_FWHM = 3.0     # without a window: +-3 FWHM about the mark
+RUNAWAY_WIDTH_RATIO = 3.0        # a fit wider than this x the found FWHM is a runaway
 
 
 class AlignError(ValueError):
@@ -113,11 +114,17 @@ def find_line(counts, variance, near, window=None):
     peak = min(cands, key=lambda p: abs(p.channel - near))
     x = channel_indices(counts.size)
     result, _reason = _fit_one(x, counts, peak, found, variance)
+    if result is None and _reason == "skipped":
+        raise AlignError("no background beside the peak")
     if result is None or not result.peaks:
         raise AlignError("fit failed")
     one = result.peaks[0]
     centroid, fwhm = float(one.position), float(one.fwhm)
     if not (math.isfinite(centroid) and math.isfinite(fwhm)):
+        raise AlignError("fit failed")
+    # A runaway fit (no positive area, or far wider than the peak it was
+    # seeded on) would stretch a spectrum by a wrong factor.
+    if not (one.area > 0.0) or fwhm > RUNAWAY_WIDTH_RATIO * peak.fwhm:
         raise AlignError("fit failed")
     if window is not None:
         inside = window[0] <= centroid <= window[1]
