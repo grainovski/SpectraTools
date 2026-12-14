@@ -470,3 +470,39 @@ def regions(peak, counts, found):
     if left is None or right is None:
         return None
     return left, right, fit_window(peak, found), [peak.channel]
+
+
+# ------------------------------------------------------------ fitting one peak
+
+
+def fit_markers(x, y, markers, variance, variance_floor=1.0):
+    """(FitResult or None, reason) for one fit with the given markers,
+    (bg_left, bg_right, fit_region, [position]). The one place a single
+    found line is handed to peak_fit -- fit_one and Align's marked-region
+    fit both come here -- so a fit that raises reads the same everywhere:
+    (None, "failed"). `variance_floor` is the spectrum's own
+    (spectrum.variance_floor), passed to the fit.
+
+    peak_fit (and with it scipy.optimize) is imported here, not at the
+    top, so importing this module does not load it."""
+    from peak_fit import FitError, fit_peaks
+
+    bg_left, bg_right, fit_region, positions = markers
+    try:
+        return fit_peaks(x, y, bg_left, bg_right, fit_region, positions,
+                         variance=variance, variance_floor=variance_floor), None
+    except (FitError, ValueError, RuntimeError):
+        return None, "failed"
+
+
+def fit_one(x, y, peak, found, variance, variance_floor=1.0):
+    """(FitResult or None, reason) for one peak fitted on its own, with
+    its own markers: a fit window around it alone and two background
+    windows read from flat, peak-free stretches beside it (see regions).
+    reason is None for a fit, "skipped" when no background could be read
+    on both sides, "failed" when the fit raised. Shared by
+    auto-calibration, gain matching and Align (7.4.3, audit C2)."""
+    markers = regions(peak, y, found)
+    if markers is None:
+        return None, "skipped"
+    return fit_markers(x, y, markers, variance, variance_floor)

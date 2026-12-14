@@ -196,9 +196,10 @@ def test_align_passes_the_spectrum_floor(qapp, monkeypatch):
     floors = []
     original = spectrum_align.find_line
 
-    def spy(counts, variance, near, window=None, variance_floor="missing"):
+    def spy(counts, variance, near, window=None, *, variance_floor="missing", **kwargs):
         floors.append(variance_floor)
-        return original(counts, variance, near, window, variance_floor=variance_floor)
+        return original(counts, variance, near, window, variance_floor=variance_floor,
+                        **kwargs)
 
     monkeypatch.setattr("main_window.find_line", spy)
     main_window.fit_controller.state.pending_fit_click = 512.0

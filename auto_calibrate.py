@@ -881,23 +881,6 @@ class AutoFitOutcome:
         self.duplicate = duplicate
 
 
-def _fit_one(x, y, peak, found, variance, variance_floor=1.0):
-    """(FitResult or None, reason) for one peak fitted on its own, with
-    its own markers: a fit window around it alone and two background
-    windows read from flat, peak-free stretches beside it."""
-    from peak_fit import FitError, fit_peaks
-
-    region = peak_search.regions(peak, y, found)
-    if region is None:
-        return None, "skipped"
-    bg_left, bg_right, fit_region, positions = region
-    try:
-        return fit_peaks(x, y, bg_left, bg_right, fit_region, positions,
-                         variance=variance, variance_floor=variance_floor), None
-    except (FitError, ValueError, RuntimeError):
-        return None, "failed"
-
-
 def _settle(fitted):
     """(FitResults worth keeping, runaways dropped, duplicates dropped).
 
@@ -982,7 +965,7 @@ def _fit_each(x, y, found, variance, variance_floor=1.0):
     fitted = []
     attempted = failed = skipped = 0
     for peak in sorted(peaks_to_fit, key=lambda p: p.channel):
-        result, reason = _fit_one(x, y, peak, found, variance, variance_floor)
+        result, reason = peak_search.fit_one(x, y, peak, found, variance, variance_floor)
         if reason == "skipped":
             skipped += 1
             continue

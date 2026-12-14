@@ -1206,8 +1206,30 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             return
 
         ref_axis = axis_of(active)
+        # A marked region is fitted as marked, in every spectrum (audit
+        # 7.4.2 A2): over the region, against the two background regions
+        # marked with B when both are set, else against a background read
+        # just outside the region. A single mark uses peak_search's
+        # automatic windows. The background marks are in active-spectrum
+        # bins too; like the region, they are carried in detector channels
+        # into each spectrum's own bins.
+        fit_region = region is not None
+        bg_channels = None
+        if fit_region and len(state.bg_regions) == 2:
+            bg_channels = tuple(
+                (to_channel(ref_axis, lo), to_channel(ref_axis, hi))
+                for lo, hi in state.ordered_bg_regions())
+
+        def own_background(axis):
+            if bg_channels is None:
+                return None
+            return tuple((to_index(axis, lo), to_index(axis, hi))
+                         for lo, hi in bg_channels)
+
         try:
             ref_line = find_line(active.data, active.variance, near, region,
+                                 fit_region=fit_region,
+                                 background=own_background(ref_axis),
                                  variance_floor=getattr(active, "variance_floor", 1.0))
         except AlignError as exc:
             show("Align: the marked line could not be fitted in the active "
@@ -1244,6 +1266,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                       max(to_index(axis, channel_window[1]), expected + ALIGN_MIN_WINDOW_BINS))
             try:
                 line = find_line(s.data, s.variance, expected, window,
+                                 fit_region=fit_region,
+                                 background=own_background(axis),
                                  variance_floor=getattr(s, "variance_floor", 1.0))
                 g, g_err = gain_factor_with_error(
                     p_ref, p_ref_err, to_channel(axis, line.centroid),

@@ -344,13 +344,21 @@ spectrum (at least two must be visible) so that a line you mark in the
 line first -- hold <kbd>R</kbd> and click once for a channel, or twice for
 a region around the line. The active spectrum is the reference and never
 changes; hidden spectra are not touched. A region is the search window in
-every spectrum. With a single channel, the line is fitted in the active
+every spectrum, and the line is fitted over the region itself: seeded on
+the peak found in it nearest the region's centre (in the active spectrum)
+or the expected position (in the others), or on its highest bin when no
+peak is found there, with the background read from the two regions marked
+with <kbd>B</kbd> when both are set (carried, like the region, to the same
+detector channels in each spectrum), else from 15% of the region's width
+(at least 3 bins) just outside each edge, which refuses a region with
+fewer than 2 bins left beside it on a side. With a single channel, the line is fitted in the active
 spectrum and the search window is &plusmn;3 FWHM around its centroid, so
 a drift of more than a few FWHM needs a region mark instead. Either way,
 each spectrum is searched over at least &plusmn;2 of its own bins around
 where the line is expected, so a coarsely binned spectrum is not given a
 window narrower than its bins. In each other spectrum the peak found
-nearest the line fitted in the active spectrum is fitted, and the
+nearest the line fitted in the active spectrum is fitted (over the region,
+when one is marked), and the
 spectrum is stretched by the factor g = (line channel in the active
 spectrum) / (line channel in that spectrum) about channel 0, the way a
 gain drift scales the channel axis. The counts are shared out among the

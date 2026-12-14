@@ -48,6 +48,13 @@ CENTROID_SHIFT_FWHM = 0.5        # ... or this many found FWHM from the found ch
 # smoothing: a line of true FWHM 1.5-3 channels is found ~5 wide, and its
 # (right) fit is 0.3-0.6x that. The narrow test is made only above this.
 NARROW_CHECK_MIN_FOUND_FWHM = 10.0
+# A marked region fitted with no marked background reads it from this
+# fraction of the region's width just outside each edge, at least
+# REGION_BG_MIN_BINS bins, and refuses with fewer than REGION_BG_MIN_ROOM
+# bins left on a side after clipping to the spectrum (audit 7.4.2 A2).
+REGION_BG_FRACTION = 0.15
+REGION_BG_MIN_BINS = 3
+REGION_BG_MIN_ROOM = 2
 
 
 class AlignError(ValueError):
@@ -115,24 +122,37 @@ class Line:
     centroid_err: float = math.nan
 
 
-def find_line(counts, variance, near, window=None, variance_floor=1.0):
+def find_line(counts, variance, near, window=None, *, fit_region=False,
+              background=None, variance_floor=1.0):
     """Fit the line nearest `near` (a bin position) and return it.
 
     The whole spectrum is searched once. Candidates are the found peaks
     inside `window` (bins, inclusive) or, with no window, within
     SEARCH_HALF_WIDTH_FWHM of their own found FWHM of `near`; the nearest
-    to `near` is fitted. `variance_floor` is the spectrum's own
-    (spectrum.variance_floor), passed to the fit. Raises AlignError if there is none, the fit
-    fails, the fit does not describe the found peak (see
-    CENTROID_SHIFT_FWHM, RUNAWAY_WIDTH_RATIO, NARROW_WIDTH_RATIO), or the
-    fitted centroid left the same range.
+    to `near` is fitted, with peak_search's automatic fit and background
+    windows (peak_search.fit_one).
+
+    `fit_region` (needs a window): fit the line over the window itself
+    instead -- what the user marked -- seeded on the found peak nearest
+    `near` in it, or on the window's highest bin when none is found. The
+    background is read from `background`, a pair of (lo, hi) bin regions,
+    when given; otherwise from REGION_BG_FRACTION of the window's width
+    (at least REGION_BG_MIN_BINS bins) just outside each edge, clipped to
+    the spectrum (see _region_markers).
+
+    `variance_floor` is the spectrum's own (spectrum.variance_floor),
+    passed to the fit. Raises AlignError if there is no line, no
+    background can be read, the fit fails, the fit does not describe the
+    peak it was seeded on (see CENTROID_SHIFT_FWHM, RUNAWAY_WIDTH_RATIO,
+    NARROW_WIDTH_RATIO), or the fitted centroid left the search range.
     """
-    # Imported here, not at the top: both pull in scipy, which the main
+    # Imported here, not at the top: it pulls in scipy, which the main
     # window must not load before it appears (tests/test_startup_imports.py).
     import peak_search
-    from auto_calibrate import _fit_one
 
     counts = np.asarray(counts, dtype=float)
+    if fit_region and window is None:
+        raise AlignError("a region fit needs a region")
     found = peak_search.search(counts)
     if window is not None:
         lo, hi = window
@@ -140,13 +160,21 @@ def find_line(counts, variance, near, window=None, variance_floor=1.0):
     else:
         cands = [p for p in found
                  if abs(p.channel - near) <= SEARCH_HALF_WIDTH_FWHM * p.fwhm]
-    if not cands:
-        raise AlignError("no peak in the search window")
-    peak = min(cands, key=lambda p: abs(p.channel - near))
     x = channel_indices(counts.size)
-    result, _reason = _fit_one(x, counts, peak, found, variance, variance_floor)
-    if result is None and _reason == "skipped":
-        raise AlignError("no background beside the peak")
+    if fit_region:
+        peak = (min(cands, key=lambda p: abs(p.channel - near)) if cands
+                else _highest_bin_peak(counts, window))
+        markers = _region_markers(counts.size, window, background, peak.channel)
+        result, _reason = peak_search.fit_markers(x, counts, markers, variance,
+                                                  variance_floor)
+    else:
+        if not cands:
+            raise AlignError("no peak in the search window")
+        peak = min(cands, key=lambda p: abs(p.channel - near))
+        result, _reason = peak_search.fit_one(x, counts, peak, found, variance,
+                                              variance_floor)
+        if result is None and _reason == "skipped":
+            raise AlignError("no background beside the peak")
     if result is None or not result.peaks:
         raise AlignError("fit failed")
     one = result.peaks[0]
@@ -169,7 +197,55 @@ def find_line(counts, variance, near, window=None, variance_floor=1.0):
     if not inside:
         raise AlignError("fitted centroid outside the search window")
     centroid_err = float(getattr(one, "position_err", math.nan))
-    return Line(centroid, fwhm, others=len(cands) - 1, centroid_err=centroid_err)
+    return Line(centroid, fwhm, others=max(len(cands) - 1, 0),
+                centroid_err=centroid_err)
+
+
+def _region_markers(n, window, background, position):
+    """(bg_left, bg_right, fit_region, [position]) for fitting a marked
+    region of a spectrum of `n` bins. With `background` (two (lo, hi) bin
+    regions, either order) those are used as given. Otherwise k =
+    max(REGION_BG_MIN_BINS, round(REGION_BG_FRACTION * width)) bins
+    just outside each edge of the window, clipped to the spectrum; with
+    fewer than REGION_BG_MIN_ROOM bins left on a side, AlignError -- a
+    background read from almost nothing would tilt the fit."""
+    lo, hi = float(window[0]), float(window[1])
+    if background is not None:
+        left, right = sorted((tuple(map(float, r)) for r in background),
+                             key=lambda r: r[0] + r[1])
+        return left, right, (lo, hi), [position]
+    first = max(int(math.ceil(lo)), 0)
+    last = min(int(math.floor(hi)), n - 1)
+    k = max(REGION_BG_MIN_BINS, int(round(REGION_BG_FRACTION * (last - first + 1))))
+    left = (max(first - k, 0), first - 1)
+    right = (last + 1, min(last + k, n - 1))
+    if min(left[1] - left[0], right[1] - right[0]) + 1 < REGION_BG_MIN_ROOM:
+        raise AlignError("no room for a background beside the region")
+    return ((float(left[0]), float(left[1])), (float(right[0]), float(right[1])),
+            (lo, hi), [position])
+
+
+def _highest_bin_peak(counts, window):
+    """A stand-in found peak for a region with none found in it: the
+    region's highest bin, with its width at half height (scipy's
+    peak_widths, on the raw counts). Its width is what the fit is checked
+    against, as a found peak's would be."""
+    from scipy.signal import peak_widths
+    import peak_search
+
+    first = max(int(math.ceil(window[0])), 0)
+    last = min(int(math.floor(window[1])), counts.size - 1)
+    if last < first:
+        raise AlignError("no peak in the search window")
+    top = first + int(np.argmax(counts[first:last + 1]))
+    if top in (first, last) and last > first:
+        # The highest bin on the region's edge is a neighbour's flank.
+        raise AlignError("no peak in the search window")
+    width = float(peak_widths(counts, [top], rel_height=0.5)[0][0])
+    if not (math.isfinite(width) and width > 0.0):
+        raise AlignError("no peak in the search window")
+    return peak_search.FoundPeak(channel=float(top), fwhm=width, prominence=0.0,
+                                 significance=0.0, height=float(counts[top]))
 
 
 def gain_factor(p_ref, p):

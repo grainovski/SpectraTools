@@ -322,7 +322,7 @@ def _fit_significant_before(x, y, found):
     peaks_to_fit, _broad = peak_search.reject_broad(found)
     fitted = []
     for peak in sorted(peaks_to_fit, key=lambda p: p.channel):
-        result, reason = auto_calibrate._fit_one(x, y, peak, found, None)
+        result, reason = peak_search.fit_one(x, y, peak, found, None)
         if reason == "skipped" or result is None or not result.peaks:
             continue
         fitted.append((peak, result))
