@@ -984,8 +984,8 @@ def anchor_to_data(gain, ch1_counts, ch0_counts, sensitivity, cutoff, nchan):
     a1^2 covP: approximate, because A is fitted to P(ch1) so the two are
     anti-correlated and the cross term is dropped. Measured, it is a few
     percent low near the data's lines and up to 1.7x high where
-    extrapolated; it is only displayed and saved. `pairs` (copies) and `residuals` stay the calibration
-    run's, re-evaluated through the new map; `anchor` holds the data's
+    extrapolated; it is only displayed and saved. `pairs` (copies) and
+    `residuals` stay the calibration run's, re-evaluated through the new map; `anchor` holds the data's
     lines.
     """
     try:

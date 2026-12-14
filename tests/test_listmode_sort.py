@@ -383,7 +383,6 @@ def read_root_chunks(path, tree, chunk_size=100_000):
                        a["Flags"], chunk_size=chunk_size)
 
 
-@needs_run
 def _projection(matrix, by_column):
     """A SparseMatrix summed to a spectrum indexed by column (X) or by
     row (Y)."""
@@ -392,6 +391,7 @@ def _projection(matrix, by_column):
     return np.bincount(index, weights=matrix.values, minlength=n)
 
 
+@needs_run
 def test_real_filtered_exact_time_pairs_equal_compass_ee_json():
     pairs = pair_events(read_root_chunks(FILTERED_ROOT, "Data_F"), max_dt_ps=0)
     with open(EE_JSON) as f:
