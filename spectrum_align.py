@@ -21,11 +21,17 @@ stretch near 1 each new bin is mostly one old bin and the error is small.
 """
 
 import math
+from dataclasses import dataclass
 
 import numpy as np
 
+import peak_search
+from auto_calibrate import _fit_one
 from channel_axis import to_channel, to_index
+from peak_fit import channel_indices
 from spectrum_operations import poisson_variance
+
+SEARCH_HALF_WIDTH_FWHM = 3.0     # without a window: +-3 FWHM about the mark
 
 
 class AlignError(ValueError):
@@ -76,3 +82,57 @@ def stretch(data, variance, axis, g):
         new_var += np.bincount(idx, weights=(f * f * var)[inside], minlength=n)
         lost += float(np.sum((f * data)[~inside]))
     return new_data, new_var, lost
+
+
+@dataclass(frozen=True)
+class Line:
+    """A fitted line, in the spectrum's BINS."""
+    centroid: float
+    fwhm: float
+
+
+def find_line(counts, variance, near, window=None):
+    """Fit the line nearest `near` (a bin position) and return it.
+
+    The whole spectrum is searched once. Candidates are the found peaks
+    inside `window` (bins, inclusive) or, with no window, within
+    SEARCH_HALF_WIDTH_FWHM of their own found FWHM of `near`; the nearest
+    to `near` is fitted. Raises AlignError if there is none, the fit
+    fails, or the fitted centroid left the same range.
+    """
+    counts = np.asarray(counts, dtype=float)
+    found = peak_search.search(counts)
+    if window is not None:
+        lo, hi = window
+        cands = [p for p in found if lo <= p.channel <= hi]
+    else:
+        cands = [p for p in found
+                 if abs(p.channel - near) <= SEARCH_HALF_WIDTH_FWHM * p.fwhm]
+    if not cands:
+        raise AlignError("no peak in the search window")
+    peak = min(cands, key=lambda p: abs(p.channel - near))
+    x = channel_indices(counts.size)
+    result, _reason = _fit_one(x, counts, peak, found, variance)
+    if result is None or not result.peaks:
+        raise AlignError("fit failed")
+    one = result.peaks[0]
+    centroid, fwhm = float(one.position), float(one.fwhm)
+    if not (math.isfinite(centroid) and math.isfinite(fwhm)):
+        raise AlignError("fit failed")
+    if window is not None:
+        inside = window[0] <= centroid <= window[1]
+    else:
+        inside = abs(centroid - near) <= SEARCH_HALF_WIDTH_FWHM * peak.fwhm
+    if not inside:
+        raise AlignError("fitted centroid outside the search window")
+    return Line(centroid, fwhm)
+
+
+def gain_factor(p_ref, p):
+    """The stretch that moves a line found at `p` onto `p_ref`."""
+    if not p > 0:
+        raise AlignError("peak at or below channel 0")
+    g = p_ref / p
+    if not math.isfinite(g):
+        raise AlignError("peak at or below channel 0")
+    return g

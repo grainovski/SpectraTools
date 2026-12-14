@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from channel_axis import ChannelAxis
-from spectrum_align import AlignError, stretch
+from spectrum_align import AlignError, find_line, gain_factor, stretch
 
 
 def test_stretch_by_one_is_identity():
@@ -52,3 +52,40 @@ def test_stretch_rejects_bad_factor():
     for g in (0.0, -1.0, float("nan"), float("inf")):
         with pytest.raises(AlignError):
             stretch(np.ones(5), None, None, g)
+
+
+def _spectrum(peaks, n=1000, bg=20, seed=0):
+    rng = np.random.default_rng(seed)
+    x = np.arange(n, dtype=float)
+    mean = np.full(n, float(bg))
+    for pos, sigma, height in peaks:
+        mean += height * np.exp(-(x - pos) ** 2 / (2 * sigma ** 2))
+    return rng.poisson(mean).astype(float)
+
+
+def test_find_line_returns_subchannel_centroid_and_fwhm():
+    line = find_line(_spectrum([(400.3, 3.0, 800)]), None, near=402)
+    assert abs(line.centroid - 400.3) < 0.15 and abs(line.fwhm - 2.3548*3) < 0.6
+
+
+def test_find_line_takes_the_peak_nearest_the_position_in_the_window():
+    c = _spectrum([(380, 3, 800), (420, 3, 2000)])
+    assert abs(find_line(c, None, near=385, window=(360, 440)).centroid - 380) < 0.3
+
+
+def test_find_line_respects_the_window():
+    c = _spectrum([(380, 3, 800)])
+    with pytest.raises(AlignError, match="no peak"):
+        find_line(c, None, near=500, window=(480, 520))
+
+
+def test_find_line_without_window_needs_the_mark_on_the_peak():
+    c = _spectrum([(380, 3, 800)])
+    with pytest.raises(AlignError):
+        find_line(c, None, near=600)
+
+
+def test_gain_factor():
+    assert gain_factor(1000.0, 980.0) == pytest.approx(1000/980)
+    with pytest.raises(AlignError):
+        gain_factor(1000.0, 0.0)
