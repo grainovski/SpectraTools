@@ -87,9 +87,14 @@ def stretch(data, variance, axis, g):
 
 @dataclass(frozen=True)
 class Line:
-    """A fitted line, in the spectrum's BINS."""
+    """A fitted line, in the spectrum's BINS.
+
+    `others` counts the other found peaks that were also candidates (in
+    the window, or near enough the mark): non-zero means the nearest was
+    taken from two or more, which the caller may want to point out."""
     centroid: float
     fwhm: float
+    others: int = 0
 
 
 def find_line(counts, variance, near, window=None):
@@ -132,7 +137,7 @@ def find_line(counts, variance, near, window=None):
         inside = abs(centroid - near) <= SEARCH_HALF_WIDTH_FWHM * peak.fwhm
     if not inside:
         raise AlignError("fitted centroid outside the search window")
-    return Line(centroid, fwhm)
+    return Line(centroid, fwhm, others=len(cands) - 1)
 
 
 def gain_factor(p_ref, p):

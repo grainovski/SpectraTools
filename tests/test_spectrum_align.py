@@ -108,3 +108,12 @@ def test_find_line_with_supplied_variance_agrees():
     a = find_line(c, None, near=402)
     b = find_line(c, c.copy(), near=402)
     assert abs(a.centroid - b.centroid) < 0.01
+
+
+def test_find_line_counts_the_other_candidates():
+    lone = find_line(_spectrum([(400, 3, 800)]), None, near=400)
+    assert lone.others == 0
+    c = _spectrum([(380, 3, 800), (420, 3, 2000)])
+    pair = find_line(c, None, near=385, window=(360, 440))
+    assert pair.others == 1 and abs(pair.centroid - 380) < 0.3
+    assert find_line(c, None, near=385, window=(360, 400)).others == 0

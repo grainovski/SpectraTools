@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QMenu, QMessageBox
 from channel_axis import ChannelAxis, to_channel
 from main_window import MainWindow
 from spectrum import LoadedSpectrum
+from histogram_io import load_histogram
 from spectrum_align import find_line
 
 
@@ -110,8 +111,9 @@ def test_align_moves_the_other_spectrum_line_onto_the_active_one(qapp):
     assert other.fits == []
     assert np.array_equal(active.data, active_before)
     message = _message(main_window)
-    assert message.startswith("Aligned 1 spectra to channel ")
-    assert "x1.02" in message
+    assert message.startswith("Aligned 1 spectrum to channel ")
+    assert ": other.txt x1.02" in message
+    assert "two lines" not in message
     assert main_window.undo_alignment_action.isEnabled() is True
     assert main_window.fit_controller.state.pending_fit_click is None
 
@@ -143,7 +145,7 @@ def test_align_skips_a_spectrum_without_the_line_and_names_it(qapp):
     assert np.array_equal(flat.data, flat_before)
     assert "Skipped" in message
     assert "flat_one.txt" in message
-    assert message.startswith("Aligned 1 spectra")
+    assert message.startswith("Aligned 1 spectrum to")
 
 
 def test_align_leaves_hidden_spectra_alone(qapp):
@@ -213,7 +215,7 @@ def test_undo_alignment_restores_data_variance_and_fits(qapp):
     assert other.variance is variance
     assert other.fits is old_fits and other.fits == [fake]
     assert main_window.undo_alignment_action.isEnabled() is False
-    assert _message(main_window) == "Alignment undone for 1 spectra."
+    assert _message(main_window) == "Alignment undone for 1 spectrum."
 
 
 def test_undo_alignment_skips_a_spectrum_changed_since(qapp):
@@ -234,7 +236,7 @@ def test_undo_alignment_skips_a_spectrum_changed_since(qapp):
     assert first.data is first_data
     assert second.data is multiplied
     message = _message(main_window)
-    assert message.startswith("Alignment undone for 1 spectra.")
+    assert message.startswith("Alignment undone for 1 spectrum.")
     assert "Not restored" in message
     assert "second.txt" in message
 
@@ -261,9 +263,120 @@ def test_align_message_gives_energy_when_calibrated(qapp):
     main_window.align_action.trigger()
     message = _message(main_window)
     # The channel and its energy (E = 2 * channel), then the factor.
-    found = re.match(r"Aligned 1 spectra to channel (\d+\.\d\d) \((\d+\.\d\d) keV\) \(x1\.02",
+    found = re.match(r"Aligned 1 spectrum to channel (\d+\.\d\d) \((\d+\.\d\d) keV\): other\.txt x1\.02",
                      message)
     assert found, message
     channel, energy = map(float, found.groups())
     assert abs(channel - 500.0) < 0.1 and abs(energy - 2 * channel) < 0.02
     assert "Lost off the end: " in message and "counts in other.txt" in message
+
+
+def test_reload_after_align_takes_the_file_variance_not_the_stretched_one(qapp):
+    main_window = MainWindow()
+    active = _add(main_window, "active.txt",
+                  _counts([(500.0, 10000)], seed=1), active=True)
+    path = os.path.join(tempfile.mkdtemp(), "run2.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(str(int(v)) for v in _counts([(490.0, 10000)], seed=2)))
+    other = LoadedSpectrum(path, load_histogram(path), "#ff7f0e")
+    main_window.spectra.append(other)
+    main_window._plot_data()
+    main_window.fit_controller.state.pending_fit_click = 500.0
+    main_window.align_action.trigger()
+    assert other.variance is not None          # the stretch's variance
+
+    active.active, other.active = False, True
+    main_window._plot_data()
+    assert main_window.reload_spectrum_action.isEnabled()
+    main_window.reload_spectrum_action.trigger()
+    assert other.variance is None
+    assert np.array_equal(other.data, load_histogram(path))
+
+
+def test_small_loss_off_the_end_is_not_reported(qapp):
+    main_window = MainWindow()
+    # g = 1.002: about 4 background bins (80 counts of ~60000) fall off.
+    _two(main_window, other_lines=((499.0, 10000), (998.0, 10000)))
+    main_window.fit_controller.state.pending_fit_click = 500.0
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert message.startswith("Aligned 1 spectrum"), message
+    assert "Lost off the end" not in message
+
+
+def test_long_lists_in_the_message_are_capped(qapp):
+    main_window = MainWindow()
+    _add(main_window, "active.txt", _counts([(500.0, 10000)], seed=1), active=True)
+    for k in range(4):
+        _add(main_window, f"run{k}.txt", _counts([(490.0 + k, 10000)], seed=10 + k))
+    for k in range(4):
+        _add(main_window, f"flat{k}.txt", _counts([], seed=20 + k))
+    main_window.fit_controller.state.pending_fit_click = 500.0
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert message.startswith("Aligned 4 spectra to channel "), message
+    assert "run0.txt x1.0" in message and "run2.txt x1.0" in message
+    assert "run3.txt" not in message
+    assert "flat0.txt (" in message and "flat3.txt" not in message
+    # Factors, skipped and lost-off-the-end each show 3 of 4.
+    assert message.count("and 1 more") == 3
+
+
+def test_two_lines_in_the_search_window_are_pointed_out(qapp):
+    main_window = MainWindow()
+    _two(main_window, other_lines=((490.0, 10000), (515.0, 10000)))
+    main_window.fit_controller.state.pending_fit_click = 500.0
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert "other.txt: two lines in the search window, check it or mark a region" in message
+    assert "active.txt: two lines" not in message
+
+
+def test_undo_after_closing_one_aligned_spectrum_restores_the_other(qapp):
+    main_window = MainWindow()
+    _add(main_window, "active.txt", _counts([(500.0, 10000)], seed=1), active=True)
+    first_data = _counts([(490.0, 10000)], seed=2)
+    first = _add(main_window, "first.txt", first_data)
+    second = _add(main_window, "second.txt", _counts([(495.0, 10000)], seed=3))
+    main_window.fit_controller.state.pending_fit_click = 500.0
+    main_window.align_action.trigger()
+    main_window._remove_spectrum(second.path)
+    assert main_window.undo_alignment_action.isEnabled() is True
+    main_window.undo_alignment_action.trigger()
+    assert first.data is first_data
+    assert _message(main_window) == "Alignment undone for 1 spectrum."
+
+
+def test_undo_is_disabled_when_every_aligned_spectrum_is_closed(qapp):
+    main_window = MainWindow()
+    active, other = _two(main_window)
+    third = _add(main_window, "third.txt", _counts([(500.0, 3000)], seed=7))
+    main_window.fit_controller.state.pending_fit_click = 500.0
+    main_window.align_action.trigger()
+    assert main_window.undo_alignment_action.isEnabled() is True
+    main_window._remove_spectrum(other.path)
+    assert len(main_window._alignment_undo) == 1      # the third remains
+    assert main_window.undo_alignment_action.isEnabled() is True
+    main_window._remove_spectrum(third.path)
+    assert main_window._alignment_undo == []
+    assert main_window.undo_alignment_action.isEnabled() is False
+
+
+def test_align_with_a_coarse_active_axis_and_a_single_mark(qapp):
+    main_window = MainWindow()
+    active_axis = ChannelAxis(8.006, 16.0147)
+    active = _add(main_window, "coarse.txt",
+                  _counts([(500.0, 200000)], seed=8, n=1024), active=True, axis=active_axis)
+    other_axis = ChannelAxis(4.0, 8.0)
+    target = active_axis.to_channel(500.0)
+    other = _add(main_window, "finer.txt",
+                 _counts([(other_axis.to_index(0.99 * target), 200000)], seed=9, n=2048,
+                         sigma=3.0 * 16.0147 * 0.99 / 8.0),
+                 axis=other_axis)
+    main_window.fit_controller.state.pending_fit_click = 500.0   # active BINS
+    main_window.align_action.trigger()
+    assert main_window._alignment_undo, _message(main_window)
+    ref = active_axis.to_channel(find_line(active.data, None, 500.0).centroid)
+    got = other_axis.to_channel(
+        find_line(other.data, other.variance, other_axis.to_index(ref)).centroid)
+    assert abs(got - ref) < 0.5

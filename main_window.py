@@ -107,6 +107,26 @@ _AXIS_MISMATCH = (
     "line up and cannot be combined bin by bin."
 )
 
+#: Align Spectra reports the counts a stretch pushed off the end only when
+#: they exceed this fraction of the spectrum's total: a little background
+#: from the last few bins always goes, and is not worth a warning.
+ALIGN_LOST_REPORT_FRACTION = 0.005
+#: How many names each list in Align's status message shows before
+#: "and N more".
+ALIGN_MESSAGE_LIST_LIMIT = 3
+
+
+def _spectra_count(n):
+    return f"{n} spectrum" if n == 1 else f"{n} spectra"
+
+
+def _capped(items, sep):
+    """`items` joined by `sep`, at most ALIGN_MESSAGE_LIST_LIMIT of them
+    and then "and N more"."""
+    shown = sep.join(items[:ALIGN_MESSAGE_LIST_LIMIT])
+    rest = len(items) - ALIGN_MESSAGE_LIST_LIMIT
+    return f"{shown} and {rest} more" if rest > 0 else shown
+
 
 def _magnifier_icon(sign, dark=False):
     # A filled silhouette (ring + handle, both solid-filled, no stroked
@@ -1179,7 +1199,12 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             channel_window = (to_channel(ref_axis, region[0]),
                               to_channel(ref_axis, region[1]))
 
-        aligned, factors, skipped, lost_notes, undo = 0, [], [], [], []
+        factors, skipped, lost_notes, undo = [], [], [], []
+        # find_line takes the found peak nearest the mark; when it had to
+        # choose, the user should look at which one it took.
+        ambiguous = []
+        if ref_line.others:
+            ambiguous.append(os.path.basename(active.path))
         for s in visible:
             if s is active:
                 continue
@@ -1193,12 +1218,14 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             except AlignError as exc:
                 skipped.append(f"{name} ({exc})")
                 continue
-            aligned += 1
-            factors.append(f"x{g:.4f}")
+            if line.others:
+                ambiguous.append(name)
+            factors.append(f"{name} x{g:.4f}")
             if abs(g - 1.0) <= 1e-9:
                 continue
             undo.append((s, new_data, s.data, s.variance, s.fits, new_variance))
-            if lost != 0:
+            total = abs(float(np.sum(s.data)))
+            if abs(lost) > ALIGN_LOST_REPORT_FRACTION * total:
                 lost_notes.append(f"{lost:.1f} counts in {name}")
 
         if undo:
@@ -1217,12 +1244,17 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         where = f"channel {p_ref:.2f}"
         if self._calibration_active and self._calibration is not None:
             where += f" ({self.raw_to_display(p_ref):.2f} keV)"
-        message = f"Aligned {aligned} spectra to {where}"
-        message += f" ({', '.join(factors)})." if factors else "."
+        message = f"Aligned {_spectra_count(len(factors))} to {where}"
+        message += f": {_capped(factors, ', ')}." if factors else "."
         if skipped:
-            message += f" Skipped: {'; '.join(skipped)}."
+            message += f" Skipped: {_capped(skipped, '; ')}."
         if lost_notes:
-            message += f" Lost off the end: {'; '.join(lost_notes)}."
+            message += f" Lost off the end: {_capped(lost_notes, '; ')}."
+        for name in ambiguous[:ALIGN_MESSAGE_LIST_LIMIT]:
+            message += f" {name}: two lines in the search window, check it or mark a region."
+        if len(ambiguous) > ALIGN_MESSAGE_LIST_LIMIT:
+            message += (f" And {len(ambiguous) - ALIGN_MESSAGE_LIST_LIMIT} more "
+                        "with two lines in the search window.")
         show(message, 8000)
 
     def _undo_alignment(self, _checked=False):
@@ -1242,9 +1274,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         self.fit_controller.reset_marks()
         self._plot_data(preserve_view=True)
         self._update_operations_availability()
-        message = f"Alignment undone for {restored} spectra."
+        message = f"Alignment undone for {_spectra_count(restored)}."
         if not_restored:
-            message += f" Not restored: {'; '.join(not_restored)}."
+            message += f" Not restored: {_capped(not_restored, '; ')}."
         self.fit_controller._show_status_message(message, 8000)
 
     # Add and Subtract differ only in the operation and its wording:
@@ -2116,12 +2148,14 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 except StopIteration:
                     raise RootError(f"{object_path!r} is no longer in the file")
                 data, _axis = load_spectrum(path, key)
+                variance = None
             else:
                 spectrum, error, _calibration = self._try_load_spectrum(path)
                 if error:
                     QMessageBox.warning(self, "Could not reload", error)
                     return
                 data = spectrum.data
+                variance = spectrum.variance
                 # _try_load_spectrum allocates a colour for the throwaway
                 # spectrum it builds; hand it back so reloading repeatedly
                 # does not walk the palette.
@@ -2131,6 +2165,11 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             return
 
         active.data = data
+        # What the file says, not what an operation left behind: an
+        # aligned, multiplied or normalized spectrum carries a propagated
+        # variance for its OLD counts, which would otherwise weight fits
+        # of the fresh ones.
+        active.variance = variance
         # A spectrum that changed length invalidates anything anchored to a
         # channel number: the marks and fits describe positions that may no
         # longer mean the same thing. Dropping them silently would be worse
@@ -2955,6 +2994,10 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
     def _remove_spectrum(self, path):
         removed_was_active = any(s.path == path and s.active for s in self.spectra)
         self.spectra = [s for s in self.spectra if s.path != path]
+        # A closed spectrum cannot be un-aligned; Undo then covers the rest
+        # (and is greyed out by _plot_data's availability update when
+        # nothing is left).
+        self._alignment_undo = [e for e in self._alignment_undo if e[0].path != path]
         if removed_was_active and self.spectra:
             self.spectra[0].active = True
         # Drop just this row; every other row is unaffected by a removal.
