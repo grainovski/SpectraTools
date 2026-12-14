@@ -69,6 +69,9 @@ from spe_io import save_spe
 from spectrum import (
     LoadedSpectrum, active_spectrum, next_color, pan_button_is_active,
 )
+from spectrum_align import (
+    SEARCH_HALF_WIDTH_FWHM, AlignError, find_line, gain_factor, stretch,
+)
 from spectrum_operations import (
     add, combined_variance, multiply, normalize_factors, rebin, rebinned_variance,
     reference_value, scaled_variance, subtract,
@@ -484,6 +487,10 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         #: would live only as long as its results window, and applying it to
         #: a spectrum loaded later would mean refitting.
         self._efficiency = None
+        #: One level of Undo Alignment: (spectrum, aligned_data, old_data,
+        #: old_variance, old_fits) for each spectrum the last alignment
+        #: changed. Empty when there is nothing to undo.
+        self._alignment_undo = []
 
         self._build_spectrum_panel()
         self._build_menu()
@@ -764,6 +771,21 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         self.normalize_action.setEnabled(False)
         self.normalize_action.triggered.connect(self._normalize_spectra)
         self.operations_menu.addAction(self.normalize_action)
+
+        self.align_action = QAction("Align Spectra to Peak", self)
+        self.align_action.setShortcut("Ctrl+J")
+        self.align_action.setToolTip(
+            "Stretch every other visible spectrum so the marked line sits "
+            "where it is in the active spectrum (gain drift)")
+        self.align_action.setEnabled(False)
+        self.align_action.triggered.connect(self._align_spectra)
+        self.operations_menu.addAction(self.align_action)
+
+        self.undo_alignment_action = QAction("Undo Alignment", self)
+        self.undo_alignment_action.setShortcut("Ctrl+Shift+J")
+        self.undo_alignment_action.setEnabled(False)
+        self.undo_alignment_action.triggered.connect(self._undo_alignment)
+        self.operations_menu.addAction(self.undo_alignment_action)
 
         self.add_action = QAction("Add Spectra...", self)
         self.add_action.setShortcut("Ctrl+A")
@@ -1119,6 +1141,111 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             self.fit_controller._show_status_message(
                 f"Skipped (zero reference value): {', '.join(skipped)}", 5000
             )
+
+    def _align_spectra(self, _checked=False):
+        """Stretch every other visible spectrum about channel 0 so the line
+        marked in the active spectrum falls at the same detector channel in
+        all of them. The active spectrum is the reference and never changes."""
+        visible = [s for s in self.spectra if s.visible]
+        active = active_spectrum(self.spectra)
+        if len(visible) < 2 or active is None:
+            return
+        show = self.fit_controller._show_status_message
+        state = self.fit_controller.state
+        # Marks are in BINS of the active spectrum, as for Normalize.
+        if state.fit_region is not None:
+            region = (min(state.fit_region), max(state.fit_region))
+            near = 0.5 * (region[0] + region[1])
+        elif state.pending_fit_click is not None:
+            region, near = None, state.pending_fit_click
+        else:
+            show("Mark the line (hold r, click) or a region around it to align to.", 8000)
+            return
+
+        ref_axis = axis_of(active)
+        try:
+            ref_line = find_line(active.data, active.variance, near, region)
+        except AlignError as exc:
+            show("Align: the marked line could not be fitted in the active "
+                 f"spectrum ({exc}).", 8000)
+            return
+        # Everything from here on is in detector CHANNELS, so spectra with
+        # different binning compare correctly.
+        p_ref = to_channel(ref_axis, ref_line.centroid)
+        if region is None:
+            half = SEARCH_HALF_WIDTH_FWHM * width_to_channel(ref_axis, ref_line.fwhm)
+            channel_window = (p_ref - half, p_ref + half)
+        else:
+            channel_window = (to_channel(ref_axis, region[0]),
+                              to_channel(ref_axis, region[1]))
+
+        aligned, factors, skipped, lost_notes, undo = 0, [], [], [], []
+        for s in visible:
+            if s is active:
+                continue
+            name = os.path.basename(s.path)
+            axis = axis_of(s)
+            window = (to_index(axis, channel_window[0]), to_index(axis, channel_window[1]))
+            try:
+                line = find_line(s.data, s.variance, to_index(axis, p_ref), window)
+                g = gain_factor(p_ref, to_channel(axis, line.centroid))
+                new_data, new_variance, lost = stretch(s.data, s.variance, axis, g)
+            except AlignError as exc:
+                skipped.append(f"{name} ({exc})")
+                continue
+            aligned += 1
+            factors.append(f"x{g:.4f}")
+            if abs(g - 1.0) <= 1e-9:
+                continue
+            undo.append((s, new_data, s.data, s.variance, s.fits, new_variance))
+            if lost != 0:
+                lost_notes.append(f"{lost:.1f} counts in {name}")
+
+        if undo:
+            # One level: a new alignment replaces whatever could be undone.
+            self._alignment_undo = []
+            for s, new_data, old_data, old_variance, old_fits, new_variance in undo:
+                self._alignment_undo.append((s, new_data, old_data, old_variance, old_fits))
+                s.data = new_data
+                s.variance = new_variance
+                s.fits = []
+
+        self.fit_controller.reset_marks()
+        self._plot_data(preserve_view=True)
+        self._update_operations_availability()
+
+        where = f"channel {p_ref:.2f}"
+        if self._calibration_active and self._calibration is not None:
+            where += f" ({self.raw_to_display(p_ref):.2f} keV)"
+        message = f"Aligned {aligned} spectra to {where}"
+        message += f" ({', '.join(factors)})." if factors else "."
+        if skipped:
+            message += f" Skipped: {'; '.join(skipped)}."
+        if lost_notes:
+            message += f" Lost off the end: {'; '.join(lost_notes)}."
+        show(message, 8000)
+
+    def _undo_alignment(self, _checked=False):
+        """Put back what the last alignment changed, for every spectrum
+        still loaded whose data has not been changed again since."""
+        restored, not_restored = 0, []
+        for s, aligned_data, old_data, old_variance, old_fits in self._alignment_undo:
+            name = os.path.basename(s.path)
+            if not any(s is loaded for loaded in self.spectra):
+                not_restored.append(f"{name} (closed)")
+            elif s.data is not aligned_data:
+                not_restored.append(f"{name} (changed since)")
+            else:
+                s.data, s.variance, s.fits = old_data, old_variance, old_fits
+                restored += 1
+        self._alignment_undo = []
+        self.fit_controller.reset_marks()
+        self._plot_data(preserve_view=True)
+        self._update_operations_availability()
+        message = f"Alignment undone for {restored} spectra."
+        if not_restored:
+            message += f" Not restored: {'; '.join(not_restored)}."
+        self.fit_controller._show_status_message(message, 8000)
 
     # Add and Subtract differ only in the operation and its wording:
     # (window title, verb in the error, sign in the result's name).
@@ -3020,6 +3147,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         self.auto_calibrate_action.setEnabled(active is not None)
         visible_count = sum(1 for s in self.spectra if s.visible)
         self.normalize_action.setEnabled(visible_count >= 2)
+        self.align_action.setEnabled(visible_count >= 2)
+        self.undo_alignment_action.setEnabled(bool(self._alignment_undo))
         self.add_action.setEnabled(len(self.spectra) >= 2)
         self.subtract_action.setEnabled(len(self.spectra) >= 2)
 
