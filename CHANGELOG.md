@@ -4,6 +4,41 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [7.4.2] - unreleased
+
+New Operations > Align Spectra to Peak and Undo Alignment for gain drift
+between runs, and Reload Spectrum no longer keeps a stale variance.
+Tests: TBD (was 2877).
+
+### Added
+
+- **Align Spectra to Peak (Ctrl+J) and Undo Alignment (Ctrl+Shift+J) in
+  the Operations menu.** Mark a line in the active spectrum (hold R, click
+  once for a channel or twice for a region); every other visible spectrum
+  is stretched by g = p(active) / p(other) about channel 0, where p is the
+  fitted line position, so the line sits at the same channel in all of
+  them. A region is the search window in every spectrum; with a single
+  channel the window is +-3 FWHM around the line fitted in the active
+  spectrum, so a drift of more than a few FWHM needs a region mark. In
+  each other spectrum the peak found nearest the position is fitted. The
+  counts are shared out among the new channels in proportion to the
+  overlap, so totals are kept (non-integer counts, variance propagated).
+  The active spectrum and hidden spectra never change; fits on aligned
+  spectra are cleared. A spectrum without a usable line is skipped and
+  named with the reason; counts pushed past the last channel are reported
+  only above 0.5% of the spectrum's total; a note appears when a search
+  window held two lines. Aligned spectra share the active spectrum's
+  calibration and can be added with Add Spectra. Undo Alignment restores
+  the last alignment only, not a spectrum changed since (multiplied or
+  reloaded, for example); closing a spectrum drops it from Undo.
+
+### Fixed
+
+- **Reload Spectrum resets the variance.** It now takes the variance the
+  file gives (Poisson, if none), so a multiplied, normalized or aligned
+  spectrum reloaded from its file is no longer fitted with the variance
+  of its old counts.
+
 ## [7.4.1] - 2026-12-13
 
 A calibration run's gain match now fits the data it sorts: CH1's Co-60

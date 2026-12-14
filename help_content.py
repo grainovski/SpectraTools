@@ -121,6 +121,8 @@ program supports.</p>
 <tr><td><kbd>Ctrl+M</kbd></td><td>Multiply by Factor...</td></tr>
 <tr><td><kbd>Ctrl+R</kbd></td><td>Rebin by Factor...</td></tr>
 <tr><td><kbd>Ctrl+N</kbd></td><td>Normalize Spectra</td></tr>
+<tr><td><kbd>Ctrl+J</kbd></td><td>Align Spectra to Peak</td></tr>
+<tr><td><kbd>Ctrl+Shift+J</kbd></td><td>Undo Alignment</td></tr>
 <tr><td><kbd>Ctrl+A</kbd></td><td>Add Spectra...</td></tr>
 <tr><td><kbd>Ctrl+Shift+A</kbd></td><td>Subtract Spectra...</td></tr>
 <tr><td><kbd>Ctrl+Shift+G</kbd></td><td>Sort List-Mode &gamma;&gamma; Data...</td></tr>
@@ -319,7 +321,7 @@ The curve is still valid; it simply cannot be applied until some
 calibration is active again, because applying it is what gives each bin an
 energy.</p>
 
-<h3>5. Multiply, Rebin, and Normalize</h3>
+<h3>5. Multiply, Rebin, Normalize, and Align</h3>
 <p><b>Multiply by Factor...</b> (<kbd>Ctrl+M</kbd>) scales the active
 spectrum's counts by a factor you enter. <b>Rebin by Factor...</b>
 (<kbd>Ctrl+R</kbd>) combines that many adjacent channels into one,
@@ -334,6 +336,40 @@ comparing spectra taken with different live times. Multiply keeps the
 scaled counts exactly, fractions included (since 7.1.0; earlier versions
 rounded every channel to a whole count, which at a few counts per channel
 lost or added a noticeable share of the total).</p>
+
+<p><b>Align Spectra to Peak</b> (<kbd>Ctrl+J</kbd>) corrects a gain drift
+between runs of one detector: it stretches every other <i>visible</i>
+spectrum (at least two must be visible) so that a line you mark in the
+<i>active</i> spectrum falls at the same channel in all of them. Mark the
+line first -- hold <kbd>R</kbd> and click once for a channel, or twice for
+a region around the line. The active spectrum is the reference and never
+changes; hidden spectra are not touched. A region is the search window in
+every spectrum. With a single channel, the line is fitted in the active
+spectrum and the search window is &plusmn;3 FWHM around its centroid, so
+a drift of more than a few FWHM needs a region mark instead. In each other
+spectrum the peak found nearest the marked position is fitted, and the
+spectrum is stretched by the factor g = (line channel in the active
+spectrum) / (line channel in that spectrum) about channel 0, the way a
+gain drift scales the channel axis. The counts are shared out among the
+new channels in proportion to the overlap, so the total is kept; the
+result holds non-integer counts, and the variance is propagated. Fits
+already made on an aligned spectrum are cleared, since they described the
+old positions. The status bar reports the channel aligned to (with the
+energy when a calibration is active) and the factor for each spectrum.</p>
+<p>A spectrum with no usable line in the window (no peak, no background
+beside it, or a failed fit) is skipped and named in the status bar with
+the reason. Counts the stretch pushes past the last channel are reported
+only when they exceed 0.5% of that spectrum's total. When two peaks were
+found in a search window the status bar says so, so you can check which
+was taken or mark a region. Aligned spectra share the active spectrum's
+channel scale and calibration, so they can be combined with <b>Add
+Spectra...</b>.</p>
+<p><b>Undo Alignment</b> (<kbd>Ctrl+Shift+J</kbd>) puts back the counts,
+variance and fits of the last alignment only (one level; a new alignment
+replaces it). It does not restore a spectrum that was changed since --
+multiplied, normalized or reloaded, for example -- and a spectrum you
+closed drops out of Undo; the status bar names both cases. <b>Reload
+Spectrum</b> also gives back the file's original counts.</p>
 
 <h3>6. Add and Subtract Spectra</h3>
 <p><b>Add Spectra...</b> (<kbd>Ctrl+A</kbd>) and <b>Subtract
