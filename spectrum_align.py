@@ -31,8 +31,6 @@ from dataclasses import dataclass
 
 import numpy as np
 
-import peak_search
-from auto_calibrate import _fit_one
 from channel_axis import to_channel, to_index
 from peak_fit import channel_indices
 from spectrum_operations import poisson_variance
@@ -114,6 +112,11 @@ def find_line(counts, variance, near, window=None):
     to `near` is fitted. Raises AlignError if there is none, the fit
     fails, or the fitted centroid left the same range.
     """
+    # Imported here, not at the top: both pull in scipy, which the main
+    # window must not load before it appears (tests/test_startup_imports.py).
+    import peak_search
+    from auto_calibrate import _fit_one
+
     counts = np.asarray(counts, dtype=float)
     found = peak_search.search(counts)
     if window is not None:

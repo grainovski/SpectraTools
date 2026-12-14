@@ -8,7 +8,7 @@ when individual pieces of work happened.
 
 New Operations > Align Spectra to Peak and Undo Alignment for gain drift
 between runs, and Reload Spectrum no longer keeps a stale variance.
-Tests: TBD (was 2877).
+Tests: 2919 (was 2877).
 
 ### Added
 
