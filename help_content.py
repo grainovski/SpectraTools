@@ -358,10 +358,19 @@ new channels in proportion to the overlap, so the total is kept (apart
 from counts pushed past the last channel); the result holds non-integer counts, and the variance is propagated. Fits
 already made on an aligned spectrum are cleared, since they described the
 old positions. The status bar reports the channel aligned to (with the
-energy when a calibration is active) and the factor for each spectrum.</p>
-<p>A spectrum with no usable line in the window (for example no peak, no
-background beside it, or a failed fit) is skipped and named in the status
-bar with the reason. Counts the stretch pushes past the last channel are
+energy when a calibration is active) and the factor for each spectrum,
+with its error from the two fitted centroids in parentheses (x1.0123(4)
+means 1.0123 &plusmn; 0.0004).</p>
+<p>A line whose fit does not describe the peak it was found as -- a
+centroid more than 0.5 of the found FWHM away, or a width more than 2x
+the found FWHM (or under 0.5x, for found peaks wider than 10 channels)
+-- is refused: in the active spectrum nothing is aligned, in another
+spectrum that spectrum is skipped. A spectrum is also skipped when its
+fitted line is not 0.67-1.5x the width the active line implies there
+(the active FWHM / g), or when g is outside 0.8-1.25: either means a
+different line was taken. A spectrum with no usable line in the window
+(for example no peak, no background beside it, or a failed fit) is
+skipped and named in the status bar with the reason. Counts the stretch pushes past the last channel are
 reported only when they exceed 0.5% of that spectrum's counts (summed as
 absolute values, so a subtracted spectrum that nets to about zero is
 judged by what it holds). When two peaks were found in a search window

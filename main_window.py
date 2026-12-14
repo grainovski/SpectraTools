@@ -70,7 +70,7 @@ from spectrum import (
     LoadedSpectrum, active_spectrum, next_color, pan_button_is_active,
 )
 from spectrum_align import (
-    SEARCH_HALF_WIDTH_FWHM, AlignError, find_line, gain_factor, stretch,
+    SEARCH_HALF_WIDTH_FWHM, AlignError, find_line, gain_factor_with_error, stretch,
 )
 from spectrum_operations import (
     add, combined_variance, multiply, normalize_factors, rebin, rebinned_variance,
@@ -80,7 +80,7 @@ from spectrum_files import SPECTRUM_FILTER, load_spectrum_file
 from spk_io import save_spk
 import system_memory
 from theme import qt_stylesheet, refresh_builtin_toolbar_icons, style_axes, style_nav_toolbar_palette
-from value_format import count_text
+from value_format import compact, count_text
 
 ZOOM_FACTOR = 1.5
 _ICON_SIZE = 24
@@ -122,6 +122,15 @@ ALIGN_FAR_LINE_FWHM = 2.0
 #: many of its own bins either side of the expected position, so a coarse
 #: spectrum is not searched in a window narrower than its bins.
 ALIGN_MIN_WINDOW_BINS = 2.0
+#: A line found in another spectrum is aligned to only if its fitted FWHM
+#: in detector channels is within these multiples of the width the active
+#: line implies there (the active FWHM / g: a gain drift scales widths as
+#: it scales positions). Outside, it is a different or a runaway line.
+ALIGN_WIDTH_MATCH = (0.67, 1.5)
+#: Stretch factors outside this band are refused: a gain drift between
+#: runs of one detector is a few percent, so a factor this far from 1
+#: means a different line was taken.
+ALIGN_FACTOR_BAND = (0.8, 1.25)
 
 
 def _spectra_count(n):
@@ -1207,6 +1216,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # Everything from here on is in detector CHANNELS, so spectra with
         # different binning compare correctly.
         p_ref = to_channel(ref_axis, ref_line.centroid)
+        p_ref_err = width_to_channel(ref_axis, ref_line.centroid_err)
         if region is None:
             half = SEARCH_HALF_WIDTH_FWHM * width_to_channel(ref_axis, ref_line.fwhm)
             channel_window = (p_ref - half, p_ref + half)
@@ -1235,7 +1245,17 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             try:
                 line = find_line(s.data, s.variance, expected, window,
                                  variance_floor=getattr(s, "variance_floor", 1.0))
-                g = gain_factor(p_ref, to_channel(axis, line.centroid))
+                g, g_err = gain_factor_with_error(
+                    p_ref, p_ref_err, to_channel(axis, line.centroid),
+                    width_to_channel(axis, line.centroid_err))
+                if not ALIGN_FACTOR_BAND[0] <= g <= ALIGN_FACTOR_BAND[1]:
+                    raise AlignError(
+                        f"factor x{g:.4f} outside {ALIGN_FACTOR_BAND[0]:g}-"
+                        f"{ALIGN_FACTOR_BAND[1]:g}, a different line?")
+                width_ratio = width_to_channel(axis, line.fwhm) / (ref_fwhm / g)
+                if not ALIGN_WIDTH_MATCH[0] <= width_ratio <= ALIGN_WIDTH_MATCH[1]:
+                    raise AlignError(
+                        f"line {width_ratio:.2f}x the expected width, a different line?")
                 new_data, new_variance, lost = stretch(s.data, s.variance, axis, g)
             except AlignError as exc:
                 skipped.append(f"{name} ({exc})")
@@ -1247,7 +1267,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             if distance > ALIGN_FAR_LINE_FWHM * ref_fwhm:
                 notes.append(f"{name}: line found {distance:.1f} channels from the "
                              "expected position, check it or mark a region.")
-            factors.append(f"{name} x{g:.4f}")
+            # With its error when both fits gave one, else to 4 decimals.
+            shown = compact(g, g_err) if math.isfinite(g_err) and g_err > 0 else f"{g:.4f}"
+            factors.append(f"{name} x{shown}")
             if abs(g - 1.0) <= 1e-9:
                 continue
             undo.append((s, new_data, s.data, s.variance, s.fits, new_variance))

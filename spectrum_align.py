@@ -36,7 +36,18 @@ from peak_fit import channel_indices
 from spectrum_operations import poisson_variance
 
 SEARCH_HALF_WIDTH_FWHM = 3.0     # without a window: +-3 FWHM about the mark
-RUNAWAY_WIDTH_RATIO = 3.0        # a fit wider than this x the found FWHM is a runaway
+# A fit that does not describe the peak it was seeded on would stretch a
+# spectrum by a wrong factor (audit 7.4.2 A1: a LaBr bump fitted 0.75 found
+# FWHM off and 2.6x as wide moved g by 1.1%). Good lines fit within
+# 0.15 found FWHM of the found channel and 0.9-1.4x its width.
+RUNAWAY_WIDTH_RATIO = 2.0        # a fit wider than this x the found FWHM is a runaway
+NARROW_WIDTH_RATIO = 0.5         # ... or narrower than this x the found FWHM
+CENTROID_SHIFT_FWHM = 0.5        # ... or this many found FWHM from the found channel
+# peak_search measures a found FWHM on a 9-channel Savitzky-Golay smoothed
+# spectrum, so below about 10 channels the width it reports is set by the
+# smoothing: a line of true FWHM 1.5-3 channels is found ~5 wide, and its
+# (right) fit is 0.3-0.6x that. The narrow test is made only above this.
+NARROW_CHECK_MIN_FOUND_FWHM = 10.0
 
 
 class AlignError(ValueError):
@@ -101,6 +112,7 @@ class Line:
     centroid: float
     fwhm: float
     others: int = 0
+    centroid_err: float = math.nan
 
 
 def find_line(counts, variance, near, window=None, variance_floor=1.0):
@@ -111,7 +123,9 @@ def find_line(counts, variance, near, window=None, variance_floor=1.0):
     SEARCH_HALF_WIDTH_FWHM of their own found FWHM of `near`; the nearest
     to `near` is fitted. `variance_floor` is the spectrum's own
     (spectrum.variance_floor), passed to the fit. Raises AlignError if there is none, the fit
-    fails, or the fitted centroid left the same range.
+    fails, the fit does not describe the found peak (see
+    CENTROID_SHIFT_FWHM, RUNAWAY_WIDTH_RATIO, NARROW_WIDTH_RATIO), or the
+    fitted centroid left the same range.
     """
     # Imported here, not at the top: both pull in scipy, which the main
     # window must not load before it appears (tests/test_startup_imports.py).
@@ -139,17 +153,23 @@ def find_line(counts, variance, near, window=None, variance_floor=1.0):
     centroid, fwhm = float(one.position), float(one.fwhm)
     if not (math.isfinite(centroid) and math.isfinite(fwhm)):
         raise AlignError("fit failed")
-    # A runaway fit (no positive area, or far wider than the peak it was
-    # seeded on) would stretch a spectrum by a wrong factor.
-    if not (one.area > 0.0) or fwhm > RUNAWAY_WIDTH_RATIO * peak.fwhm:
+    if not (one.area > 0.0):
         raise AlignError("fit failed")
+    # A runaway fit (far from, or far wider or narrower than, the peak it
+    # was seeded on) would stretch a spectrum by a wrong factor.
+    too_narrow = (peak.fwhm > NARROW_CHECK_MIN_FOUND_FWHM
+                  and fwhm < NARROW_WIDTH_RATIO * peak.fwhm)
+    if (abs(centroid - peak.channel) > CENTROID_SHIFT_FWHM * peak.fwhm
+            or fwhm > RUNAWAY_WIDTH_RATIO * peak.fwhm or too_narrow):
+        raise AlignError("fit does not describe the peak")
     if window is not None:
         inside = window[0] <= centroid <= window[1]
     else:
         inside = abs(centroid - near) <= SEARCH_HALF_WIDTH_FWHM * peak.fwhm
     if not inside:
         raise AlignError("fitted centroid outside the search window")
-    return Line(centroid, fwhm, others=len(cands) - 1)
+    centroid_err = float(getattr(one, "position_err", math.nan))
+    return Line(centroid, fwhm, others=len(cands) - 1, centroid_err=centroid_err)
 
 
 def gain_factor(p_ref, p):
@@ -160,3 +180,12 @@ def gain_factor(p_ref, p):
     if not math.isfinite(g):
         raise AlignError("peak at or below channel 0")
     return g
+
+
+def gain_factor_with_error(p_ref, err_ref, p, err):
+    """(g, g_err): `gain_factor` and its error from the two centroid
+    errors, g_err = g * sqrt((err_ref/p_ref)**2 + (err/p)**2). An unknown
+    (nan) error gives a nan g_err."""
+    g = gain_factor(p_ref, p)
+    g_err = g * math.hypot(float(err_ref) / p_ref, float(err) / p)
+    return g, g_err

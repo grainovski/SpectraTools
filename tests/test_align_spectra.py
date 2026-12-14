@@ -1,6 +1,7 @@
 """End-to-end tests of Operations > Align Spectra to Peak and Undo Alignment,
 driven through the real window's menu actions."""
 
+import math
 import os
 import re
 import tempfile
@@ -407,6 +408,12 @@ def test_a_line_near_the_expected_position_is_not_pointed_out(qapp):
 
 def test_search_window_is_at_least_two_bins_of_a_coarse_spectrum(qapp, monkeypatch):
     import main_window as main_window_module
+
+    # The coarse line is 1.5 coarse bins (24 channels) sigma against the
+    # active line's 2 channels: a line that narrow cannot be fitted in
+    # 16-channel bins, and only the window is tested here, so the width
+    # match (tests/test_audit742_align.py) is turned off.
+    monkeypatch.setattr(main_window_module, "ALIGN_WIDTH_MATCH", (0.0, math.inf))
 
     def run():
         main_window = MainWindow()
