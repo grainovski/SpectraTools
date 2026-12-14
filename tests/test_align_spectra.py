@@ -13,7 +13,7 @@ from channel_axis import ChannelAxis, to_channel
 from main_window import MainWindow
 from spectrum import LoadedSpectrum
 from histogram_io import load_histogram
-from spectrum_align import find_line
+from spectrum_align import find_line, stretch
 
 
 class _FakeFit:
@@ -380,3 +380,72 @@ def test_align_with_a_coarse_active_axis_and_a_single_mark(qapp):
     got = other_axis.to_channel(
         find_line(other.data, other.variance, other_axis.to_index(ref)).centroid)
     assert abs(got - ref) < 0.5
+
+
+def test_a_line_far_from_the_expected_position_is_aligned_but_pointed_out(qapp):
+    main_window = MainWindow()
+    # The active line: FWHM about 7 channels. The other's is 17 channels
+    # low, more than ALIGN_FAR_LINE_FWHM (2) FWHM but inside the +-3 FWHM
+    # search window.
+    _, other = _two(main_window, other_lines=((483.0, 10000), (966.0, 10000)))
+    main_window.fit_controller.state.pending_fit_click = 500.0
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert main_window._alignment_undo, message
+    assert "other.txt x1.03" in message
+    assert re.search(r"other\.txt: line found 1[67]\.\d channels from the expected "
+                     r"position, check it or mark a region\.", message), message
+
+
+def test_a_line_near_the_expected_position_is_not_pointed_out(qapp):
+    main_window = MainWindow()
+    _two(main_window)     # 10 channels low: under 2 FWHM
+    main_window.fit_controller.state.pending_fit_click = 500.0
+    main_window.align_action.trigger()
+    assert "line found" not in _message(main_window)
+
+
+def test_search_window_is_at_least_two_bins_of_a_coarse_spectrum(qapp, monkeypatch):
+    import main_window as main_window_module
+
+    def run():
+        main_window = MainWindow()
+        _add(main_window, "fine.txt",
+             _counts([(8000.0, 50000)], seed=5, n=16384, sigma=2.0), active=True)
+        axis = ChannelAxis(8.006, 16.0147)
+        # 24 channels (1.5 coarse bins) low; the active line's +-3 FWHM is
+        # +-14 channels, under one coarse bin either side.
+        other = _add(main_window, "coarse.txt",
+                     _counts([(axis.to_index(8000.0 * 0.997), 200000)],
+                             seed=6, n=1024, sigma=1.5), axis=axis)
+        main_window.fit_controller.state.pending_fit_click = 8000.0
+        main_window.align_action.trigger()
+        return main_window, other
+
+    main_window, _ = run()
+    message = _message(main_window)
+    assert main_window._alignment_undo, message
+    assert "coarse.txt x1.003" in message
+    # Without the widening the line is outside the window.
+    monkeypatch.setattr(main_window_module, "ALIGN_MIN_WINDOW_BINS", 0.0)
+    main_window, _ = run()
+    assert main_window._alignment_undo == []
+    assert "Skipped: coarse.txt (" in _message(main_window)
+
+
+def test_lost_counts_of_a_subtracted_spectrum_are_measured_against_its_counts(qapp):
+    main_window = MainWindow()
+    _add(main_window, "active.txt",
+         _counts([(500.0, 10000), (1000.0, 10000)], seed=1), active=True)
+    raw = _counts([(499.0, 10000), (998.0, 10000)], seed=2).astype(float)
+    data = raw - raw.mean()       # nets to about zero
+    _add(main_window, "sub.txt", data, variance=raw.copy())
+    # What falls off is small against the counts but not against the net.
+    lost = stretch(data, raw, None, 500.0 / 499.0)[2]
+    assert abs(lost) > 0.005 * abs(data.sum())
+    assert abs(lost) < 0.005 * np.abs(data).sum()
+    main_window.fit_controller.state.pending_fit_click = 500.0
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert message.startswith("Aligned 1 spectrum"), message
+    assert "Lost off the end" not in message

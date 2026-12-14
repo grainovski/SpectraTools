@@ -13,11 +13,17 @@ spectrum as they are, and moves a peak's centroid by exactly the factor.
 Interpolating the values instead would not conserve counts, and would
 turn Poisson data into something with no honest variance.
 
-The variance follows the same split: a fraction f of a bin carries f**2 of
-its variance. The new bins that share one old bin are therefore correlated
-(they are fractions of the same Poisson sample); that covariance is
-neglected, so neighbouring bins' variances add as if independent. For a
-stretch near 1 each new bin is mostly one old bin and the error is small.
+The variance follows the same split LINEARLY: a fraction f of a bin
+carries f of its variance (var_new_j = sum_i f_ij * var_i). The new bins
+that share one old bin are correlated (they are fractions of the same
+Poisson sample), and the fits treat bins as independent. Giving each
+fraction f**2 of the variance would be right for one bin alone but drops
+the covariance, so sums and fitted areas over several bins come out about
+a third too low -- at ANY g, because across a 16k spectrum the edge
+fractions are spread over [0, 1) even at g = 1.001. The linear split keeps
+a Poisson spectrum Poisson (variance ~= counts), so sums and areas carry
+the right uncertainty; the price is that single-bin variances, and so the
+per-bin fit weights, are somewhat too large.
 """
 
 import math
@@ -58,6 +64,8 @@ def stretch(data, variance, axis, g):
         raise AlignError(f"stretch factor must be finite and positive, got {g!r}")
     data = np.asarray(data, dtype=float)
     var = poisson_variance(data) if variance is None else np.asarray(variance, dtype=float)
+    if var.shape != data.shape:
+        raise AlignError("variance does not match the counts")
     if abs(g - 1.0) <= 1e-9:
         return data.copy(), var.copy(), 0.0
 
@@ -80,7 +88,7 @@ def stretch(data, variance, axis, g):
         inside = (j >= 0) & (j < n)
         idx = j[inside].astype(int)
         new_data += np.bincount(idx, weights=(f * data)[inside], minlength=n)
-        new_var += np.bincount(idx, weights=(f * f * var)[inside], minlength=n)
+        new_var += np.bincount(idx, weights=(f * var)[inside], minlength=n)
         lost += float(np.sum((f * data)[~inside]))
     return new_data, new_var, lost
 

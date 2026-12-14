@@ -346,8 +346,11 @@ a region around the line. The active spectrum is the reference and never
 changes; hidden spectra are not touched. A region is the search window in
 every spectrum. With a single channel, the line is fitted in the active
 spectrum and the search window is &plusmn;3 FWHM around its centroid, so
-a drift of more than a few FWHM needs a region mark instead. In each other
-spectrum the peak found nearest the marked position is fitted, and the
+a drift of more than a few FWHM needs a region mark instead. Either way,
+each spectrum is searched over at least &plusmn;2 of its own bins around
+where the line is expected, so a coarsely binned spectrum is not given a
+window narrower than its bins. In each other spectrum the peak found
+nearest the line fitted in the active spectrum is fitted, and the
 spectrum is stretched by the factor g = (line channel in the active
 spectrum) / (line channel in that spectrum) about channel 0, the way a
 gain drift scales the channel axis. The counts are shared out among the
@@ -356,14 +359,20 @@ from counts pushed past the last channel); the result holds non-integer counts, 
 already made on an aligned spectrum are cleared, since they described the
 old positions. The status bar reports the channel aligned to (with the
 energy when a calibration is active) and the factor for each spectrum.</p>
-<p>A spectrum with no usable line in the window (no peak, no background
-beside it, or a failed fit) is skipped and named in the status bar with
-the reason. Counts the stretch pushes past the last channel are reported
-only when they exceed 0.5% of that spectrum's total. When two peaks were
-found in a search window the status bar says so, so you can check which
-was taken or mark a region. Aligned spectra share the active spectrum's
-channel scale and calibration, so they can be combined with <b>Add
-Spectra...</b>.</p>
+<p>A spectrum with no usable line in the window (for example no peak, no
+background beside it, or a failed fit) is skipped and named in the status
+bar with the reason. Counts the stretch pushes past the last channel are
+reported only when they exceed 0.5% of that spectrum's counts (summed as
+absolute values, so a subtracted spectrum that nets to about zero is
+judged by what it holds). When two peaks were found in a search window
+the status bar says so, so you can check which was taken or mark a
+region; it also points out a spectrum whose line was found more than 2
+FWHM (of the active line) from where it was expected, which is still
+aligned. Aligned spectra keep their own binning; the line now sits at the
+same detector channel in all of them, so the active spectrum's
+calibration applies. Only those binned like the active spectrum can then
+be combined with <b>Add Spectra...</b>, which refuses spectra binned
+differently.</p>
 <p><b>Undo Alignment</b> (<kbd>Ctrl+Shift+J</kbd>) puts back the counts,
 variance and fits of the last alignment only (one level; a new alignment
 replaces it). It does not restore a spectrum that was changed since --

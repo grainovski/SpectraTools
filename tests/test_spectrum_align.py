@@ -18,7 +18,21 @@ def test_stretch_by_two_splits_one_bin_quarter_half_quarter():
     d = np.zeros(10); d[3] = 8.0
     nd, nv, lost = stretch(d, None, None, 2.0)
     assert np.allclose(nd[5:8], [2., 4., 2.]) and np.isclose(nd.sum(), 8.0)
-    assert np.allclose(nv[5:8], [0.0625*8, 0.25*8, 0.0625*8])
+    # The variance is split linearly, like the counts (see the module).
+    assert np.allclose(nv[5:8], [2., 4., 2.])
+
+
+def test_stretch_keeps_a_poisson_spectrum_poisson():
+    # 16k flat Poisson bins: with f**2 the summed variance would be about
+    # a third short even for a stretch this close to 1.
+    d = np.random.default_rng(7).poisson(100.0, 16384).astype(float)
+    nd, nv, _ = stretch(d, None, None, 1.003)
+    assert abs(nv.sum() / nd.sum() - 1.0) < 0.01
+
+
+def test_stretch_rejects_a_variance_of_another_shape():
+    with pytest.raises(AlignError, match="variance does not match the counts"):
+        stretch(np.ones(5), np.ones(4), None, 1.01)
 
 
 def test_stretch_conserves_content_plus_lost():

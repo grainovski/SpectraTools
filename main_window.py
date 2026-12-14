@@ -114,6 +114,14 @@ ALIGN_LOST_REPORT_FRACTION = 0.005
 #: How many names each list in Align's status message shows before
 #: "and N more".
 ALIGN_MESSAGE_LIST_LIMIT = 3
+#: A line found in another spectrum more than this many of the active
+#: line's FWHM from where the active line puts it is still aligned to, but
+#: pointed out: it may be a different line.
+ALIGN_FAR_LINE_FWHM = 2.0
+#: Each spectrum's search window, once in its own bins, spans at least this
+#: many of its own bins either side of the expected position, so a coarse
+#: spectrum is not searched in a window narrower than its bins.
+ALIGN_MIN_WINDOW_BINS = 2.0
 
 
 def _spectra_count(n):
@@ -1199,32 +1207,45 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             channel_window = (to_channel(ref_axis, region[0]),
                               to_channel(ref_axis, region[1]))
 
+        ref_fwhm = width_to_channel(ref_axis, ref_line.fwhm)
         factors, skipped, lost_notes, undo = [], [], [], []
-        # find_line takes the found peak nearest the mark; when it had to
-        # choose, the user should look at which one it took.
-        ambiguous = []
+        # Things the user should look at: find_line took the found peak
+        # nearest the line fitted in the active spectrum, and when it had to
+        # choose, or the line it took is far from where it was expected,
+        # it may be the wrong one.
+        notes = []
         if ref_line.others:
-            ambiguous.append(os.path.basename(active.path))
+            notes.append(f"{os.path.basename(active.path)}: two lines in the "
+                         "search window, check it or mark a region.")
         for s in visible:
             if s is active:
                 continue
             name = os.path.basename(s.path)
             axis = axis_of(s)
-            window = (to_index(axis, channel_window[0]), to_index(axis, channel_window[1]))
+            expected = to_index(axis, p_ref)
+            window = (min(to_index(axis, channel_window[0]), expected - ALIGN_MIN_WINDOW_BINS),
+                      max(to_index(axis, channel_window[1]), expected + ALIGN_MIN_WINDOW_BINS))
             try:
-                line = find_line(s.data, s.variance, to_index(axis, p_ref), window)
+                line = find_line(s.data, s.variance, expected, window)
                 g = gain_factor(p_ref, to_channel(axis, line.centroid))
                 new_data, new_variance, lost = stretch(s.data, s.variance, axis, g)
             except AlignError as exc:
                 skipped.append(f"{name} ({exc})")
                 continue
             if line.others:
-                ambiguous.append(name)
+                notes.append(f"{name}: two lines in the search window, "
+                             "check it or mark a region.")
+            distance = abs(to_channel(axis, line.centroid) - p_ref)
+            if distance > ALIGN_FAR_LINE_FWHM * ref_fwhm:
+                notes.append(f"{name}: line found {distance:.1f} channels from the "
+                             "expected position, check it or mark a region.")
             factors.append(f"{name} x{g:.4f}")
             if abs(g - 1.0) <= 1e-9:
                 continue
             undo.append((s, new_data, s.data, s.variance, s.fits, new_variance))
-            total = abs(float(np.sum(s.data)))
+            # Against the counts in the spectrum, not its net total: a
+            # subtracted spectrum can sum to about nothing.
+            total = float(np.sum(np.abs(s.data)))
             if abs(lost) > ALIGN_LOST_REPORT_FRACTION * total:
                 lost_notes.append(f"{lost:.1f} counts in {name}")
 
@@ -1250,11 +1271,11 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             message += f" Skipped: {_capped(skipped, '; ')}."
         if lost_notes:
             message += f" Lost off the end: {_capped(lost_notes, '; ')}."
-        for name in ambiguous[:ALIGN_MESSAGE_LIST_LIMIT]:
-            message += f" {name}: two lines in the search window, check it or mark a region."
-        if len(ambiguous) > ALIGN_MESSAGE_LIST_LIMIT:
-            message += (f" And {len(ambiguous) - ALIGN_MESSAGE_LIST_LIMIT} more "
-                        "with two lines in the search window.")
+        for note in notes[:ALIGN_MESSAGE_LIST_LIMIT]:
+            message += f" {note}"
+        if len(notes) > ALIGN_MESSAGE_LIST_LIMIT:
+            message += (f" And {len(notes) - ALIGN_MESSAGE_LIST_LIMIT} more "
+                        "to check.")
         show(message, 8000)
 
     def _undo_alignment(self, _checked=False):

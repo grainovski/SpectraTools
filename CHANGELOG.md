@@ -19,19 +19,26 @@ Tests: TBD (was 2877).
   fitted line position, so the line sits at the same channel in all of
   them. A region is the search window in every spectrum; with a single
   channel the window is +-3 FWHM around the line fitted in the active
-  spectrum, so a drift of more than a few FWHM needs a region mark. In
-  each other spectrum the peak found nearest the position is fitted. The
-  counts are shared out among the new channels in proportion to the
-  overlap, so totals are kept apart from counts pushed past the last
-  channel (non-integer counts, variance propagated).
+  spectrum, so a drift of more than a few FWHM needs a region mark.
+  Either way each spectrum is searched over at least +-2 of its own bins
+  around the expected position. In each other spectrum the peak found
+  nearest the line fitted in the active spectrum is fitted. The counts
+  are shared out among the new channels in proportion to the overlap, so
+  totals are kept apart from counts pushed past the last channel
+  (non-integer counts; the variance is split the same way, so a Poisson
+  spectrum stays Poisson).
   The active spectrum and hidden spectra never change; fits on aligned
   spectra are cleared. A spectrum without a usable line is skipped and
   named with the reason; counts pushed past the last channel are reported
-  only above 0.5% of the spectrum's total; a note appears when a search
-  window held two lines. Aligned spectra share the active spectrum's
-  calibration and can be added with Add Spectra. Undo Alignment restores
-  the last alignment only, not a spectrum changed since (multiplied or
-  reloaded, for example); closing a spectrum drops it from Undo.
+  only above 0.5% of the spectrum's counts (summed as absolute values); a
+  note appears when a search window held two lines, or when the line
+  taken lies more than 2 FWHM of the active line from where it was
+  expected (that spectrum is still aligned). Aligned spectra keep their
+  own binning and take the active spectrum's calibration; only those
+  binned like the active spectrum can then be added with Add Spectra,
+  which refuses different binning. Undo Alignment restores the last
+  alignment only, not a spectrum changed since (multiplied or reloaded,
+  for example); closing a spectrum drops it from Undo.
 
 ### Fixed
 

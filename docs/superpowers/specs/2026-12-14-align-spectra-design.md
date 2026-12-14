@@ -58,9 +58,14 @@ Released as **v7.4.2**.
     calibration (a function of the channel) applies unchanged and
     Add/Subtract see the same axis. Content mapped beyond the last bin is
     dropped; the number of counts lost off the end is returned so it can
-    be reported. Variance: var_new = sum_i f_ij^2 var_i (Poisson from the
-    counts when the spectrum carries none) -- the neighbouring-bin
-    covariance the split introduces is neglected, the usual approximation.
+    be reported. Variance (REVISED after the final review): var_new_j =
+    sum_i f_ij var_i, linear in the split fraction (Poisson from the counts
+    when the spectrum carries none). The first design used f_ij^2 and
+    neglected the neighbouring-bin covariance; that made sums and fitted
+    areas about a third too low at any g (the edge fractions are spread
+    over [0, 1) across a 16k spectrum even at g = 1.001). The linear split
+    keeps a Poisson spectrum Poisson (variance ~= counts), so sums and
+    areas are right, at the cost of somewhat large per-bin weights.
 - **Positions are compared in detector channels** (`channel_axis`), so a
   1k cut over a 16k spectrum aligns correctly. The marks are in the
   active spectrum's bins, converted as Normalize Spectra does.
