@@ -351,8 +351,8 @@ spectrum the peak found nearest the marked position is fitted, and the
 spectrum is stretched by the factor g = (line channel in the active
 spectrum) / (line channel in that spectrum) about channel 0, the way a
 gain drift scales the channel axis. The counts are shared out among the
-new channels in proportion to the overlap, so the total is kept; the
-result holds non-integer counts, and the variance is propagated. Fits
+new channels in proportion to the overlap, so the total is kept (apart
+from counts pushed past the last channel); the result holds non-integer counts, and the variance is propagated. Fits
 already made on an aligned spectrum are cleared, since they described the
 old positions. The status bar reports the channel aligned to (with the
 energy when a calibration is active) and the factor for each spectrum.</p>
@@ -368,7 +368,7 @@ Spectra...</b>.</p>
 variance and fits of the last alignment only (one level; a new alignment
 replaces it). It does not restore a spectrum that was changed since --
 multiplied, normalized or reloaded, for example -- and a spectrum you
-closed drops out of Undo; the status bar names both cases. <b>Reload
+closed drops out of Undo; the status bar names the ones not restored. <b>Reload
 Spectrum</b> also gives back the file's original counts.</p>
 
 <h3>6. Add and Subtract Spectra</h3>

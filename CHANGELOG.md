@@ -22,7 +22,8 @@ Tests: TBD (was 2877).
   spectrum, so a drift of more than a few FWHM needs a region mark. In
   each other spectrum the peak found nearest the position is fitted. The
   counts are shared out among the new channels in proportion to the
-  overlap, so totals are kept (non-integer counts, variance propagated).
+  overlap, so totals are kept apart from counts pushed past the last
+  channel (non-integer counts, variance propagated).
   The active spectrum and hidden spectra never change; fits on aligned
   spectra are cleared. A spectrum without a usable line is skipped and
   named with the reason; counts pushed past the last channel are reported
