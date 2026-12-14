@@ -177,9 +177,11 @@ def _compress(counts, factor):
     return peak_search.compress(counts, factor)
 
 
-def _peaks_at(counts, factor, sensitivity):
+def _peaks_at(counts, factor, sensitivity, variance=None, variance_floor=1.0):
     """Fitted peaks of `counts` compressed by `factor`, converted back to
-    full-resolution channels.
+    full-resolution channels. `variance` (or None) is compressed with the
+    counts and used by the search and the fits, floored at
+    `variance_floor`.
 
     Compressed bin j holds full channels j*k ... j*k + k - 1, whose
     centre is j*k + (k - 1)/2; a centroid x in compressed channels is
@@ -187,7 +189,9 @@ def _peaks_at(counts, factor, sensitivity):
     areas are counts and do not scale.
     """
     y = peak_search.compress(counts, factor)
-    found = peak_search.search(y, sensitivity)
+    var = None if variance is None else peak_search.compress(
+        np.asarray(variance, dtype=float), factor)
+    found = peak_search.search(y, sensitivity, var, variance_floor)
     if not found:
         return []
     k = float(factor)
@@ -195,7 +199,8 @@ def _peaks_at(counts, factor, sensitivity):
                      centroid_err=k * p.position_err,
                      fwhm=k * p.fwhm, area=p.area, area_err=p.area_err,
                      compression=factor)
-            for p in _fit_significant(np.arange(y.size, dtype=float), y, found)]
+            for p in _fit_significant(np.arange(y.size, dtype=float), y, found,
+                                      var, variance_floor)]
 
 
 def _significant(fitted, min_significance=MIN_AREA_SIGNIFICANCE,
@@ -221,7 +226,7 @@ def _significant(fitted, min_significance=MIN_AREA_SIGNIFICANCE,
     return kept
 
 
-def _fit_significant(x, y, found):
+def _fit_significant(x, y, found, variance=None, variance_floor=1.0):
     """auto_calibrate.fit_found_peaks with one step added: insignificant
     fits (see _significant) are dropped BEFORE the width trend and the
     runaway / duplicate vote of auto_calibrate._settle, so noise spikes
@@ -229,7 +234,7 @@ def _fit_significant(x, y, found):
     as there -- the fitting loop is fit_found_peaks' own
     (auto_calibrate._fit_each). Returns the kept PeakResults in channel
     order."""
-    fitted = auto_calibrate._fit_each(x, y, found, None)[0]
+    fitted = auto_calibrate._fit_each(x, y, found, variance, variance_floor)[0]
     results, _runaway, _duplicate = auto_calibrate._settle(_significant(fitted))
     return [one for result in results for one in result.peaks]
 
@@ -256,22 +261,28 @@ def find_peaks(spectrum, sensitivity=peak_search.DEFAULT_SENSITIVITY,
     return _choose(counts, sensitivity, compression)[1]
 
 
-def best_compression(spectrum, sensitivity=peak_search.DEFAULT_SENSITIVITY):
+def best_compression(spectrum, sensitivity=peak_search.DEFAULT_SENSITIVITY,
+                     variance=None, variance_floor=1.0):
     """The compression factor find_peaks(spectrum, sensitivity) would
-    choose (1 when it finds nothing)."""
+    choose (1 when it finds nothing). `variance` (None for raw counts, as
+    the gain match's singles always are) and `variance_floor` are the
+    spectrum's own, for auto_calibrate.find_candidates on a spectrum that
+    carries a propagated variance (audit 7.4.2, A5)."""
     counts = np.asarray(spectrum, dtype=float)
     if counts.ndim != 1:
         raise GainMatchError("A singles spectrum must be one-dimensional.")
-    return _choose(counts, sensitivity)[0]
+    return _choose(counts, sensitivity, variance=variance,
+                   variance_floor=variance_floor)[0]
 
 
-def _choose(counts, sensitivity, compression=None):
+def _choose(counts, sensitivity, compression=None, variance=None, variance_floor=1.0):
     """The (factor, peaks) find_peaks settles on; the one place the
     compression rule lives."""
     factors = COMPRESSIONS if compression is None else (int(compression),)
     if any(f < 1 for f in factors):
         raise GainMatchError("The compression factor must be at least 1.")
-    candidates = [(f, _peaks_at(counts, f, sensitivity)) for f in factors]
+    candidates = [(f, _peaks_at(counts, f, sensitivity, variance, variance_floor))
+                  for f in factors]
     totals = [sum(p.area for p in peaks
                   if p.area > 0 and p.fwhm >= UNDERSAMPLED_FWHM * f)
               for f, peaks in candidates]

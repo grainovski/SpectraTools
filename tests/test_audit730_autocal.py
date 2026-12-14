@@ -134,9 +134,9 @@ class _CountingSearch:
         self.real = auto_calibrate.find_candidates
         monkeypatch.setattr(auto_calibrate, "find_candidates", self)
 
-    def __call__(self, counts, sensitivity=peak_search.DEFAULT_SENSITIVITY):
+    def __call__(self, counts, sensitivity=peak_search.DEFAULT_SENSITIVITY, *noise):
         self.calls.append(float(sensitivity))
-        return self.real(counts, sensitivity)
+        return self.real(counts, sensitivity, *noise)
 
 
 @pytest.fixture(scope="module")

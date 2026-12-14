@@ -156,7 +156,8 @@ class AutoCalibrateDialog(QDialog):
     def _on_sensitivity_changed(self, value):
         # best_compression costs a few tenths of a second, so a value
         # already seen is not searched again.
-        found, factor = self.candidate_cache.get(self._counts, float(value))
+        found, factor = self.candidate_cache.get(self._counts, float(value),
+                                                 self._variance, self._variance_floor)
         self._found_count = len(found)
         noun = "peak" if self._found_count == 1 else "peaks"
         text = f"{self._found_count} {noun} found"

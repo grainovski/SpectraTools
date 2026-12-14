@@ -21,6 +21,20 @@ is the familiar "how many sigma above the background" and means the same
 thing at 100 counts and at 100000. A fixed count threshold does not: it
 would find nothing in a weak spectrum and everything in a strong one.
 
+A spectrum that is not raw counts (Multiply, Normalize, a matrix cut, an
+Add/Subtract result) carries its own propagated variance, and its counts
+are not their own variance: f * N has variance f**2 * N. Given that
+variance, the search divides by it instead,
+
+    significance = prominence / sqrt(max(continuum variance, variance_floor))
+
+where the continuum variance is the variance smoothed exactly as the
+counts are and read at the same point the continuum is (the higher of the
+peak's two bases), and `variance_floor` is the spectrum's own one count
+in its own units (spectrum.variance_floor, as the fit floors it). A
+spectrum scaled by f then finds the peaks its raw counts do (audit 7.4.2,
+A5: a LaBr Eu-152 spectrum found 8 peaks raw, 3 at x0.01 and 305 at x10).
+
 ## Peaks are fitted one at a time
 
 Each found peak gets its own fit, with its own markers: a fit window
@@ -187,30 +201,49 @@ def _smoothed(counts):
                          _SMOOTH_WINDOW, _SMOOTH_ORDER)
 
 
-def search(counts, sensitivity=DEFAULT_SENSITIVITY):
+def search(counts, sensitivity=DEFAULT_SENSITIVITY, variance=None, variance_floor=1.0):
     """Candidate peaks in `counts`, weakest first removed, sorted by
     channel.
 
     `sensitivity` is the number of standard deviations a peak must stand
     above the continuum around it. Lower finds more.
+
+    `variance` is the spectrum's propagated per-channel variance, or None
+    for raw counts (their own variance; the search is then exactly what
+    it was before 7.4.3). With it, the noise under a peak is the smoothed
+    variance at the peak's continuum, floored at `variance_floor` (the
+    spectrum's one count in its own units), and the find_peaks prominence
+    floor is sqrt(variance_floor): one count in those units.
     """
     counts = np.asarray(counts, dtype=float)
     if counts.size < _SMOOTH_WINDOW or not np.any(counts > 0):
         return []
+    if variance is not None:
+        variance = np.asarray(variance, dtype=float)
+        if variance.shape != counts.shape:
+            raise ValueError(f"variance has length {variance.size}, "
+                             f"expected {counts.size} to match the spectrum")
+        variance_floor = float(variance_floor)
 
     smooth = _smoothed(counts)
     # A tiny absolute floor keeps find_peaks from returning every ripple
-    # in an empty region before the significance test can see them.
-    indices, props = find_peaks(smooth, prominence=1.0)
+    # in an empty region before the significance test can see them: one
+    # count, in the spectrum's own units when it carries a variance.
+    floor = 1.0 if variance is None else float(np.sqrt(variance_floor))
+    indices, props = find_peaks(smooth, prominence=floor)
     if indices.size == 0:
         return []
 
     widths, _h, left_ips, right_ips = peak_widths(smooth, indices, rel_height=0.5)
     prominences = props["prominences"]
-    # The continuum under a peak is its height less its prominence: what
-    # would be there if the peak were removed. Clamped at 1 so a peak
-    # standing on nothing does not divide by zero.
-    continuum = np.maximum(smooth[indices] - prominences, 1.0)
+    if variance is None:
+        # The continuum under a peak is its height less its prominence:
+        # what would be there if the peak were removed. Clamped at 1 so a
+        # peak standing on nothing does not divide by zero.
+        continuum = np.maximum(smooth[indices] - prominences, 1.0)
+    else:
+        continuum = np.maximum(_continuum_variance(smooth, variance, props),
+                               variance_floor)
     significance = prominences / np.sqrt(continuum)
 
     found = []
@@ -228,6 +261,18 @@ def search(counts, sensitivity=DEFAULT_SENSITIVITY):
             height=float(counts[index]),
         ))
     return found
+
+
+def _continuum_variance(smooth, variance, props):
+    """The variance of the continuum under each peak find_peaks found in
+    `smooth`: `variance` smoothed as the counts were (_smoothed), read at
+    the base the continuum is read at. A peak's height less its
+    prominence is the smoothed counts at the higher of its two bases, so
+    the variance is taken there too."""
+    smooth_var = _smoothed(variance)
+    left, right = props["left_bases"], props["right_bases"]
+    base = np.where(smooth[left] >= smooth[right], left, right)
+    return smooth_var[base]
 
 
 def compress(counts, factor):
@@ -253,24 +298,30 @@ def full_channel(channel, factor):
     return k * channel + (k - 1) / 2.0
 
 
-def search_compressed(counts, factor, sensitivity=DEFAULT_SENSITIVITY):
+def search_compressed(counts, factor, sensitivity=DEFAULT_SENSITIVITY,
+                      variance=None, variance_floor=1.0):
     """`search` on `counts` summed in blocks of `factor` (a shorter tail
     is dropped), with every peak converted to full-resolution channels:
     channel = k*c + (k-1)/2, fwhm *= k; prominence and height are divided
-    by k (counts per original channel). factor 1 is `search` itself."""
+    by k (counts per original channel). factor 1 is `search` itself.
+    `variance` (or None) is summed in the same blocks as the counts --
+    the variance of a sum of independent channels -- and the floor is
+    passed on unchanged."""
     k = int(factor)
     if k < 1:
         raise ValueError("compression factor must be at least 1")
     if k == 1:
-        return search(counts, sensitivity)
+        return search(counts, sensitivity, variance, variance_floor)
     summed = compress(np.asarray(counts, dtype=float), k)
+    if variance is not None:
+        variance = compress(np.asarray(variance, dtype=float), k)
     return [FoundPeak(channel=full_channel(p.channel, k),
                       fwhm=p.fwhm * k,
                       prominence=p.prominence / k,
                       significance=p.significance,
                       height=p.height / k,
                       broad=p.broad)
-            for p in search(summed, sensitivity)]
+            for p in search(summed, sensitivity, variance, variance_floor)]
 
 
 # ------------------------------------------------------------- widths

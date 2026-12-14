@@ -1067,9 +1067,15 @@ class AutoCalibration:
         return text
 
 
-def find_candidates(counts, sensitivity=peak_search.DEFAULT_SENSITIVITY):
+def find_candidates(counts, sensitivity=peak_search.DEFAULT_SENSITIVITY,
+                    variance=None, variance_floor=1.0):
     """(found, factor): the peaks the automatic calibration and the
     CalEnEff refit both start from.
+
+    `variance` is the spectrum's propagated variance (None for raw
+    counts) and `variance_floor` its one count in its own units; both go
+    to every search made here, the compression choice's included, so a
+    scaled spectrum finds what its raw counts do (audit 7.4.2, A5).
 
     The search only reports peaks 1.2-60 channels wide, so on a wide-peak
     (LaBr3) spectrum it is run at the compression the gain match would
@@ -1080,8 +1086,9 @@ def find_candidates(counts, sensitivity=peak_search.DEFAULT_SENSITIVITY):
     import gain_match
 
     counts = np.asarray(counts, dtype=float)
-    factor = gain_match.best_compression(counts, sensitivity)
-    return peak_search.search_compressed(counts, factor, sensitivity), factor
+    factor = gain_match.best_compression(counts, sensitivity, variance, variance_floor)
+    return peak_search.search_compressed(counts, factor, sensitivity,
+                                         variance, variance_floor), factor
 
 
 class CandidateCache:
@@ -1091,7 +1098,8 @@ class CandidateCache:
     and the three used to run it two or three times over).
 
     The key is the spectrum's CONTENT -- its length and a digest of its
-    counts as float64 -- and the sensitivity: everything find_candidates
+    counts as float64, and of its variance when it has one -- with the
+    variance floor and the sensitivity: everything find_candidates
     depends on. An answer is therefore never handed out for counts it was
     not made from, whether the caller passes another array, a copy, or
     the same array changed in place since.
@@ -1101,25 +1109,36 @@ class CandidateCache:
         self._answers = {}
 
     @staticmethod
-    def _key(counts, sensitivity):
-        values = np.ascontiguousarray(counts, dtype=float)
-        digest = hashlib.blake2b(values.tobytes(), digest_size=16).digest()
-        return values.shape, digest, float(sensitivity)
+    def _digest(values):
+        values = np.ascontiguousarray(values, dtype=float)
+        return values.shape, hashlib.blake2b(values.tobytes(), digest_size=16).digest()
 
-    def get(self, counts, sensitivity=peak_search.DEFAULT_SENSITIVITY):
-        """find_candidates(counts, sensitivity), searched at most once."""
-        key = self._key(counts, sensitivity)
+    @classmethod
+    def _key(cls, counts, sensitivity, variance, variance_floor):
+        shape, digest = cls._digest(counts)
+        if variance is None:
+            noise = None
+        else:
+            noise = cls._digest(variance) + (float(variance_floor),)
+        return shape, digest, noise, float(sensitivity)
+
+    def get(self, counts, sensitivity=peak_search.DEFAULT_SENSITIVITY,
+            variance=None, variance_floor=1.0):
+        """find_candidates(counts, sensitivity, variance, variance_floor),
+        searched at most once."""
+        key = self._key(counts, sensitivity, variance, variance_floor)
         if key not in self._answers:
-            self._answers[key] = find_candidates(counts, sensitivity)
+            self._answers[key] = find_candidates(counts, sensitivity,
+                                                 variance, variance_floor)
         return self._answers[key]
 
 
-def _search(counts, sensitivity, candidates):
+def _search(counts, sensitivity, candidates, variance=None, variance_floor=1.0):
     """find_candidates, through the CandidateCache `candidates` when one
     is given."""
     if candidates is None:
-        return find_candidates(counts, sensitivity)
-    return candidates.get(counts, sensitivity)
+        return find_candidates(counts, sensitivity, variance, variance_floor)
+    return candidates.get(counts, sensitivity, variance, variance_floor)
 
 
 def calibrate(x, counts, lines, sensitivity=peak_search.DEFAULT_SENSITIVITY,
@@ -1132,7 +1151,7 @@ def calibrate(x, counts, lines, sensitivity=peak_search.DEFAULT_SENSITIVITY,
     AutoCalibration whose match carries the reason, so the caller has one
     path and the status line one source of truth.
     """
-    found, factor = _search(counts, sensitivity, candidates)
+    found, factor = _search(counts, sensitivity, candidates, variance, variance_floor)
     if not found:
         return AutoCalibration(found, AutoFitOutcome([], [], 0, 0, 0, 0), MatchResult(
             reason="no peaks were found at this sensitivity; lower it"), factor)
@@ -1278,7 +1297,8 @@ def refit_source_lines(x, counts, lines, calibration,
     outcome = RefitOutcome()
     unticked = _unticked(lines, excluded)
     counts = np.asarray(counts, dtype=float)
-    found, outcome.compression = _search(counts, sensitivity, candidates)
+    found, outcome.compression = _search(counts, sensitivity, candidates,
+                                         variance, variance_floor)
     photopeaks, _broad = peak_search.reject_broad(found)
     if not photopeaks:
         outcome.invisible = len(lines) - len(unticked)

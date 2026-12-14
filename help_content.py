@@ -2215,7 +2215,12 @@ of the counts: a candidate is anything standing more than the chosen
 number of standard deviations above the continuum around it, measured
 as its prominence divided by the square root of that continuum, so the
 same sensitivity means the same thing in a weak spectrum and a strong
-one. Peaks closer than three widths are fitted together, since a
+one. A spectrum that carries its own variance (a matrix cut, an
+Add/Subtract result, or one scaled by Multiply or Normalize) is divided
+by the square root of that variance at the continuum instead, smoothed
+the same way and floored as the fit floors it (one count, or f&sup2; for
+a spectrum scaled down by f), so a spectrum scaled down finds the peaks
+its counts do. Peaks closer than three widths are fitted together, since a
 doublet fitted as two single peaks gets both centroids wrong, and a
 group too close to the spectrum edge for a background region beside it
 is skipped rather than fitted against nothing.</p>

@@ -141,10 +141,11 @@ def find_line(counts, variance, near, window=None, *, fit_region=False,
     the spectrum (see _region_markers).
 
     `variance_floor` is the spectrum's own (spectrum.variance_floor),
-    passed to the fit. Raises AlignError if there is no line, no
-    background can be read, the fit fails, the fit does not describe the
-    peak it was seeded on (see CENTROID_SHIFT_FWHM, RUNAWAY_WIDTH_RATIO,
-    NARROW_WIDTH_RATIO), or the fitted centroid left the search range.
+    passed to the peak search and the fit, with `variance`. Raises
+    AlignError if there is no line, no background can be read, the fit
+    fails, the fit does not describe the peak it was seeded on (see
+    CENTROID_SHIFT_FWHM, RUNAWAY_WIDTH_RATIO, NARROW_WIDTH_RATIO), or the
+    fitted centroid left the search range.
     """
     # Imported here, not at the top: it pulls in scipy, which the main
     # window must not load before it appears (tests/test_startup_imports.py).
@@ -153,7 +154,9 @@ def find_line(counts, variance, near, window=None, *, fit_region=False,
     counts = np.asarray(counts, dtype=float)
     if fit_region and window is None:
         raise AlignError("a region fit needs a region")
-    found = peak_search.search(counts)
+    # The search is told the spectrum's variance too, so a scaled spectrum
+    # finds the lines its raw counts do (audit 7.4.2, A5).
+    found = peak_search.search(counts, variance=variance, variance_floor=variance_floor)
     if window is not None:
         lo, hi = window
         cands = [p for p in found if lo <= p.channel <= hi]
