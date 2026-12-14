@@ -158,6 +158,21 @@ def scaled_variance(variance, factor, data):
     return np.asarray(variance, dtype=float) * float(factor) ** 2
 
 
+def scaled_floor(floor, factor):
+    """The variance floor of multiply()'s result: one count in the
+    spectrum's own units, scaled like the variance (f**2), never above 1.
+
+    The fit floors every channel's variance so a channel with zero variance
+    cannot take an infinite weight. For raw counts that floor is 1 count.
+    After a multiply by f the variance is f**2 * N, so one original count
+    is worth f**2: a floor of 1 would overwrite the honest variance of
+    every channel with f**2 * N < 1 and flatten the fit weights (audit
+    7.4.2, S1). Capped at 1 so scaling UP (f > 1) keeps the raw-count
+    floor and its results bit-identical, as they were.
+    """
+    return min(1.0, float(floor) * float(factor) ** 2)
+
+
 def rebinned_variance(variance, factor):
     """Variance of rebin()'s result.
 

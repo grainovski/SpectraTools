@@ -229,7 +229,7 @@ def load(path, with_axis=False):
     return results, document.get("spectrum"), axis
 
 
-def refit(result, x, y, variance=None):
+def refit(result, x, y, variance=None, variance_floor=1.0):
     """Re-runs `result`'s fit against `x`/`y` using its stored MARKS, and
     returns the new FitResult.
 
@@ -240,6 +240,9 @@ def refit(result, x, y, variance=None):
     background's uncertainty and the width seeding all changed -- so a fit
     saved before them can be brought up to date without re-marking it by
     hand.
+
+    `variance_floor` is the spectrum's own (spectrum.variance_floor), as
+    every fit path passes it.
     """
     return fit_peaks(
         x, y,
@@ -249,6 +252,7 @@ def refit(result, x, y, variance=None):
         enable_left_tail=result.tail_fraction is not None,
         fixed_params=dict(result.fixed_params or {}),
         variance=variance,
+        variance_floor=variance_floor,
         fit_background=result.fit_background,
         enable_step=result.step_fraction is not None,
         model_weights=bool(getattr(result, "model_weights", False)),

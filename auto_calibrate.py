@@ -881,7 +881,7 @@ class AutoFitOutcome:
         self.duplicate = duplicate
 
 
-def _fit_one(x, y, peak, found, variance):
+def _fit_one(x, y, peak, found, variance, variance_floor=1.0):
     """(FitResult or None, reason) for one peak fitted on its own, with
     its own markers: a fit window around it alone and two background
     windows read from flat, peak-free stretches beside it."""
@@ -893,7 +893,7 @@ def _fit_one(x, y, peak, found, variance):
     bg_left, bg_right, fit_region, positions = region
     try:
         return fit_peaks(x, y, bg_left, bg_right, fit_region, positions,
-                         variance=variance), None
+                         variance=variance, variance_floor=variance_floor), None
     except (FitError, ValueError, RuntimeError):
         return None, "failed"
 
@@ -948,7 +948,7 @@ def _settle(fitted):
     return [result for result, _one, _expected in kept], runaway, duplicate
 
 
-def fit_found_peaks(x, y, found, link_widths=True, variance=None):
+def fit_found_peaks(x, y, found, link_widths=True, variance=None, variance_floor=1.0):
     """Fit every photopeak among `found`, one at a time.
 
     Individual fits, each with its own markers -- that is what the user
@@ -961,9 +961,11 @@ def fit_found_peaks(x, y, found, link_widths=True, variance=None):
     pass. `link_widths` is accepted for the caller's convenience and has
     no effect on a single-peak fit. `variance` is the spectrum's
     propagated per-channel variance, or None for counts read from a
-    file, exactly as the interactive Fit passes it.
+    file, exactly as the interactive Fit passes it, and `variance_floor`
+    its spectrum.variance_floor (one count in its own units).
     """
-    fitted, attempted, failed, skipped, broad = _fit_each(x, y, found, variance)
+    fitted, attempted, failed, skipped, broad = _fit_each(x, y, found, variance,
+                                                          variance_floor)
     results, runaway, duplicate = _settle(fitted)
     peaks = [(index, one)
              for index, result in enumerate(results) for one in result.peaks]
@@ -971,7 +973,7 @@ def fit_found_peaks(x, y, found, link_widths=True, variance=None):
                           runaway, duplicate)
 
 
-def _fit_each(x, y, found, variance):
+def _fit_each(x, y, found, variance, variance_floor=1.0):
     """(fitted, attempted, failed, skipped, broad): every photopeak among
     `found` fitted on its own, in channel order, as [(seed, FitResult)]
     -- the loop fit_found_peaks and gain_match._fit_significant share
@@ -980,7 +982,7 @@ def _fit_each(x, y, found, variance):
     fitted = []
     attempted = failed = skipped = 0
     for peak in sorted(peaks_to_fit, key=lambda p: p.channel):
-        result, reason = _fit_one(x, y, peak, found, variance)
+        result, reason = _fit_one(x, y, peak, found, variance, variance_floor)
         if reason == "skipped":
             skipped += 1
             continue
@@ -1138,7 +1140,7 @@ def _search(counts, sensitivity, candidates):
 
 
 def calibrate(x, counts, lines, sensitivity=peak_search.DEFAULT_SENSITIVITY,
-              variance=None, link_widths=True, candidates=None):
+              variance=None, link_widths=True, candidates=None, variance_floor=1.0):
     """search -> fit -> match, as the dialog runs it. `lines` are the
     SourceLines of the loaded .sou file. `candidates` is a CandidateCache
     to take the peak search from (the dialog's), or None to search.
@@ -1152,7 +1154,7 @@ def calibrate(x, counts, lines, sensitivity=peak_search.DEFAULT_SENSITIVITY,
         return AutoCalibration(found, AutoFitOutcome([], [], 0, 0, 0, 0), MatchResult(
             reason="no peaks were found at this sensitivity; lower it"), factor)
     fits = fit_found_peaks(x, counts, found, link_widths=link_widths,
-                           variance=variance)
+                           variance=variance, variance_floor=variance_floor)
     peaks = [peak for _index, peak in fits.peaks]
     if not peaks:
         # Say which way they were lost. "Could not be fitted" reads as a
@@ -1246,7 +1248,7 @@ def _unticked(lines, excluded):
 
 def refit_source_lines(x, counts, lines, calibration,
                        sensitivity=peak_search.DEFAULT_SENSITIVITY, variance=None,
-                       excluded=(), candidates=None):
+                       excluded=(), candidates=None, variance_floor=1.0):
     """Fit, individually, every source line that is visibly present.
 
     The calibration says where each line should be; a found photopeak
@@ -1342,7 +1344,7 @@ def refit_source_lines(x, counts, lines, calibration,
                 result = fit_peaks(
                     x, counts, bg_left, bg_right, fit_region,
                     list(positions) + [channel for _i, _o, channel in beside],
-                    variance=variance,
+                    variance=variance, variance_floor=variance_floor,
                     fixed_params={f"pos_{first + j}": channel
                                   for j, (_i, _o, channel) in enumerate(beside)},
                 )
@@ -1352,7 +1354,7 @@ def refit_source_lines(x, counts, lines, calibration,
         if result is None:
             try:
                 result = fit_peaks(x, counts, bg_left, bg_right, fit_region, positions,
-                                   variance=variance)
+                                   variance=variance, variance_floor=variance_floor)
             except (FitError, ValueError, RuntimeError):
                 outcome.failed += 1
                 continue

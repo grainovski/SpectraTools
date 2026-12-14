@@ -57,7 +57,7 @@ class AutoCalibrateDialog(QDialog):
     """
 
     def __init__(self, parent, counts, settings=None, variance=None,
-                 source_path=None):
+                 source_path=None, variance_floor=1.0):
         super().__init__(parent)
         self.setWindowTitle("Automatic Calibration")
         self.outcome = None
@@ -70,6 +70,8 @@ class AutoCalibrateDialog(QDialog):
         #: the counts' content as well, so it cannot serve a stale one.
         self.candidate_cache = auto_calibrate.CandidateCache()
         self._variance = variance
+        #: The spectrum's variance_floor (S1, audit 7.4.2), for calibrate().
+        self._variance_floor = variance_floor
         self._settings = settings
         #: Lines of the loaded .sou file, or None before one is loaded.
         self.source_lines = None
@@ -206,6 +208,7 @@ class AutoCalibrateDialog(QDialog):
             outcome = auto_calibrate.calibrate(
                 channel_indices(len(counts)), counts, self.source_lines,
                 sensitivity=self.sensitivity.value(), variance=self._variance,
+                variance_floor=self._variance_floor,
                 candidates=self.candidate_cache,
             )
         except Exception as exc:  # noqa: BLE001 -- see below

@@ -74,7 +74,7 @@ from spectrum_align import (
 )
 from spectrum_operations import (
     add, combined_variance, multiply, normalize_factors, rebin, rebinned_variance,
-    reference_value, scaled_variance, subtract,
+    reference_value, scaled_floor, scaled_variance, subtract,
 )
 from spectrum_files import SPECTRUM_FILTER, load_spectrum_file
 from spk_io import save_spk
@@ -1041,6 +1041,10 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # The overflow branch above returns before touching either, so the
         # two can never end up describing different data.
         spectrum.variance = scaled_variance(spectrum.variance, factor, spectrum.data)
+        # One count now weighs f**2 in the fit's variance floor too (S1,
+        # audit 7.4.2), or the floor overwrites the scaled variance.
+        spectrum.variance_floor = scaled_floor(
+            getattr(spectrum, "variance_floor", 1.0), factor)
         spectrum.data = data
         self.fit_controller.reset_marks()
         spectrum.fits.clear()
@@ -1159,6 +1163,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             # _apply_multiply: scaled_variance reads the PRE-multiply
             # counts, so it runs before the counts are replaced.
             spectrum.variance = scaled_variance(spectrum.variance, factor, spectrum.data)
+            spectrum.variance_floor = scaled_floor(
+                getattr(spectrum, "variance_floor", 1.0), factor)
             spectrum.data = scaled
             spectrum.fits.clear()
 
@@ -1192,7 +1198,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
 
         ref_axis = axis_of(active)
         try:
-            ref_line = find_line(active.data, active.variance, near, region)
+            ref_line = find_line(active.data, active.variance, near, region,
+                                 variance_floor=getattr(active, "variance_floor", 1.0))
         except AlignError as exc:
             show("Align: the marked line could not be fitted in the active "
                  f"spectrum ({exc}).", 8000)
@@ -1226,7 +1233,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             window = (min(to_index(axis, channel_window[0]), expected - ALIGN_MIN_WINDOW_BINS),
                       max(to_index(axis, channel_window[1]), expected + ALIGN_MIN_WINDOW_BINS))
             try:
-                line = find_line(s.data, s.variance, expected, window)
+                line = find_line(s.data, s.variance, expected, window,
+                                 variance_floor=getattr(s, "variance_floor", 1.0))
                 g = gain_factor(p_ref, to_channel(axis, line.centroid))
                 new_data, new_variance, lost = stretch(s.data, s.variance, axis, g)
             except AlignError as exc:
@@ -1347,14 +1355,17 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         self._add_combined_spectrum(path, data, variance=combined_variance(
             spectrum_a.data, spectrum_b.data, factor,
             spectrum_a.variance, spectrum_b.variance,
-        ), axis=axis_of(spectrum_a))
+        ), axis=axis_of(spectrum_a),
+            # A's unit, as the result is on A's axis and in A's scale.
+            variance_floor=getattr(spectrum_a, "variance_floor", 1.0))
 
     _open_add_dialog = partialmethod(_open_combine_dialog, "add")
     _open_subtract_dialog = partialmethod(_open_combine_dialog, "subtract")
     _apply_add = partialmethod(_combine, "add")
     _apply_subtract = partialmethod(_combine, "subtract")
 
-    def _add_combined_spectrum(self, path, data, variance=None, axis=None):
+    def _add_combined_spectrum(self, path, data, variance=None, axis=None,
+                               variance_floor=1.0):
         # Shared by _combine (Add/Subtract) and by the matrix panel's
         # Activate Cut -- inserting a newly computed spectrum into the
         # loaded list and refreshing every UI surface that depends on it
@@ -1377,6 +1388,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         color_index = self._next_color_index
         self._next_color_index += 1
         spectrum = LoadedSpectrum(path, data, next_color(color_index, self._theme), variance=variance)
+        # One count in the source's units (spectrum_operations.scaled_floor);
+        # 1 for a matrix cut or projection, which is in raw counts.
+        spectrum.variance_floor = variance_floor
         spectrum.color_index = color_index
         # Made here, not read from a file: Reload Spectrum says so rather
         # than re-reading whatever file the path-shaped name may name.
@@ -1506,7 +1520,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                      result, variance=getattr(spectrum, "variance", None))
         self._add_combined_spectrum(
             self.efficiency_label(spectrum, result), out.counts,
-            variance=out.variance, axis=axis_of(spectrum))
+            variance=out.variance, axis=axis_of(spectrum),
+            variance_floor=getattr(spectrum, "variance_floor", 1.0))
         # Flagged rather than recognised by name: Apply to all skips these,
         # and a name is something the user can change.
         self.spectra[-1].efficiency_corrected = True
@@ -1826,6 +1841,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             # None for a spectrum read from a file; set for a matrix cut
             # or an Add/Subtract result, exactly as run_fit passes it.
             variance=getattr(active, "variance", None),
+            variance_floor=getattr(active, "variance_floor", 1.0),
             # The source already chosen for this spectrum, if any, so it
             # need not be picked twice.
             source_path=remembered.source_path if remembered is not None else None,
@@ -1901,6 +1917,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             channel_indices(len(active.data)), active.data, dialog.source_lines,
             compose(calibration, axis), sensitivity=dialog.sensitivity.value(),
             variance=getattr(active, "variance", None), excluded=unticked,
+            variance_floor=getattr(active, "variance_floor", 1.0),
             # The search Run made, reused when the counts are still the
             # ones it was made from (the cache is keyed on their content).
             candidates=getattr(dialog, "candidate_cache", None),
@@ -2091,7 +2108,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             for index, result in enumerate(results, start=1):
                 try:
                     refitted = fit_persist.refit(
-                        result, x, active.data, getattr(active, "variance", None)
+                        result, x, active.data, getattr(active, "variance", None),
+                        variance_floor=getattr(active, "variance_floor", 1.0),
                     )
                 except FitError as exc:
                     failures.append(f"Fit {index}: {exc}")
@@ -2191,6 +2209,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # variance for its OLD counts, which would otherwise weight fits
         # of the fresh ones.
         active.variance = variance
+        # And the floor of the file's raw counts, not a Multiply's.
+        active.variance_floor = 1.0
         # A spectrum that changed length invalidates anything anchored to a
         # channel number: the marks and fits describe positions that may no
         # longer mean the same thing. Dropping them silently would be worse

@@ -832,6 +832,7 @@ class FitModeController(HeldKeyFilter):
                         slope, intercept = integration_background(
                             x, active.data, left, right,
                             variance=getattr(active, "variance", None),
+                            variance_floor=getattr(active, "variance_floor", 1.0),
                         )
                     else:
                         slope, intercept = compute_background(x, active.data, left, right)
@@ -1725,6 +1726,8 @@ class FitModeController(HeldKeyFilter):
                 # result, where it is not -- see
                 # matrix_cut.compute_cut_with_variance.
                 variance=getattr(active, "variance", None),
+                # One count in this spectrum's own units (S1, audit 7.4.2).
+                variance_floor=getattr(active, "variance_floor", 1.0),
                 fit_background=fit_background,
                 enable_step=enable_step,
                 model_weights=model_weights,
@@ -1758,6 +1761,7 @@ class FitModeController(HeldKeyFilter):
                 # spectrum is known. None for anything read from a file,
                 # which keeps TV's Poisson behaviour exactly.
                 variance=getattr(active, "variance", None),
+                variance_floor=getattr(active, "variance_floor", 1.0),
             )
         except FitError as exc:
             self._show_status_message(f"Integration failed: {exc}", 5000)

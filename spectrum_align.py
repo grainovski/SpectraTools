@@ -103,13 +103,14 @@ class Line:
     others: int = 0
 
 
-def find_line(counts, variance, near, window=None):
+def find_line(counts, variance, near, window=None, variance_floor=1.0):
     """Fit the line nearest `near` (a bin position) and return it.
 
     The whole spectrum is searched once. Candidates are the found peaks
     inside `window` (bins, inclusive) or, with no window, within
     SEARCH_HALF_WIDTH_FWHM of their own found FWHM of `near`; the nearest
-    to `near` is fitted. Raises AlignError if there is none, the fit
+    to `near` is fitted. `variance_floor` is the spectrum's own
+    (spectrum.variance_floor), passed to the fit. Raises AlignError if there is none, the fit
     fails, or the fitted centroid left the same range.
     """
     # Imported here, not at the top: both pull in scipy, which the main
@@ -129,7 +130,7 @@ def find_line(counts, variance, near, window=None):
         raise AlignError("no peak in the search window")
     peak = min(cands, key=lambda p: abs(p.channel - near))
     x = channel_indices(counts.size)
-    result, _reason = _fit_one(x, counts, peak, found, variance)
+    result, _reason = _fit_one(x, counts, peak, found, variance, variance_floor)
     if result is None and _reason == "skipped":
         raise AlignError("no background beside the peak")
     if result is None or not result.peaks:

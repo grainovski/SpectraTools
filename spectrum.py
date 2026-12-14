@@ -58,6 +58,13 @@ class LoadedSpectrum:
         # matrix_cut.compute_cut_with_variance and
         # spectrum_operations.combined_variance.
         self.variance = variance
+        # The smallest variance a fit lets a channel carry: one count in
+        # this spectrum's own units. 1 for raw counts; f**2 after Multiply
+        # or Normalize by f < 1 (spectrum_operations.scaled_floor), so the
+        # floor follows the scale of the variance instead of overwriting it
+        # (audit 7.4.2, S1). Every fit path reads it as
+        # getattr(spectrum, "variance_floor", 1.0).
+        self.variance_floor = 1.0
         # What the calibration dialog was last told for this spectrum --
         # an EnergyAssignments, or None. Kept so refitting does not
         # discard the user's identifications; see energy_assignments.py.

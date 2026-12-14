@@ -379,7 +379,8 @@ class FitResult:
     # fit_background), and the weighting the fit ACTUALLY used:
     #   "counts"   -- sqrt(max(N, 1)) per channel, TV's weighting (default)
     #   "model"    -- sqrt(max(model, 1)), iterated (model_weights=True)
-    #   "variance" -- sqrt(max(variance, 1)) from a propagated variance
+    #   "variance" -- sqrt(max(variance, floor)) from a propagated variance,
+    #                floor = one count in the spectrum's own units (S1)
     # They differ when Model weights is ticked on a derived spectrum (a
     # matrix cut, an Add/Subtract/Multiply result) whose variance is not
     # its own counts: that variance is kept, so weighting says "variance".
@@ -906,7 +907,7 @@ def fit_peaks(
     x, y, left_bg_region, right_bg_region, fit_region, peak_positions,
     link_widths=True, enable_left_tail=False, fixed_params=None,
     initial_guess_overrides=None, variance=None, fit_background=False,
-    enable_step=False, model_weights=False,
+    enable_step=False, model_weights=False, variance_floor=1.0,
 ):
     """Fits `peak_positions` in `fit_region` on top of the two-region
     background. See the comments below for each option.
@@ -923,7 +924,13 @@ def fit_peaks(
     c_peakfit_pulls); weighting by the model removes that bias. A spectrum
     with a propagated variance keeps that variance as its weights, unless
     the variance is just its own counts, in which case it is treated as
-    the Poisson spectrum it is."""
+    the Poisson spectrum it is.
+
+    `variance_floor` (default 1.0): the smallest variance a channel of a
+    supplied `variance` may carry -- one count in the spectrum's OWN units
+    (spectrum.variance_floor: 1 for raw counts, f**2 after Multiply or
+    Normalize by f < 1; see spectrum_operations.scaled_floor). Ignored on
+    the counts path, where the floor is one raw count."""
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     fixed_params = dict(fixed_params) if fixed_params else {}
@@ -966,9 +973,14 @@ def fit_peaks(
     # propagated bin errors through every projection and cut; this is the
     # same information arriving by a different route.
     #
-    # The same floor is applied either way, for the same reason: a
-    # channel with (near-)zero variance would otherwise take an infinite
-    # weight and dominate the fit on its own.
+    # A floor is applied either way, for the same reason: a channel with
+    # (near-)zero variance would otherwise take an infinite weight and
+    # dominate the fit on its own. The floor is one count in the spectrum's
+    # OWN units: 1 for raw counts, but f**2 for a spectrum scaled by f < 1
+    # (Multiply, Normalize), whose honest variance f**2 * N sits below 1 in
+    # most channels. A floor of 1 there flattened every weight and inflated
+    # the errors by up to 1/f (audit 7.4.2, S1). The caller passes the
+    # spectrum's own `variance_floor`.
     if variance is None:
         y_err = np.sqrt(np.maximum(y_fit, 1.0))
         weighting = "counts"
@@ -978,7 +990,7 @@ def fit_peaks(
             raise FitError(
                 f"variance has length {variance.size}, expected {y.size} to match the spectrum"
             )
-        y_err = np.sqrt(np.maximum(variance[mask], 1.0))
+        y_err = np.sqrt(np.maximum(variance[mask], float(variance_floor)))
         weighting = "variance"
     # Model weights replace the COUNTS as the variance estimate, so they
     # apply where the counts are the variance: no variance supplied, or one
@@ -1541,7 +1553,7 @@ def fit_result_values_by_name(result):
     return values
 
 
-def _integration_background_line(bg_x, bg_y, bg_var, reference):
+def _integration_background_line(bg_x, bg_y, bg_var, reference, variance_floor=1.0):
     """Integration's background (S6, audit 7.3.0): a straight line
     least-squares fitted through every channel of both background regions.
 
@@ -1551,7 +1563,8 @@ def _integration_background_line(bg_x, bg_y, bg_var, reference):
 
     Weights are Poisson -- 1/variance -- but taken from a SMOOTH estimate
     of each channel's variance (a straight line fitted through the
-    variances themselves, floored at 1 count as fit_peaks floors its
+    variances themselves, floored at one count in the spectrum's own
+    units -- `variance_floor`, 1 for raw counts -- as fit_peaks floors its
     errors), never from the channel's own count: weighting a channel by
     its own fluctuation gives every downward fluctuation extra weight and
     pulls the line low (Neyman's bias, the one Model weights removes from
@@ -1576,7 +1589,7 @@ def _integration_background_line(bg_x, bg_y, bg_var, reference):
         return np.array([mean, 0.0]), np.array([[mean_var, 0.0], [0.0, 0.0]]), reference
     A = np.column_stack([np.ones(m), bg_x - reference])
     variance_line, *_ = np.linalg.lstsq(A, bg_var, rcond=None)
-    weights = 1.0 / np.maximum(A @ variance_line, 1.0)
+    weights = 1.0 / np.maximum(A @ variance_line, float(variance_floor))
     AtW = A.T * weights
     M_inv = np.linalg.inv(AtW @ A)
     c = M_inv @ (AtW @ bg_y)
@@ -1584,7 +1597,8 @@ def _integration_background_line(bg_x, bg_y, bg_var, reference):
     return c, C, reference
 
 
-def integration_background(x, y, left_bg_region, right_bg_region, variance=None):
+def integration_background(x, y, left_bg_region, right_bg_region, variance=None,
+                           variance_floor=1.0):
     """(slope, intercept) of the line Integration fits through the two
     background regions (_integration_background_line, S6) -- for drawing it
     before integrating (the Ctrl+B preview). Same channels, same variance
@@ -1599,12 +1613,14 @@ def integration_background(x, y, left_bg_region, right_bg_region, variance=None)
         raise FitError("The background regions contain no data")
     bg_var = (np.maximum(y[bmask], 0.0) if variance is None
               else np.asarray(variance, dtype=float)[bmask])
-    c, _cov, reference = _integration_background_line(x[bmask], y[bmask], bg_var, 0.0)
+    c, _cov, reference = _integration_background_line(
+        x[bmask], y[bmask], bg_var, 0.0,
+        1.0 if variance is None else variance_floor)
     return float(c[1]), float(c[0] - c[1] * reference)
 
 
 def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
-                     variance=None):
+                     variance=None, variance_floor=1.0):
     """TV-style direct background-subtracted region sum, ported
     line-by-line from FIIntegrateRegion's no-fitted-background branch
     (tv-1.9.13/lib/tv/vsFitInt.c:19-51,194-309) plus the sigma/FWHM
@@ -1648,6 +1664,10 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
     cannot support one. With a real variance in hand there is nothing to
     read off, and a background-subtracted cut -- precisely the thing that
     carries a variance -- legitimately goes negative.
+
+    `variance_floor` floors the background line's smoothed variance (its
+    weights) at one count in the spectrum's own units, as fit_peaks does;
+    used only with a supplied variance.
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
@@ -1743,6 +1763,9 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
                 # variance replaces them, exactly as everywhere else here.
                 np.maximum(y[bmask], 0.0) if variance is None else variance[bmask],
                 reference=float(np.mean(idx)),
+                # One count in the spectrum's own units (S1, audit 7.4.2);
+                # the counts path is raw counts, floor 1.
+                variance_floor=1.0 if variance is None else variance_floor,
             )
 
     if bg_line is not None:
