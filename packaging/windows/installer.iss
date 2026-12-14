@@ -3,7 +3,7 @@
 ; Output: packaging\windows\output\SpectraToolsSetup.exe
 
 #define AppName    "SpectraTools"
-#define AppVersion "7.4.1"
+#define AppVersion "7.4.2"
 #define AppExe     "SpectraTools.exe"
 
 [Setup]

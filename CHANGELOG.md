@@ -4,7 +4,7 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
-## [7.4.2] - unreleased
+## [7.4.2] - 2026-12-14
 
 New Operations > Align Spectra to Peak and Undo Alignment for gain drift
 between runs, and Reload Spectrum no longer keeps a stale variance.
