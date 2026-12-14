@@ -148,8 +148,8 @@ the energy in keV when a calibration is active. Opening another spectrum,
 or adding one (a gate from a matrix panel, Add/Subtract, an efficiency
 correction), keeps the X range you are looking at; only the
 first spectrum opens at full scale, and <kbd>Ctrl+0</kbd> returns to full
-scale at any time. Rebin is the exception: it renumbers the channels, so
-it shows the full spectrum again.</p>
+scale at any time. Rebin is the exception: it shows the full spectrum
+again.</p>
 <p>The counts in the readout are shown as they are held. Whole-number counts
 -- every spectrum read from a file, and a matrix of whole counts -- appear
 with all their digits. A count that is not a whole number -- in a cut, a
@@ -325,9 +325,11 @@ energy.</p>
 <p><b>Multiply by Factor...</b> (<kbd>Ctrl+M</kbd>) scales the active
 spectrum's counts by a factor you enter. <b>Rebin by Factor...</b>
 (<kbd>Ctrl+R</kbd>) combines that many adjacent channels into one,
-reducing the active spectrum's channel count -- note this only rescales
-that one spectrum's calibration, so other loaded spectra can end up on a
-different channel scale than the one you just rebinned. <b>Normalize
+reducing the active spectrum's number of bins. The rebinned spectrum
+keeps its place on the channel scale (each new bin sits at the centre of
+the channels it sums, as in a matrix cut), so the calibration, shared by
+every loaded spectrum, is left as it is and still reads right for all of
+them. <b>Normalize
 Spectra</b> (<kbd>Ctrl+N</kbd>) needs a reference point marked first --
 hold <kbd>R</kbd> and click once for a single channel, or twice for a
 region -- then scales every <i>visible</i> spectrum (at least two must
@@ -2892,8 +2894,8 @@ uncertainty counts.</p>
 <p>The calibration is a function of the detector <i>channel</i>, not of
 a histogram's bin number (see "Bins and channels" below). That is why
 one calibration serves a 16k spectrum and a coarsely binned matrix cut
-of the same detector, and why rebinning a matrix cut leaves the
-calibration alone.</p>
+of the same detector, and why rebinning a spectrum or a matrix cut leaves
+the calibration alone.</p>
 
 <h2>2D matrices, projections, and cuts</h2>
 <figure>

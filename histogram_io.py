@@ -12,18 +12,45 @@ def _bucket_channel_count(n: int) -> int:
     return size
 
 
-def load_histogram(path: str) -> np.ndarray:
+def _is_number(token):
+    try:
+        float(token)
+    except ValueError:
+        return False
+    return True
+
+
+def load_histogram_with_notes(path: str):
+    """(counts, skipped) of the plain-text histogram in `path`.
+
+    One whole count per line; blank lines are ignored and the counts are
+    padded with zeros to 4096 * 2**k channels. Any other line that is not
+    a number (a header such as TV's "#:MatrixFormat:4k.txt:1", a column
+    title) is skipped, and `skipped` says how many were, so the caller can
+    say so. A line that IS a number but not a whole count ("2.5", "1e3"),
+    or that holds more than one number (a channel-counts or energy-area
+    table), is refused with its line number: skipping it, as the reader
+    did before 7.4.3, silently shifted every later channel or left the
+    spectrum empty.
+    """
     values = []
+    skipped = 0
     try:
         with open(path, "r", encoding="utf-8") as f:
-            for line in f:
+            for n, line in enumerate(f, 1):
                 stripped = line.strip()
                 if not stripped:
                     continue
                 try:
                     values.append(int(stripped))
-                except ValueError:
                     continue
+                except ValueError:
+                    pass
+                tokens = stripped.replace(",", " ").replace(";", " ").split()
+                if tokens and all(_is_number(t) for t in tokens):
+                    raise ParseError(
+                        f"line {n} of {path} is not a whole count: {stripped!r}")
+                skipped += 1
     except UnicodeDecodeError as exc:
         raise ParseError(f"File is not valid UTF-8 text: {path}") from exc
 
@@ -36,7 +63,12 @@ def load_histogram(path: str) -> np.ndarray:
         data[: len(values)] = values
     except OverflowError as exc:
         raise ParseError(f"File contains an out-of-range integer value: {path}") from exc
-    return data
+    return data, skipped
+
+
+def load_histogram(path: str) -> np.ndarray:
+    """The counts of load_histogram_with_notes, without the note."""
+    return load_histogram_with_notes(path)[0]
 
 
 def save_histogram(path: str, data) -> None:
@@ -46,9 +78,9 @@ def save_histogram(path: str, data) -> None:
     # A float spectrum (a matrix cut, or an Add/Subtract/Multiply result
     # since 7.1.0, which no longer rounds) is rounded to the nearest
     # integer HERE, at write time, because this format holds integers
-    # only: load_histogram reads each line with int() and silently SKIPS
-    # any line that is not one, so writing "2.5" would drop the channel
-    # and shift every later one. Rounded (half to even) rather than the
+    # only: load_histogram reads each line with int() and refuses a
+    # decimal ("2.5") since 7.4.3 -- before, it silently SKIPPED one,
+    # dropping the channel and shifting every later one. Rounded (half to even) rather than the
     # old bare int(value), which truncated toward zero and so biased every
     # saved float spectrum low (2.7 -> 2, and -0.6 -> 0 rather than -1).
     data = np.asarray(data)

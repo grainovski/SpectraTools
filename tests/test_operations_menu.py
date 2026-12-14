@@ -340,38 +340,47 @@ def test_apply_rebin_reduces_channel_count_and_sums(qapp):
     assert list(spectrum.data) == [3, 7, 11]
 
 
-def test_apply_rebin_adjusts_linear_calibration(qapp):
+def test_apply_rebin_leaves_a_linear_calibration_and_widens_the_axis(qapp):
     from calibration import Calibration
+    from channel_axis import ChannelAxis, compose
     main_window = MainWindow()
     spectrum = _make_active_spectrum(main_window)
     spectrum.data = np.array([1, 2, 3, 4], dtype=np.int64)
-    main_window._calibration = Calibration(kind="linear", a=1.0, b=2.0)
+    cal = Calibration(kind="linear", a=1.0, b=2.0)
+    main_window._calibration = cal
 
     main_window._apply_rebin(spectrum, 2)
 
-    # New channel k is the sum of old channels 2k and 2k+1, so it sits at
-    # old channel 2k + 0.5 -- the CENTRE of the group. The constant term
-    # therefore moves to the old energy at channel 0.5, not at 0. It used
-    # to stay at a=1.0, which left every rebinned spectrum's energy axis
-    # low by half a channel (3.5 channels at factor 8).
-    assert main_window._calibration.a == pytest.approx(1.0 + 2.0 * 0.5)
-    assert main_window._calibration.b == 4.0
+    # New bin k is the sum of old channels 2k and 2k+1, so it sits at old
+    # channel 2k + 0.5 -- the CENTRE of the group. Since 7.4.3 that is
+    # carried by the spectrum's channel axis, and the shared calibration
+    # (a function of the channel) is untouched; composed, they give the
+    # same energies the old rescaled calibration did.
+    assert main_window._calibration is cal
+    assert spectrum.axis == ChannelAxis(0.5, 2.0)
+    in_bins = compose(cal, spectrum.axis)
+    assert in_bins.a == pytest.approx(1.0 + 2.0 * 0.5)
+    assert in_bins.b == pytest.approx(4.0)
 
 
-def test_apply_rebin_adjusts_quadratic_calibration(qapp):
+def test_apply_rebin_leaves_a_quadratic_calibration(qapp):
     from calibration import Calibration
+    from channel_axis import compose
     main_window = MainWindow()
     spectrum = _make_active_spectrum(main_window)
     spectrum.data = np.array([1, 2, 3, 4], dtype=np.int64)
-    main_window._calibration = Calibration(kind="quadratic", a=1.0, b=2.0, c=0.5)
+    cal = Calibration(kind="quadratic", a=1.0, b=2.0, c=0.5)
+    main_window._calibration = cal
 
     main_window._apply_rebin(spectrum, 3)
 
     # Factor 3 groups old channels [3k, 3k+2], centred at 3k + 1.
+    assert main_window._calibration is cal
     offset = 1.0
-    assert main_window._calibration.a == pytest.approx(1.0 + 2.0 * offset + 0.5 * offset ** 2)
-    assert main_window._calibration.b == pytest.approx(3 * (2.0 + 2 * 0.5 * offset))
-    assert main_window._calibration.c == pytest.approx(4.5)
+    in_bins = compose(cal, spectrum.axis)
+    assert in_bins.a == pytest.approx(1.0 + 2.0 * offset + 0.5 * offset ** 2)
+    assert in_bins.b == pytest.approx(3 * (2.0 + 2 * 0.5 * offset))
+    assert in_bins.c == pytest.approx(4.5)
 
 
 def test_apply_rebin_with_no_calibration_leaves_it_none(qapp):
@@ -406,48 +415,24 @@ def test_apply_rebin_does_not_preserve_the_current_view(qapp):
     assert main_window.axes.get_xlim() != (10.0, 50.0)
 
 
-def test_apply_rebin_warns_when_other_spectra_are_loaded(qapp):
+def test_apply_rebin_leaves_other_spectra_alone_and_does_not_warn(qapp):
+    """Before 7.4.3 the shared calibration was rescaled, every other
+    loaded spectrum's keV axis went wrong, and a status message said so.
+    Now nothing about the other spectra changes, so there is no warning."""
     from calibration import Calibration
     main_window = MainWindow()
     spectrum_a = _make_active_spectrum(main_window)
     spectrum_b = _make_active_spectrum(main_window)
-    main_window._calibration = Calibration(kind="linear", a=1.0, b=2.0)
+    cal = Calibration(kind="linear", a=1.0, b=2.0)
+    main_window._calibration = cal
 
     main_window._apply_rebin(spectrum_a, 2)
 
-    assert main_window._calibration.b == 4.0
-    message = main_window.statusBar().currentMessage()
-    assert "other loaded spectra" in message.lower()
-
-
-def test_apply_rebin_no_warning_with_only_one_spectrum_loaded(qapp):
-    from calibration import Calibration
-    main_window = MainWindow()
-    spectrum = _make_active_spectrum(main_window)
-    main_window._calibration = Calibration(kind="linear", a=1.0, b=2.0)
-
-    main_window._apply_rebin(spectrum, 2)
-
+    assert main_window._calibration is cal
+    assert spectrum_b.axis is None
     message = main_window.statusBar().currentMessage()
     assert "other loaded spectra" not in message.lower()
-
-
-def test_apply_rebin_warning_survives_a_mouse_move(qapp):
-    from calibration import Calibration
-    main_window = MainWindow()
-    spectrum_a = _make_active_spectrum(main_window)
-    _make_active_spectrum(main_window)
-    main_window._calibration = Calibration(kind="linear", a=1.0, b=2.0)
-
-    main_window._apply_rebin(spectrum_a, 2)
-
-    ax = main_window.axes
-    px, py = ax.transData.transform((10.0, 10.0))
-    event = MouseEvent("motion_notify_event", main_window.canvas, px, py)
-    main_window.canvas.callbacks.process("motion_notify_event", event)
-
-    message = main_window.statusBar().currentMessage()
-    assert "other loaded spectra" in message.lower()
+    assert "rescaled" not in message.lower()
 
 
 def test_open_rebin_dialog_applies_the_entered_factor(qapp, monkeypatch):

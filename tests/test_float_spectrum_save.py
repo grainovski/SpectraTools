@@ -4,8 +4,8 @@ rounding), so Save Spectrum must handle float spectra in every format.
   .spe  holds float32 -- the values are written as they are.
   .spk  holds integers -- rounded to nearest at write time (spk_io).
   .txt  holds integers -- rounded to nearest at write time (histogram_io);
-        load_histogram silently SKIPS a non-integer line, so writing a
-        float there would drop channels and shift the rest.
+        load_histogram refuses a non-integer line (it silently SKIPPED
+        one before 7.4.3, dropping the channel and shifting the rest).
 
 Before 7.1.0 the .spk and .txt writers used a bare int(v), which truncated
 toward zero -- already wrong for matrix cuts, which were always float.

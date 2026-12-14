@@ -78,7 +78,7 @@ from dialog_utils import pick_source_file, start_flow
 from listmode_session import StepDialog, progress_job, step_title
 from settings import Settings
 from sou_io import load_sou
-from spectrum_files import SPECTRUM_FILTER, load_spectrum_file
+from spectrum_files import SPECTRUM_FILTER, load_spectrum_file_with_notes
 from theme import style_axes
 
 #: Pairs whose CH0 centroid is below this channel start unticked (guard
@@ -128,13 +128,16 @@ def relabel(text, x_channel=1, y_channel=0):
     return _CHANNEL_TOKEN.sub(lambda m: f"{m.group(1)}{names[m.group(2)]}", text)
 
 
-def _load_1d(path):
+def _load_1d(path, notes=None):
     """Counts of a 1-D spectrum file as floats, read by the same
-    spectrum_files.load_spectrum_file as File > Open. An embedded energy
-    calibration is ignored: gain matching works in ADC channels. Raises
-    ParseError or OSError.
+    spectrum_files.load_spectrum_file_with_notes as File > Open. An
+    embedded energy calibration is ignored: gain matching works in ADC
+    channels. The reader's notes (a text file's skipped lines) are added
+    to `notes` when it is a list. Raises ParseError or OSError.
     """
-    data, _calibration = load_spectrum_file(path)
+    data, _calibration, file_notes = load_spectrum_file_with_notes(path)
+    if notes is not None:
+        notes.extend(file_notes)
     return np.asarray(data, dtype=float)
 
 
@@ -1193,14 +1196,17 @@ class GainMatchDialog(StepDialog):
 
     def load_calibration_spectra(self, ch1_path, ch0_path):
         """Take the peaks from two 1-D spectra. Returns True on success."""
+        notes = []
         try:
-            ch1 = _load_1d(ch1_path)
-            ch0 = _load_1d(ch0_path)
+            ch1 = _load_1d(ch1_path, notes)
+            ch0 = _load_1d(ch0_path, notes)
         except (ParseError, OSError) as exc:
             self.status.setText(f"The spectrum could not be read: {exc}")
             return False
         # Status first: a re-anchoring failure below replaces it.
-        self.status.setText("Calibration spectra loaded. Press Find and pair peaks.")
+        self.status.setText("Calibration spectra loaded"
+                            + "".join(f"; {n}" for n in notes)
+                            + ". Press Find and pair peaks.")
         self._set_calibration(
             ch1, ch0, self._ch(f"spectra {os.path.basename(ch1_path)} (CH1) and "
                                f"{os.path.basename(ch0_path)} (CH0)"))

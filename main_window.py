@@ -76,7 +76,7 @@ from spectrum_operations import (
     add, combined_variance, multiply, normalize_factors, rebin, rebinned_variance,
     reference_value, scaled_floor, scaled_variance, subtract,
 )
-from spectrum_files import SPECTRUM_FILTER, load_spectrum_file
+from spectrum_files import SPECTRUM_FILTER, load_spectrum_file_with_notes
 from spk_io import save_spk
 import system_memory
 from theme import qt_stylesheet, refresh_builtin_toolbar_icons, style_axes, style_nav_toolbar_palette
@@ -1073,36 +1073,16 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # then refused the spectrum outright, leaving a rebinned cut
         # impossible to fit for the rest of the session.
         spectrum.variance = rebinned_variance(spectrum.variance, factor)
-        if axis_of(spectrum) is not None:
-            # A spectrum that already carries a channel axis keeps its
-            # bins on the detector's scale by widening the axis, the way
-            # ROOT and HDTV rebin: the calibration is a function of the
-            # channel, which rebinning does not move, so it must NOT be
-            # rescaled -- that would break it for every other spectrum.
-            spectrum.axis = rebinned(spectrum.axis, factor)
-        elif self._calibration is not None:
-            # Calibration is a single MainWindow-level object shared by
-            # every loaded spectrum (see __init__), but rebinning changes
-            # only THIS spectrum's channel count -- rescaling it here keeps
-            # the just-rebinned spectrum's keV axis correct at the cost of
-            # desyncing it for any OTHER already-loaded spectrum, which
-            # still has its original channel scale. Rescaling is the right
-            # default (not rescaling would immediately break the spectrum
-            # that was just rebinned), so this is flagged to the user via
-            # a status message rather than blocked or silently skipped.
-            # fit_controller._show_status_message (not statusBar()
-            # directly) -- it arms _status_message_until, which
-            # _on_mouse_move checks before overwriting the status bar
-            # with the ordinary hover readout. Without this, the warning
-            # gets wiped by the very next mouse move over the canvas,
-            # which is nearly guaranteed to happen right after rebinning.
-            self._calibration = self._calibration.rescaled(factor)
-            if len(self.spectra) > 1:
-                self.fit_controller._show_status_message(
-                    "Rebinned. Calibration was rescaled for this spectrum -- "
-                    "it may no longer be correct for other loaded spectra.",
-                    8000,
-                )
+        # Every spectrum keeps its bins on the detector's scale by widening
+        # its channel axis, the way ROOT and HDTV rebin (a plain spectrum
+        # gets one, starting from the identity, as the summed singles do
+        # since 7.4.1). The calibration is a function of the CHANNEL,
+        # which rebinning does not move, so the one calibration every
+        # loaded spectrum shares is never touched. Before 7.4.3 a plain
+        # spectrum had the shared calibration rescaled instead, which put
+        # every OTHER loaded spectrum's keV axis wrong (H5, Help audit
+        # 7.4.2). The variance floor is a property of one count and stays.
+        spectrum.axis = rebinned(axis_of(spectrum), factor)
         self.fit_controller.reset_marks()
         spectrum.fits.clear()
         self._plot_data()
@@ -2220,6 +2200,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             return
 
         previous_length = len(active.data)
+        previous_axis = axis_of(active)
+        notes = []
         try:
             if object_path is not None:
                 from root_io import RootError, list_objects, load_spectrum
@@ -2232,15 +2214,16 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                     )
                 except StopIteration:
                     raise RootError(f"{object_path!r} is no longer in the file")
-                data, _axis = load_spectrum(path, key)
+                data, axis = load_spectrum(path, key)
                 variance = None
             else:
-                spectrum, error, _calibration = self._try_load_spectrum(path)
+                spectrum, error, _calibration = self._try_load_spectrum(path, notes)
                 if error:
                     QMessageBox.warning(self, "Could not reload", error)
                     return
                 data = spectrum.data
                 variance = spectrum.variance
+                axis = axis_of(spectrum)
                 # _try_load_spectrum allocates a colour for the throwaway
                 # spectrum it builds; hand it back so reloading repeatedly
                 # does not walk the palette.
@@ -2257,19 +2240,25 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         active.variance = variance
         # And the floor of the file's raw counts, not a Multiply's.
         active.variance_floor = 1.0
+        # And the file's channel axis: a Rebin widened it (7.4.3 gives
+        # every rebinned spectrum one), and the file's counts are not
+        # rebinned.
+        active.axis = axis
         # A spectrum that changed length invalidates anything anchored to a
         # channel number: the marks and fits describe positions that may no
         # longer mean the same thing. Dropping them silently would be worse
         # than saying so -- the user would keep reading fits that no longer
         # match the data under them.
-        if len(data) != previous_length:
+        if len(data) != previous_length or not same_axis(axis, previous_axis):
             active.fits.clear()
             self.fit_controller.reset_marks()
             self.fit_controller.update_results_list()
             self.fit_controller._show_status_message(
                 f"Reloaded: channel count changed {previous_length} -> {len(data)}, "
-                "so fits and marks were cleared.", 8000,
+                "so fits and marks were cleared." + "".join(f" {n}." for n in notes), 8000,
             )
+        elif notes:
+            self._show_load_notes(notes, prefix="Reloaded from disk. ")
         else:
             self.fit_controller._show_status_message("Reloaded from disk.", 4000)
         self._plot_data(preserve_view=True)
@@ -2651,18 +2640,27 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             panel.setEnabled(False)
         self.setEnabled(True)
 
-    def _try_load_spectrum(self, path):
+    def _try_load_spectrum(self, path, notes=None):
         """(spectrum, None, calibration) or (None, error message, None).
 
         Always three values: both callers unpack three, and the failure
         path used to return two, so a file that failed to parse raised
-        ValueError in the caller instead of being reported."""
+        ValueError in the caller instead of being reported.
+
+        What the reader has to say about the file (a text file's skipped
+        header lines, 7.4.3) is added to `notes` when the caller passes a
+        list, to be shown with the rest of a batch; otherwise it goes
+        straight to the status bar."""
         try:
-            data, calibration = load_spectrum_file(path)
+            data, calibration, file_notes = load_spectrum_file_with_notes(path)
         except ParseError as exc:
             return None, f"{os.path.basename(path)}: {exc}", None
         except OSError as exc:
             return None, f"{os.path.basename(path)}: {exc}", None
+        if notes is not None:
+            notes.extend(file_notes)
+        elif file_notes:
+            self._show_load_notes(file_notes)
 
         color_index = self._next_color_index
         self._next_color_index += 1
@@ -2678,6 +2676,13 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # redrawn again by _load_files moments later. _load_files applies
         # it once the list is complete instead.
         return spectrum, None, calibration
+
+    def _show_load_notes(self, notes, prefix=""):
+        """The reader's notes in the status bar. Through
+        fit_controller._show_status_message, which holds the message
+        against the hover readout of the next mouse move."""
+        if notes:
+            self.fit_controller._show_status_message(prefix + "; ".join(notes), 8000)
 
     def _has_visible_spectrum(self):
         """Whether a spectrum is on screen -- i.e. whether there is a view
@@ -2748,10 +2753,11 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # the same batch skip its own.
         pending_calibration = None
         added = []
+        notes = []
         for path in paths:
             if any(s.path == path for s in self.spectra):
                 continue
-            spectrum, error, calibration = self._try_load_spectrum(path)
+            spectrum, error, calibration = self._try_load_spectrum(path, notes)
             if error:
                 failures.append(error)
                 continue
@@ -2779,6 +2785,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 self._apply_calibration_change(pending_calibration, True)
             else:
                 self._plot_data(preserve_view=keep_view)
+            # After the redraw, so nothing it shows replaces them.
+            self._show_load_notes(notes)
 
         if failures:
             QMessageBox.warning(self, "Some files could not be loaded", "\n".join(failures))

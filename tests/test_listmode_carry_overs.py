@@ -262,8 +262,9 @@ def test_one_loader_serves_both_callers(qapp, name):
 
 def test_both_callers_import_the_same_function():
     import main_window
-    assert main_window.load_spectrum_file is spectrum_files.load_spectrum_file
-    assert D.load_spectrum_file is spectrum_files.load_spectrum_file
+    # The _with_notes variant since 7.4.3, so both can show what was skipped.
+    assert main_window.load_spectrum_file_with_notes is spectrum_files.load_spectrum_file_with_notes
+    assert D.load_spectrum_file_with_notes is spectrum_files.load_spectrum_file_with_notes
 
 
 def test_a_file_that_fails_to_load_is_reported_not_raised(qapp, tmp_path, monkeypatch):
