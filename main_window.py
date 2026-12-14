@@ -2249,12 +2249,19 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # longer mean the same thing. Dropping them silently would be worse
         # than saying so -- the user would keep reading fits that no longer
         # match the data under them.
-        if len(data) != previous_length or not same_axis(axis, previous_axis):
+        length_changed = len(data) != previous_length
+        axis_changed = not same_axis(axis, previous_axis)
+        if length_changed or axis_changed:
             active.fits.clear()
             self.fit_controller.reset_marks()
             self.fit_controller.update_results_list()
+            changes = []
+            if length_changed:
+                changes.append(f"channel count changed {previous_length} -> {len(data)}")
+            if axis_changed:
+                changes.append("the channel axis changed")
             self.fit_controller._show_status_message(
-                f"Reloaded: channel count changed {previous_length} -> {len(data)}, "
+                f"Reloaded: {' and '.join(changes)}, "
                 "so fits and marks were cleared." + "".join(f" {n}." for n in notes), 8000,
             )
         elif notes:
@@ -2648,7 +2655,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         ValueError in the caller instead of being reported.
 
         What the reader has to say about the file (a text file's skipped
-        header lines, 7.4.3) is added to `notes` when the caller passes a
+        text lines, 7.4.3) is added to `notes` when the caller passes a
         list, to be shown with the rest of a batch; otherwise it goes
         straight to the status bar."""
         try:

@@ -30,7 +30,8 @@ def load_spectrum_file_with_notes(path):
     is the energy calibration the file carries (.n42 and .lzs can), else
     None. `notes` are things the user should be told about the read, each
     naming the file -- today only a text file's skipped lines, e.g.
-    "demo.txt: 1 text line skipped"; empty when there is nothing to say.
+    "a.txt: 2 text lines skipped" (comment lines starting with "#" are
+    not counted); empty when there is nothing to say.
     Raises ParseError for a file that is not a spectrum and OSError when
     it cannot be read.
     """

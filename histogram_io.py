@@ -23,14 +23,17 @@ def _is_number(token):
 def load_histogram_with_notes(path: str):
     """(counts, skipped) of the plain-text histogram in `path`.
 
-    One whole count per line; blank lines are ignored and the counts are
-    padded with zeros to 4096 * 2**k channels. Any other line that is not
-    a number (a header such as TV's "#:MatrixFormat:4k.txt:1", a column
-    title) is skipped, and `skipped` says how many were, so the caller can
-    say so. A line that IS a number but not a whole count ("2.5", "1e3"),
-    or that holds more than one number (a channel-counts or energy-area
-    table), is refused with its line number: skipping it, as the reader
-    did before 7.4.3, silently shifted every later channel or left the
+    One whole count per line; blank lines and comment lines (first
+    non-blank character "#", such as TV's own header
+    "#:MatrixFormat:4k.txt:1") are ignored, and the counts are padded with
+    zeros to 4096 * 2**k channels. A whole count followed by a trailing
+    separator ("12," or "12;", as a spreadsheet export writes it) is that
+    count. Any other line that is not a number (a column title) is
+    skipped, and `skipped` says how many were, so the caller can say so.
+    A line that IS a number but not a whole count ("2.5", "1e3"), or that
+    holds more than one number (a channel-counts or energy-area table),
+    is refused with its line number: skipping it, as the reader did
+    before 7.4.3, silently shifted every later channel or left the
     spectrum empty.
     """
     values = []
@@ -39,7 +42,7 @@ def load_histogram_with_notes(path: str):
         with open(path, "r", encoding="utf-8") as f:
             for n, line in enumerate(f, 1):
                 stripped = line.strip()
-                if not stripped:
+                if not stripped or stripped.startswith("#"):
                     continue
                 try:
                     values.append(int(stripped))
@@ -47,6 +50,12 @@ def load_histogram_with_notes(path: str):
                 except ValueError:
                     pass
                 tokens = stripped.replace(",", " ").replace(";", " ").split()
+                if len(tokens) == 1:
+                    try:
+                        values.append(int(tokens[0]))
+                        continue
+                    except ValueError:
+                        pass
                 if tokens and all(_is_number(t) for t in tokens):
                     raise ParseError(
                         f"line {n} of {path} is not a whole count: {stripped!r}")
@@ -80,9 +89,10 @@ def save_histogram(path: str, data) -> None:
     # integer HERE, at write time, because this format holds integers
     # only: load_histogram reads each line with int() and refuses a
     # decimal ("2.5") since 7.4.3 -- before, it silently SKIPPED one,
-    # dropping the channel and shifting every later one. Rounded (half to even) rather than the
-    # old bare int(value), which truncated toward zero and so biased every
-    # saved float spectrum low (2.7 -> 2, and -0.6 -> 0 rather than -1).
+    # dropping the channel and shifting every later one. Rounded (half to
+    # even) rather than the old bare int(value), which truncated toward
+    # zero and so biased every saved float spectrum low (2.7 -> 2, and
+    # -0.6 -> 0 rather than -1).
     data = np.asarray(data)
     if not np.issubdtype(data.dtype, np.integer):
         with np.errstate(invalid="raise"):

@@ -110,7 +110,8 @@ def test_reload_after_rebin_restores_the_files_axis(qapp, tmp_path, monkeypatch)
 
 def test_txt_header_skipped_and_reported(tmp_path):
     path = tmp_path / "h.txt"
-    path.write_text("Channel counts\n# from the MCA\n\n4\n0\n7\n")
+    # Two title lines are counted; the "#" comment is not.
+    path.write_text("Channel counts\n# from the MCA\nLive time 300 s\n\n4\n0\n7\n")
     data, skipped = histogram_io.load_histogram_with_notes(str(path))
     assert skipped == 2
     assert list(data[:3]) == [4, 0, 7]
@@ -125,9 +126,40 @@ def test_txt_header_skipped_and_reported(tmp_path):
 
 def test_one_skipped_line_is_singular(tmp_path):
     path = tmp_path / "one.txt"
-    path.write_text("#hdr\n1\n2\n")
+    path.write_text("Counts\n1\n2\n")
     assert spectrum_files.load_spectrum_file_with_notes(str(path))[2] == [
         "one.txt: 1 text line skipped"]
+
+
+def test_a_comment_line_is_not_counted(tmp_path):
+    """TV's own header, "#:MatrixFormat:4k.txt:1", and any line whose
+    first non-blank character is "#" is a comment: skipped and not
+    noted, or every TV file would carry a note on every open."""
+    path = tmp_path / "tv.txt"
+    path.write_text("#:MatrixFormat:4k.txt:1\n  # indented comment\n3\n4\n")
+    data, skipped = histogram_io.load_histogram_with_notes(str(path))
+    assert skipped == 0
+    assert list(data[:3]) == [3, 4, 0]
+    assert spectrum_files.load_spectrum_file_with_notes(str(path))[2] == []
+
+
+def test_a_trailing_separator_is_read_as_the_count(tmp_path):
+    """"12," is one whole count with a separator after it (a spreadsheet
+    export), so it reads as 12 -- refusing it as "not a whole count" gave
+    the wrong reason."""
+    path = tmp_path / "csv.txt"
+    path.write_text("12,\n7;\n 5 , \n")
+    data, skipped = histogram_io.load_histogram_with_notes(str(path))
+    assert list(data[:4]) == [12, 7, 5, 0]
+    assert skipped == 0
+
+
+def test_a_decimal_comma_is_still_refused(tmp_path):
+    path = tmp_path / "dc.txt"
+    path.write_text("12,5\n")
+    with pytest.raises(ParseError) as info:
+        load_histogram(str(path))
+    assert str(info.value) == f"line 1 of {path} is not a whole count: '12,5'"
 
 
 def test_txt_decimal_refused_with_line_number(tmp_path):
@@ -154,7 +186,7 @@ def test_no_skipped_lines_means_no_notes(tmp_path):
 
 def test_load_spectrum_file_is_the_wrapper(tmp_path):
     path = tmp_path / "w.txt"
-    path.write_text("#hdr\n1\n2\n")
+    path.write_text("Counts\n1\n2\n")
     data, calibration = spectrum_files.load_spectrum_file(str(path))
     np.testing.assert_array_equal(data, load_histogram(str(path)))
     assert calibration is None
@@ -205,12 +237,11 @@ def test_real_txt_files_unchanged():
         new, skipped = histogram_io.load_histogram_with_notes(path)   # never refused
         np.testing.assert_array_equal(new, old, err_msg=path)
         checked += 1
-        if path in compass:
-            assert skipped == 0, path
-            assert spectrum_files.load_spectrum_file_with_notes(path)[2] == [], path
-    # demo.txt (and test.txt, test1.txt) open with a TV header line,
-    # "#:MatrixFormat:4k.txt:1": one text line skipped, and now said.
-    assert histogram_io.load_histogram_with_notes(str(REPO / "demo.txt"))[1] == 1
+        # demo.txt, test.txt and test1.txt open with TV's own header,
+        # "#:MatrixFormat:4k.txt:1": a comment, so no note either.
+        assert skipped == 0, path
+        assert spectrum_files.load_spectrum_file_with_notes(path)[2] == [], path
+    assert histogram_io.load_histogram_with_notes(str(REPO / "demo.txt"))[1] == 0
     assert checked >= len(compass) + 1
 
 
@@ -220,7 +251,7 @@ def test_real_txt_files_unchanged():
 
 def _header_file(tmp_path, name="hdr.txt"):
     path = tmp_path / name
-    path.write_text("Channel counts\n# MCA\n" + "\n".join(str(v % 9) for v in range(4096)) + "\n")
+    path.write_text("Channel counts\nDetector 1\n# MCA\n" + "\n".join(str(v % 9) for v in range(4096)) + "\n")
     return path
 
 
@@ -268,3 +299,18 @@ def test_gain_match_calibration_spectra_show_the_note(qapp, tmp_path):
     assert "cal_ch1.txt: 2 text lines skipped" in text
     assert "cal_ch0.txt: 2 text lines skipped" in text
     dlg.close()
+
+
+def test_reload_says_when_only_the_channel_axis_changed(qapp, tmp_path):
+    path = tmp_path / "ax.txt"
+    path.write_text("\n".join(str(v % 5) for v in range(4096)) + "\n")
+    window = MainWindow()
+    window._load_files([str(path)])
+    spectrum = window.spectra[0]
+    spectrum.axis = ChannelAxis(0.5, 2.0)      # same length, other axis
+    window._reload_active_spectrum()
+    message = window.statusBar().currentMessage()
+    assert spectrum.axis is None
+    assert "the channel axis changed" in message
+    assert "4096 -> 4096" not in message and "channel count" not in message
+    window.close()
