@@ -929,7 +929,7 @@ def fit_peaks(
     `variance_floor` (default 1.0): the smallest variance a channel of a
     supplied `variance` may carry -- one count in the spectrum's OWN units
     (spectrum.variance_floor: 1 for raw counts, f**2 after Multiply or
-    Normalize by f < 1; see spectrum_operations.scaled_floor). Ignored on
+    Normalize by f; see spectrum_operations.scaled_floor). Ignored on
     the counts path, where the floor is one raw count."""
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
@@ -976,11 +976,11 @@ def fit_peaks(
     # A floor is applied either way, for the same reason: a channel with
     # (near-)zero variance would otherwise take an infinite weight and
     # dominate the fit on its own. The floor is one count in the spectrum's
-    # OWN units: 1 for raw counts, but f**2 for a spectrum scaled by f < 1
-    # (Multiply, Normalize), whose honest variance f**2 * N sits below 1 in
-    # most channels. A floor of 1 there flattened every weight and inflated
-    # the errors by up to 1/f (audit 7.4.2, S1). The caller passes the
-    # spectrum's own `variance_floor`.
+    # OWN units: 1 for raw counts, but f**2 for a spectrum scaled by f
+    # (Multiply, Normalize). For f < 1 the honest variance f**2 * N sits
+    # below 1 in most channels, and a floor of 1 there flattened every
+    # weight and inflated the errors by up to 1/f (audit 7.4.2, S1). The
+    # caller passes the spectrum's own `variance_floor`.
     if variance is None:
         y_err = np.sqrt(np.maximum(y_fit, 1.0))
         weighting = "counts"

@@ -160,17 +160,21 @@ def scaled_variance(variance, factor, data):
 
 def scaled_floor(floor, factor):
     """The variance floor of multiply()'s result: one count in the
-    spectrum's own units, scaled like the variance (f**2), never above 1.
+    spectrum's own units, scaled like the variance (f**2), in either
+    direction.
 
     The fit floors every channel's variance so a channel with zero variance
     cannot take an infinite weight. For raw counts that floor is 1 count.
     After a multiply by f the variance is f**2 * N, so one original count
     is worth f**2: a floor of 1 would overwrite the honest variance of
     every channel with f**2 * N < 1 and flatten the fit weights (audit
-    7.4.2, S1). Capped at 1 so scaling UP (f > 1) keeps the raw-count
-    floor and its results bit-identical, as they were.
+    7.4.2, S1). Scaling UP is not capped: on a x10 spectrum one count is
+    a variance of 100, and a floor of 1 there would weight an empty
+    channel 100 times as heavily as the raw spectrum does, and let the
+    peak search read a single count as a 20-sigma peak (A5). Multiply by
+    0.01 then by 100 returns the floor to 1.
     """
-    return min(1.0, float(floor) * float(factor) ** 2)
+    return float(floor) * float(factor) ** 2
 
 
 def rebinned_variance(variance, factor):

@@ -4,7 +4,7 @@ THE SPECTRUM'S OWN UNITS, not at 1 raw count.
 After Multiply or Normalize by f < 1 the variance is f**2 * N, below 1 in
 most channels; a floor of 1 overwrote it, flattened the weights and
 inflated the fit errors by up to 1/f. The spectrum now carries
-`variance_floor` (f**2, capped at 1) and every fit path passes it on.
+`variance_floor` (f**2, either way) and every fit path passes it on.
 """
 import os
 import tempfile
@@ -49,6 +49,23 @@ def test_fit_errors_invariant_to_multiply():
     assert scaled.peaks[0].position_err == pytest.approx(raw.peaks[0].position_err, rel=1e-9)
 
 
+def test_fit_errors_invariant_to_multiply_up():
+    """Scaling UP is exact too, now the floor is f**2 uncapped: on a x10
+    spectrum one count is a variance of 100. A background of 0.5 leaves
+    44 of the 85 marked channels empty, where the floor decides the
+    weight; with a floor capped at 1 reduced chi2 came out 8.9x the raw
+    one."""
+    n = _poisson_peak(bg=0.5)
+    raw = _fit(n)
+    f = 10.0
+    scaled = _fit(n * f, variance=scaled_variance(None, f, n),
+                  variance_floor=scaled_floor(1, f))
+    assert scaled_floor(1, f) == pytest.approx(100.0)
+    assert scaled.peaks[0].area_err == pytest.approx(f * raw.peaks[0].area_err, rel=1e-9)
+    assert scaled.reduced_chi2 == pytest.approx(raw.reduced_chi2, rel=1e-9)
+    assert scaled.peaks[0].position_err == pytest.approx(raw.peaks[0].position_err, rel=1e-9)
+
+
 def test_floor_default_is_bit_identical():
     n = _poisson_peak()
     default = _fit(n, variance=n.astype(float))
@@ -58,10 +75,11 @@ def test_floor_default_is_bit_identical():
     assert default.reduced_chi2 == explicit.reduced_chi2
 
 
-def test_scaled_floor_caps_at_one():
-    assert scaled_floor(1, 3) == 1
+def test_scaled_floor_is_f_squared_both_ways():
+    assert scaled_floor(1, 3) == pytest.approx(9.0)
+    assert scaled_floor(1, 10) == pytest.approx(100.0)
     assert scaled_floor(1, 0.1) == pytest.approx(0.01)
-    assert scaled_floor(scaled_floor(1, 0.01), 100) == 1
+    assert scaled_floor(scaled_floor(1, 0.01), 100) == pytest.approx(1.0)
 
 
 def test_a_new_spectrum_has_a_floor_of_one():
@@ -83,14 +101,15 @@ def test_multiply_sets_floor_on_spectrum(qapp):
     b = _add(main_window, "b.txt", _poisson_peak(seed=2))
     main_window._apply_multiply(a, 0.01)
     assert a.variance_floor == pytest.approx(1e-4)
-    # Scaling up keeps the raw-count floor.
+    # Scaling up scales the floor up too: one count is now worth 9.
     main_window._apply_multiply(b, 3.0)
-    assert b.variance_floor == 1.0
+    assert b.variance_floor == pytest.approx(9.0)
 
     main_window._apply_add(a, b, 1.0)
     assert main_window.spectra[-1].variance_floor == pytest.approx(1e-4)
     main_window._apply_subtract(b, a, 1.0)
-    assert main_window.spectra[-1].variance_floor == 1.0
+    # A's floor: b, multiplied by 3, now weighs one count at 9.
+    assert main_window.spectra[-1].variance_floor == pytest.approx(9.0)
 
 
 def test_normalize_scales_the_floor(qapp):

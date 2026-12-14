@@ -1,6 +1,7 @@
 """7.4.2 audit, A5: the peak search can use a propagated variance, so a
-spectrum scaled by f (variance f**2 * N, floor f**2) finds the
-same peaks as the raw counts; without a variance nothing changes."""
+spectrum scaled by f (variance f**2 * N, floor scaled_floor(1, f) =
+f**2) finds the same peaks as the raw counts; without a variance nothing
+changes."""
 
 import glob
 import hashlib
@@ -12,6 +13,7 @@ import pytest
 import auto_calibrate
 import peak_search
 import spectrum_align
+from spectrum_operations import scaled_floor, scaled_variance
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EU = os.path.join(ROOT, "eu.spe")
@@ -36,16 +38,13 @@ def _channels(found):
 
 
 def _scaled(d, f):
-    """f * d with its propagated variance and its one-count floor, f**2.
-
-    For f < 1 that is spectrum_operations.scaled_floor(1, f). For f > 1
-    scaled_floor caps the floor at 1 (S1 kept fits of spectra scaled up
-    bit-identical), and a floor of 1 at x10 is a hundredth of a raw
-    count: where the raw continuum is under one count, a single count
-    then reads as a 20-sigma peak (LaBr 73 peaks found, eu.spe 90, against
-    8 and 76 raw; 305 and 173 with no variance). Invariance needs the
-    honest floor, f**2, which is what is tested here."""
-    return f * d, dict(variance=f * f * d, variance_floor=f * f)
+    """f * d with its propagated variance and the floor Multiply gives it,
+    spectrum_operations.scaled_floor(1, f) = f**2 (100 at x10: a floor
+    capped at 1 there let a single count read as a 20-sigma peak where
+    the raw continuum is under one count -- LaBr 73 peaks, eu.spe 90,
+    against 8 and 76 raw)."""
+    return f * d, dict(variance=scaled_variance(None, f, d),
+                       variance_floor=scaled_floor(1, f))
 
 
 @pytest.mark.parametrize("f", [0.01, 0.1, 10.0])

@@ -60,7 +60,7 @@ class LoadedSpectrum:
         self.variance = variance
         # The smallest variance a fit lets a channel carry: one count in
         # this spectrum's own units. 1 for raw counts; f**2 after Multiply
-        # or Normalize by f < 1 (spectrum_operations.scaled_floor), so the
+        # or Normalize by f (spectrum_operations.scaled_floor), so the
         # floor follows the scale of the variance instead of overwriting it
         # (audit 7.4.2, S1). Every fit path reads it as
         # getattr(spectrum, "variance_floor", 1.0).
