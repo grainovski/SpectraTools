@@ -4,7 +4,7 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
-## Unreleased -- 7.4.3
+## [7.4.3] - 2026-12-15
 
 Fixes from the two 2026-12-14 audits of 7.4.2 (the code and the Help
 pages). Fits of multiplied or normalized spectra report correct errors,
