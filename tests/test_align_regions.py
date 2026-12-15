@@ -2,9 +2,11 @@
 driven through the real window's actions."""
 
 import os
+import re
 import tempfile
 
 import numpy as np
+import pytest
 from matplotlib.colors import to_rgb
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QMenu
@@ -182,3 +184,256 @@ def test_band_extent_follows_calibration_display_units(qapp):
     got = sorted((x0, x0 + band.get_width()))
     assert np.allclose(got, expected)
     assert expected[0] == 1.0 + 2.0 * region.lo
+
+
+# --- Align Spectra to two or more regions (the straight-line map) ---------
+
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_NA22_ACTIVE = os.path.join(
+    _REPO, "Na22_261126_ANI_STEF_180", "UNFILTERED",
+    "CH1@DT5780SCP_58363_Espectrum_Na22_261126_ANI_STEF_20261126_115128.txt")
+_NA22_OTHER = os.path.join(
+    _REPO, "Na22_112726", "FILTERED",
+    "CH1@DT5780SCP_58363_EspectrumF_Na22_112726_20261127_161238.txt")
+
+#: The other spectrum's channel x shows what the active one shows at
+#: A + B*x (an offset AND a gain).
+_A, _B = 15.0, 1.01
+_LINES = (500.0, 1500.0)
+_REGIONS = ((460.0, 530.0), (1440.0, 1530.0))
+
+
+def _lines(centroids, seed, n=2000, background=20.0, sigma=3.0, area=20000.0):
+    """Poisson counts: a flat background plus Gaussian lines (in bins)."""
+    x = np.arange(n, dtype=float)
+    mean = np.full(n, background)
+    for c in centroids:
+        mean += area / (sigma * np.sqrt(2 * np.pi)) * np.exp(-0.5 * ((x - c) / sigma) ** 2)
+    return np.random.default_rng(seed).poisson(mean).astype(np.int64)
+
+
+def _spectrum(main_window, name, data, active=False, axis=None):
+    path = os.path.join(tempfile.mkdtemp(), name)
+    spectrum = LoadedSpectrum(path, data, "#1f77b4")
+    spectrum.axis = axis
+    spectrum.active = active
+    main_window.spectra.append(spectrum)
+    main_window._plot_data()
+    return spectrum
+
+
+def _drifted(centroids):
+    """Where the other spectrum has the active spectrum's lines."""
+    return [(c - _A) / _B for c in centroids]
+
+
+def _pair(lines=_LINES, other_lines=None, other_name="other.txt"):
+    main_window = MainWindow()
+    active = _spectrum(main_window, "active.txt", _lines(lines, seed=1), active=True)
+    other_lines = _drifted(lines) if other_lines is None else other_lines
+    other = _spectrum(main_window, other_name,
+                      _lines(other_lines, seed=2, sigma=3.0 / _B))
+    return main_window, active, other
+
+
+def _store(main_window, regions):
+    for lo, hi in regions:
+        _mark(main_window, lo, hi)
+        main_window.add_alignment_region_action.trigger()
+
+
+def _centroid(spectrum, lo, hi):
+    from spectrum_align import find_line
+    data = np.asarray(spectrum.data, dtype=float)
+    return find_line(data, spectrum.variance, 0.5 * (lo + hi), (lo, hi),
+                     fit_region=True).centroid
+
+
+def test_two_regions_correct_gain_and_offset(qapp):
+    main_window, active, other = _pair()
+    active_before = active.data.copy()
+    _store(main_window, _REGIONS[:1])
+    _mark(main_window, *_REGIONS[1])
+    main_window.align_action.trigger()
+    fwhm = 3.0 * 2.3548
+    for lo, hi in _REGIONS:
+        assert abs(_centroid(other, lo, hi) - _centroid(active, lo, hi)) < 0.05 * fwhm
+    assert np.array_equal(active.data, active_before)
+    assert _message(main_window).startswith("Aligned 1 spectrum at 2 regions")
+
+    # One region stretches about channel 0: the far line stays off.
+    main_window, active, other = _pair()
+    _mark(main_window, *_REGIONS[0])
+    main_window.align_action.trigger()
+    far = abs(_centroid(other, 1400.0, 1600.0) - _centroid(active, 1400.0, 1600.0))
+    assert far > fwhm
+
+
+def test_last_ctrl_k_is_optional(qapp):
+    first, _, other_first = _pair()
+    _store(first, _REGIONS[:1])
+    _mark(first, *_REGIONS[1])
+    first.align_action.trigger()
+
+    second, _, other_second = _pair()
+    _store(second, _REGIONS)
+    second.align_action.trigger()
+    assert np.array_equal(other_first.data, other_second.data)
+    assert np.array_equal(other_first.variance, other_second.variance)
+
+
+def test_one_stored_region_behaves_as_today(qapp):
+    stored, _, other_stored = _pair()
+    _store(stored, _REGIONS[:1])
+    stored.align_action.trigger()
+
+    marked, _, other_marked = _pair()
+    _mark(marked, *_REGIONS[0])
+    marked.align_action.trigger()
+    assert np.allclose(other_stored.data, other_marked.data, rtol=0, atol=1e-9)
+    assert _message(stored) == _message(marked)
+    assert _message(stored).startswith("Aligned 1 spectrum to channel ")
+    assert stored._alignment_regions == []
+
+
+def test_three_regions_report_chi2(qapp):
+    lines = (400.0, 1000.0, 1600.0)
+    main_window, _, other = _pair(lines=lines)
+    _store(main_window, [(c - 40.0, c + 25.0) for c in lines])
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert message.startswith("Aligned 1 spectrum at 3 regions")
+    assert "χ²/ν" in message
+
+
+def test_message_gives_a_and_b_with_errors(qapp):
+    main_window, _, _ = _pair()
+    _store(main_window, _REGIONS)
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert re.search(r"other\.txt x' = [-\d.]+\(\d+\) \+ [\d.]+\(\d+\)·x", message), message
+    assert "(channels " in message
+    assert "χ²/ν" not in message
+
+
+def test_spectrum_missing_one_line_is_skipped_and_named(qapp):
+    main_window, active, other = _pair()
+    # Its range ends at bin 1300, below the second line: nothing there.
+    # (A flat noisy background is not used: a region fit can find a
+    # "line" in noise, which is find_line's business, not this test's.)
+    counts = _lines(_drifted(_LINES)[:1], seed=3, sigma=3.0 / _B)
+    counts[1300:] = 0
+    lacking = _spectrum(main_window, "lacking.txt", counts)
+    before = lacking.data.copy()
+    _store(main_window, _REGIONS)
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    skipped = message.split("Skipped:")[1]
+    assert "lacking.txt (region 2: " in skipped
+    assert np.array_equal(lacking.data, before)
+    assert "Aligned 1 spectrum at 2 regions" in message
+    assert "other.txt x' = " in message
+
+
+def test_regions_too_close_refuse_everything(qapp):
+    main_window, active, other = _pair(lines=(500.0, 525.0))
+    before = other.data.copy()
+    _store(main_window, [(470.0, 512.0), (513.0, 560.0)])
+    main_window.align_action.trigger()
+    assert _message(main_window) == (
+        "Align: regions 1 and 2 are too close to fix a gain and an offset.")
+    assert np.array_equal(other.data, before)
+    assert main_window.undo_alignment_action.isEnabled() is False
+    assert len(main_window._alignment_regions) == 2
+
+
+def test_active_region_unfittable_changes_nothing(qapp):
+    main_window, active, other = _pair(lines=(500.0,), other_lines=_drifted([500.0]))
+    before = other.data.copy()
+    _store(main_window, [_REGIONS[0], (1200.0, 1260.0)])
+    main_window.align_action.trigger()
+    assert _message(main_window).startswith(
+        "Align: region 2 could not be fitted in the active spectrum (")
+    assert np.array_equal(other.data, before)
+    assert main_window.undo_alignment_action.isEnabled() is False
+    assert len(main_window._alignment_regions) == 2
+
+
+def test_two_regions_mixed_axes_use_detector_channels(qapp):
+    # The active spectrum is one channel per bin; the other is two
+    # channels per bin, from channel 1. Regions and lines are channels.
+    coarse = ChannelAxis(1.0, 2.0)
+    main_window = MainWindow()
+    active = _spectrum(main_window, "active.txt", _lines(_LINES, seed=1), active=True)
+    other_bins = [to_index(coarse, c) for c in _drifted(_LINES)]
+    other = _spectrum(main_window, "other.txt",
+                      _lines(other_bins, seed=2, n=1000, sigma=3.0 / _B / 2.0),
+                      axis=coarse)
+    _store(main_window, _REGIONS)
+    main_window.align_action.trigger()
+    assert "Aligned 1 spectrum at 2 regions" in _message(main_window)
+    fwhm = 3.0 * 2.3548
+    for lo, hi in _REGIONS:
+        got = to_channel(coarse, _centroid(other, to_index(coarse, lo), to_index(coarse, hi)))
+        assert abs(got - _centroid(active, lo, hi)) < 0.1 * fwhm
+
+
+def test_undo_after_two_region_align_restores_everything(qapp):
+    main_window, active, other = _pair()
+    other.fits = [type("_FakeFit", (), {"visible": False})()]
+    before = (other.data.copy(), other.variance, list(other.fits),
+              getattr(other, "variance_floor", 1.0))
+    _store(main_window, _REGIONS)
+    main_window.align_action.trigger()
+    assert not np.array_equal(other.data, before[0])
+    assert other.fits == []
+    assert main_window.undo_alignment_action.isEnabled() is True
+    main_window.undo_alignment_action.trigger()
+    assert np.array_equal(other.data, before[0])
+    assert other.variance is before[1]
+    assert other.fits == before[2]
+    assert other.variance_floor == before[3]
+    assert _message(main_window) == "Alignment undone for 1 spectrum."
+
+
+def test_stored_regions_cleared_after_success_kept_after_refusal(qapp):
+    main_window, _, _ = _pair(lines=(500.0,), other_lines=_drifted([500.0]))
+    _store(main_window, [_REGIONS[0], (1200.0, 1260.0)])
+    main_window.align_action.trigger()
+    assert len(main_window._alignment_regions) == 2
+
+    main_window, _, _ = _pair()
+    _store(main_window, _REGIONS)
+    main_window.align_action.trigger()
+    assert main_window._alignment_regions == []
+    assert main_window.clear_alignment_regions_action.isEnabled() is False
+    assert len(_bands(main_window)) == 0
+
+
+def test_real_na22_gain_drift_aligned_at_511_and_1275(qapp):
+    from histogram_io import load_histogram
+    for path in (_NA22_ACTIVE, _NA22_OTHER):
+        if not os.path.exists(path):
+            pytest.skip(f"real-data file not found: {path}")
+    main_window = MainWindow()
+    active = LoadedSpectrum(_NA22_ACTIVE, load_histogram(_NA22_ACTIVE), "#1f77b4")
+    active.active = True
+    other = LoadedSpectrum(_NA22_OTHER, load_histogram(_NA22_OTHER), "#ff7f0e")
+    main_window.spectra.extend([active, other])
+    main_window._plot_data()
+    # 511 keV near channel 2189 (2200 in the other run), 1275 keV near
+    # 5386 (5415): generous regions around both.
+    regions = ((2050.0, 2330.0), (5200.0, 5600.0))
+    lines_before = [abs(_centroid(other, lo, hi) - _centroid(active, lo, hi))
+                    for lo, hi in regions]
+    assert lines_before[0] > 5.0 and lines_before[1] > 20.0
+    _store(main_window, regions)
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert message.startswith("Aligned 1 spectrum at 2 regions"), message
+    from spectrum_align import find_line
+    for lo, hi in regions:
+        ref = find_line(np.asarray(active.data, float), active.variance,
+                        0.5 * (lo + hi), (lo, hi), fit_region=True)
+        got = _centroid(other, lo, hi)
+        assert abs(got - ref.centroid) < 0.2 * ref.fwhm, (lo, got, ref)

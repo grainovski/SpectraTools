@@ -71,8 +71,8 @@ from spectrum import (
     LoadedSpectrum, active_spectrum, next_color, pan_button_is_active,
 )
 from spectrum_align import (
-    SEARCH_HALF_WIDTH_FWHM, AlignError, find_line, gain_factor_with_error, stretch,
-    stretched_floor,
+    SEARCH_HALF_WIDTH_FWHM, AlignError, affine_floor, affine_rebin, find_line,
+    gain_factor_with_error, linear_map, stretch, stretched_floor,
 )
 from spectrum_operations import (
     add, combined_floor, combined_variance, multiply, normalize_factors, rebin, rebinned_variance,
@@ -176,6 +176,58 @@ ALIGN_WIDTH_MATCH = (0.67, 1.5)
 #: runs of one detector is a few percent, so a factor this far from 1
 #: means a different line was taken.
 ALIGN_FACTOR_BAND = (0.8, 1.25)
+#: With two or more regions, Align refuses outright if two of their lines
+#: in the active spectrum are closer than this many of the larger FWHM:
+#: a gain and an offset fixed by two nearly coincident points are not
+#: determined.
+ALIGN_MIN_REGION_SEPARATION_FWHM = 5.0
+
+
+def _aligned_line_checks(name, factor, lines):
+    """The checks a spectrum passes before it is aligned, the same for the
+    one-region stretch and the straight-line map.
+
+    `factor` is the gain: g of the stretch, or b of the map x' = a + b*x.
+    `lines` holds one (label, fwhm, ref_fwhm, found, expected, others) per
+    region, in detector channels: the line's FWHM and the active line's,
+    where it was found and where the active line is, and how many other
+    peaks find_line chose it from; `label` is "" with one region, else
+    "region k".
+
+    Raises AlignError with the reason (after "region k: " when labelled)
+    when the factor is outside ALIGN_FACTOR_BAND or a line's width is not
+    within ALIGN_WIDTH_MATCH of the active line's divided by the factor (a
+    gain drift scales widths as it scales positions). Otherwise returns
+    the notes the user should look at: two lines to choose from, or a line
+    found more than ALIGN_FAR_LINE_FWHM active FWHM from the active line.
+    """
+    if not ALIGN_FACTOR_BAND[0] <= factor <= ALIGN_FACTOR_BAND[1]:
+        raise AlignError(
+            f"factor x{factor:.4f} outside {ALIGN_FACTOR_BAND[0]:g}-"
+            f"{ALIGN_FACTOR_BAND[1]:g}, a different line?")
+    notes = []
+    for label, fwhm, ref_fwhm, found, expected, others in lines:
+        width_ratio = fwhm / (ref_fwhm / factor)
+        if not ALIGN_WIDTH_MATCH[0] <= width_ratio <= ALIGN_WIDTH_MATCH[1]:
+            prefix = f"{label}: " if label else ""
+            raise AlignError(
+                f"{prefix}line {width_ratio:.2f}x the expected width, a different line?")
+        where = f"{name}, {label}" if label else name
+        if others:
+            notes.append(f"{where}: two lines in the search window, "
+                         "check it or mark a region.")
+        distance = abs(found - expected)
+        if distance > ALIGN_FAR_LINE_FWHM * ref_fwhm:
+            notes.append(f"{where}: line found {distance:.1f} channels from the "
+                         "expected position, check it or mark a region.")
+    return notes
+
+
+def _with_error(value, error):
+    """`value` with its error when the error is usable, else to 4 decimals."""
+    if math.isfinite(error) and error > 0:
+        return compact(value, error)
+    return f"{value:.4f}"
 
 
 def _spectra_count(n):
@@ -1233,26 +1285,45 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             )
 
     def _align_spectra(self, _checked=False):
-        """Stretch every other visible spectrum about channel 0 so the line
-        marked in the active spectrum falls at the same detector channel in
-        all of them. The active spectrum is the reference and never changes."""
+        """Align every other visible spectrum to the active one, which is the
+        reference and never changes. With one region (or a single mark)
+        each is stretched about channel 0 so the line falls at the same
+        detector channel; with two or more regions each is mapped by the
+        straight line x' = a + b*x that puts every region's line where it
+        is in the active spectrum (_align_to_regions)."""
         visible = [s for s in self.spectra if s.visible]
         active = active_spectrum(self.spectra)
         if len(visible) < 2 or active is None:
             return
+        regions = self._regions_for_alignment()
+        if len(regions) >= 2:
+            self._align_to_regions(visible, active, regions)
+            return
         show = self.fit_controller._show_status_message
         state = self.fit_controller.state
+        ref_axis = axis_of(active)
         # Marks are in BINS of the active spectrum, as for Normalize.
+        bg_channels = None
         if state.fit_region is not None:
             region = (min(state.fit_region), max(state.fit_region))
             near = 0.5 * (region[0] + region[1])
+            if len(state.bg_regions) == 2:
+                bg_channels = tuple(
+                    (to_channel(ref_axis, lo), to_channel(ref_axis, hi))
+                    for lo, hi in state.ordered_bg_regions())
+        elif regions:
+            # One stored region and no R mark: aligned to exactly as if it
+            # were marked with R, with the background stored with it.
+            stored = regions[0]
+            region = (to_index(ref_axis, stored.lo), to_index(ref_axis, stored.hi))
+            near = 0.5 * (region[0] + region[1])
+            bg_channels = stored.background
         elif state.pending_fit_click is not None:
             region, near = None, state.pending_fit_click
         else:
             show("Mark the line (hold r, click) or a region around it to align to.", 8000)
             return
 
-        ref_axis = axis_of(active)
         # A marked region is fitted as marked, in every spectrum (audit
         # 7.4.2 A2): over the region, against the two background regions
         # marked with B when both are set, else against a background read
@@ -1261,11 +1332,6 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # bins too; like the region, they are carried in detector channels
         # into each spectrum's own bins.
         fit_region = region is not None
-        bg_channels = None
-        if fit_region and len(state.bg_regions) == 2:
-            bg_channels = tuple(
-                (to_channel(ref_axis, lo), to_channel(ref_axis, hi))
-                for lo, hi in state.ordered_bg_regions())
 
         def own_background(axis):
             if bg_channels is None:
@@ -1319,39 +1385,143 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 g, g_err = gain_factor_with_error(
                     p_ref, p_ref_err, to_channel(axis, line.centroid),
                     width_to_channel(axis, line.centroid_err))
-                if not ALIGN_FACTOR_BAND[0] <= g <= ALIGN_FACTOR_BAND[1]:
-                    raise AlignError(
-                        f"factor x{g:.4f} outside {ALIGN_FACTOR_BAND[0]:g}-"
-                        f"{ALIGN_FACTOR_BAND[1]:g}, a different line?")
-                width_ratio = width_to_channel(axis, line.fwhm) / (ref_fwhm / g)
-                if not ALIGN_WIDTH_MATCH[0] <= width_ratio <= ALIGN_WIDTH_MATCH[1]:
-                    raise AlignError(
-                        f"line {width_ratio:.2f}x the expected width, a different line?")
+                line_notes = _aligned_line_checks(name, g, [(
+                    "", width_to_channel(axis, line.fwhm), ref_fwhm,
+                    to_channel(axis, line.centroid), p_ref, line.others)])
                 new_data, new_variance, lost = stretch(s.data, s.variance, axis, g)
             except AlignError as exc:
                 skipped.append(f"{name} ({exc})")
                 continue
-            if line.others:
-                notes.append(f"{name}: two lines in the search window, "
-                             "check it or mark a region.")
-            distance = abs(to_channel(axis, line.centroid) - p_ref)
-            if distance > ALIGN_FAR_LINE_FWHM * ref_fwhm:
-                notes.append(f"{name}: line found {distance:.1f} channels from the "
-                             "expected position, check it or mark a region.")
+            notes.extend(line_notes)
             # With its error when both fits gave one, else to 4 decimals.
-            shown = compact(g, g_err) if math.isfinite(g_err) and g_err > 0 else f"{g:.4f}"
-            factors.append(f"{name} x{shown}")
+            factors.append(f"{name} x{_with_error(g, g_err)}")
             if abs(g - 1.0) <= 1e-9:
                 continue
             old_floor = getattr(s, "variance_floor", 1.0)
             undo.append((s, new_data, s.data, s.variance, s.fits, old_floor, new_variance,
                          stretched_floor(old_floor, axis, g)))
-            # Against the counts in the spectrum, not its net total: a
-            # subtracted spectrum can sum to about nothing.
-            total = float(np.sum(np.abs(s.data)))
-            if abs(lost) > ALIGN_LOST_REPORT_FRACTION * total:
-                lost_notes.append(f"{lost:.1f} counts in {name}")
+            self._note_alignment_loss(s, name, lost, lost_notes)
 
+        where = f"channel {p_ref:.2f}"
+        if self._calibration_active and self._calibration is not None:
+            where += f" ({self.raw_to_display(p_ref):.2f} keV)"
+        self._finish_alignment(
+            f"Aligned {_spectra_count(len(factors))} to {where}",
+            factors, skipped, lost_notes, notes, undo)
+
+    def _align_to_regions(self, visible, active, regions):
+        """Align with two or more regions (AlignmentRegion, in detector
+        channels): each region is the search and fit region of its line in
+        every spectrum, with its own background; every other visible
+        spectrum is re-binned by the weighted straight line x' = a + b*x
+        (spectrum_align.linear_map) that takes its lines onto the active
+        spectrum's. A spectrum is aligned only if every region's line is
+        found in it and passes the checks; else it is skipped and named."""
+        show = self.fit_controller._show_status_message
+        ref_axis = axis_of(active)
+
+        def own(axis, region):
+            """The region and its background in this axis's bins."""
+            window = (to_index(axis, region.lo), to_index(axis, region.hi))
+            background = None if region.background is None else tuple(
+                (to_index(axis, lo), to_index(axis, hi)) for lo, hi in region.background)
+            return window, background
+
+        for i, first in enumerate(regions, start=1):
+            for j, second in enumerate(regions[i:], start=i + 1):
+                if first.lo < second.hi and second.lo < first.hi:
+                    show(f"Align: regions {i} and {j} overlap.", 8000)
+                    return
+
+        # The active spectrum's lines, in channels: (position, error, FWHM).
+        refs, notes = [], []
+        for k, region in enumerate(regions, start=1):
+            window, background = own(ref_axis, region)
+            try:
+                line = find_line(active.data, active.variance, 0.5 * (window[0] + window[1]),
+                                 window, fit_region=True, background=background,
+                                 variance_floor=getattr(active, "variance_floor", 1.0))
+            except AlignError as exc:
+                show(f"Align: region {k} could not be fitted in the active "
+                     f"spectrum ({exc}).", 8000)
+                return
+            refs.append((to_channel(ref_axis, line.centroid),
+                         width_to_channel(ref_axis, line.centroid_err),
+                         width_to_channel(ref_axis, line.fwhm)))
+            if line.others:
+                notes.append(f"{os.path.basename(active.path)}, region {k}: two lines "
+                             "in the search window, check it or mark a region.")
+        for i in range(len(refs)):
+            for j in range(i + 1, len(refs)):
+                separation = abs(refs[i][0] - refs[j][0])
+                if separation < ALIGN_MIN_REGION_SEPARATION_FWHM * max(refs[i][2], refs[j][2]):
+                    show(f"Align: regions {i + 1} and {j + 1} are too close to fix "
+                         "a gain and an offset.", 8000)
+                    return
+        p_ref = [r[0] for r in refs]
+        err_ref = [r[1] for r in refs]
+
+        maps, skipped, lost_notes, undo = [], [], [], []
+        for s in visible:
+            if s is active:
+                continue
+            name = os.path.basename(s.path)
+            axis = axis_of(s)
+            floor = getattr(s, "variance_floor", 1.0)
+            try:
+                lines = []
+                for k, (region, ref) in enumerate(zip(regions, refs), start=1):
+                    window, background = own(axis, region)
+                    expected = to_index(axis, ref[0])
+                    window = (min(window[0], expected - ALIGN_MIN_WINDOW_BINS),
+                              max(window[1], expected + ALIGN_MIN_WINDOW_BINS))
+                    try:
+                        lines.append(find_line(s.data, s.variance, expected, window,
+                                               fit_region=True, background=background,
+                                               variance_floor=floor))
+                    except AlignError as exc:
+                        raise AlignError(f"region {k}: {exc}") from None
+                found = [to_channel(axis, line.centroid) for line in lines]
+                m = linear_map(p_ref, err_ref, found,
+                               [width_to_channel(axis, line.centroid_err) for line in lines])
+                line_notes = _aligned_line_checks(name, m.b, [
+                    (f"region {k}", width_to_channel(axis, line.fwhm), ref[2],
+                     p, ref[0], line.others)
+                    for k, (line, p, ref) in enumerate(zip(lines, found, refs), start=1)])
+                new_data, new_variance, lost = affine_rebin(s.data, s.variance, axis, m.a, m.b)
+            except AlignError as exc:
+                skipped.append(f"{name} ({exc})")
+                continue
+            notes.extend(line_notes)
+            text = f"{name} x' = {_with_error(m.a, m.a_err)} + {_with_error(m.b, m.b_err)}·x"
+            if len(regions) >= 3 and math.isfinite(m.chi2_ndf):
+                text += f", χ²/ν {m.chi2_ndf:.2f}"
+            maps.append(text)
+            if abs(m.b - 1.0) <= 1e-9 and abs(m.a) <= 1e-9:
+                continue
+            undo.append((s, new_data, s.data, s.variance, s.fits, floor, new_variance,
+                         affine_floor(floor, axis, m.a, m.b)))
+            self._note_alignment_loss(s, name, lost, lost_notes)
+
+        where = "channels " + ", ".join(f"{p:.2f}" for p in p_ref)
+        if self._calibration_active and self._calibration is not None:
+            where += " / " + ", ".join(f"{self.raw_to_display(p):.2f}" for p in p_ref) + " keV"
+        self._finish_alignment(
+            f"Aligned {_spectra_count(len(maps))} at {len(regions)} regions ({where})",
+            maps, skipped, lost_notes, notes, undo)
+
+    @staticmethod
+    def _note_alignment_loss(spectrum, name, lost, lost_notes):
+        # Against the counts in the spectrum, not its net total: a
+        # subtracted spectrum can sum to about nothing.
+        total = float(np.sum(np.abs(spectrum.data)))
+        if abs(lost) > ALIGN_LOST_REPORT_FRACTION * total:
+            lost_notes.append(f"{lost:.1f} counts in {name}")
+
+    def _finish_alignment(self, head, aligned, skipped, lost_notes, notes, undo):
+        """Apply an alignment (both paths): replace the data, keep one level
+        of undo, clear fits and marks (and the stored regions once anything
+        was aligned), and report."""
         if undo:
             # One level: a new alignment replaces whatever could be undone.
             self._alignment_undo = []
@@ -1361,16 +1531,15 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 s.variance = new_variance
                 s.variance_floor = new_floor
                 s.fits = []
+        if aligned:
+            self._alignment_regions = []
 
         self.fit_controller.reset_marks()
         self._plot_data(preserve_view=True)
         self._update_operations_availability()
 
-        where = f"channel {p_ref:.2f}"
-        if self._calibration_active and self._calibration is not None:
-            where += f" ({self.raw_to_display(p_ref):.2f} keV)"
-        message = f"Aligned {_spectra_count(len(factors))} to {where}"
-        message += f": {_capped(factors, ', ')}." if factors else "."
+        message = head
+        message += f": {_capped(aligned, ', ')}." if aligned else "."
         if skipped:
             message += f" Skipped: {_capped(skipped, '; ')}."
         if lost_notes:
@@ -1380,7 +1549,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         if len(notes) > ALIGN_MESSAGE_LIST_LIMIT:
             message += (f" And {len(notes) - ALIGN_MESSAGE_LIST_LIMIT} more "
                         "to check.")
-        show(message, 8000)
+        self.fit_controller._show_status_message(message, 8000)
 
     def _regions_for_alignment(self):
         """The stored regions plus the R region now marked, unless that one
