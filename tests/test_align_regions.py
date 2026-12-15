@@ -437,3 +437,29 @@ def test_real_na22_gain_drift_aligned_at_511_and_1275(qapp):
                         0.5 * (lo + hi), (lo, hi), fit_region=True)
         got = _centroid(other, lo, hi)
         assert abs(got - ref.centroid) < 0.2 * ref.fwhm, (lo, got, ref)
+
+
+def test_two_regions_with_a_real_offset_give_no_far_line_note(qapp):
+    # The lines are 15-20 channels from the active ones (more than
+    # ALIGN_FAR_LINE_FWHM FWHM), but two points lie on the map exactly.
+    main_window, _, _ = _pair()
+    _store(main_window, _REGIONS)
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert message.startswith("Aligned 1 spectrum at 2 regions"), message
+    assert "off the straight line" not in message
+    assert "channels from the expected position" not in message
+
+
+def test_three_regions_note_names_the_non_linear_one(qapp):
+    lines = (400.0, 1000.0, 1600.0)
+    other_lines = _drifted(lines)
+    other_lines[1] += 30.0          # region 2 off the straight line
+    main_window, _, _ = _pair(lines=lines, other_lines=other_lines)
+    _store(main_window, [(c - 50.0, c + 40.0) for c in lines])
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert message.startswith("Aligned 1 spectrum at 3 regions"), message
+    assert re.search(r"other\.txt: region 2 is [\d.]+ channels off the straight "
+                     r"line through the others, check it\.", message), message
+    assert "region 1 is" not in message and "region 3 is" not in message

@@ -192,14 +192,18 @@ def _aligned_line_checks(name, factor, lines):
     region, in detector channels: the line's FWHM and the active line's,
     where it was found and where the active line is, and how many other
     peaks find_line chose it from; `label` is "" with one region, else
-    "region k".
+    "region k". With a label, `found` is where the fitted map puts the
+    line (a + b*p) and the far-line note is about its residual from that
+    straight line, not about the raw distance: a real offset moves every
+    line, and only a line off the line through the others is suspect.
 
     Raises AlignError with the reason (after "region k: " when labelled)
     when the factor is outside ALIGN_FACTOR_BAND or a line's width is not
     within ALIGN_WIDTH_MATCH of the active line's divided by the factor (a
     gain drift scales widths as it scales positions). Otherwise returns
     the notes the user should look at: two lines to choose from, or a line
-    found more than ALIGN_FAR_LINE_FWHM active FWHM from the active line.
+    more than ALIGN_FAR_LINE_FWHM active FWHM from the active line (one
+    region) or off the straight line (several).
     """
     if not ALIGN_FACTOR_BAND[0] <= factor <= ALIGN_FACTOR_BAND[1]:
         raise AlignError(
@@ -218,8 +222,12 @@ def _aligned_line_checks(name, factor, lines):
                          "check it or mark a region.")
         distance = abs(found - expected)
         if distance > ALIGN_FAR_LINE_FWHM * ref_fwhm:
-            notes.append(f"{where}: line found {distance:.1f} channels from the "
-                         "expected position, check it or mark a region.")
+            if label:
+                notes.append(f"{name}: {label} is {distance:.1f} channels off the "
+                             "straight line through the others, check it.")
+            else:
+                notes.append(f"{where}: line found {distance:.1f} channels from the "
+                             "expected position, check it or mark a region.")
     return notes
 
 
@@ -1485,8 +1493,10 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 m = linear_map(p_ref, err_ref, found,
                                [width_to_channel(axis, line.centroid_err) for line in lines])
                 line_notes = _aligned_line_checks(name, m.b, [
+                    # Its residual from the map, which is zero with two
+                    # regions: two points always lie on a straight line.
                     (f"region {k}", width_to_channel(axis, line.fwhm), ref[2],
-                     p, ref[0], line.others)
+                     m.a + m.b * p, ref[0], line.others)
                     for k, (line, p, ref) in enumerate(zip(lines, found, refs), start=1)])
                 new_data, new_variance, lost = affine_rebin(s.data, s.variance, axis, m.a, m.b)
             except AlignError as exc:
