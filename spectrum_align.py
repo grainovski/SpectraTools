@@ -11,7 +11,8 @@ Why a proportional split. The new bins do not line up with the old ones,
 so each old bin's content has to be shared out among the new bins it
 overlaps. Sharing it in proportion to the overlap (as if uniform across
 the old bin) conserves the total, keeps negative counts of a subtracted
-spectrum as they are, and moves a peak's centroid by exactly the factor.
+spectrum as they are, and moves a peak's centroid by the factor up to the
+bin-sampling error, negligible for lines many bins wide.
 Interpolating the values instead would not conserve counts, and would
 turn Poisson data into something with no honest variance.
 

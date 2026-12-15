@@ -1,5 +1,7 @@
 """Aligning spectra to a peak: the gain stretch that re-bins a spectrum
-by a factor g about channel 0, splitting each bin's content in proportion."""
+by a factor g about channel 0, splitting each bin's content in proportion
+(and the affine generalisation a + b*c, which moves a line's centroid up to
+the bin-sampling error, negligible for lines many bins wide)."""
 
 import numpy as np
 import pytest
@@ -153,7 +155,7 @@ def test_affine_conserves_total_with_lost():
     assert np.isclose(nd.sum() + lost, d.sum())
 
 
-def test_affine_moves_centroid_exactly():
+def test_affine_moves_centroid_up_to_bin_sampling_error():
     d = _gauss(2000, 800.0, 80.0)  # wide: a narrow peak's centroid is only ~1e-3 exact (bin-centre sampling)
     nd, _, lost = affine_rebin(d, None, None, 37.5, 1.013)
     assert abs(_centroid(nd) - (37.5 + 1.013 * 800.0)) < 1e-6
@@ -168,18 +170,41 @@ def test_affine_counts_pushed_below_zero_are_lost():
 
 def test_affine_variance_split_is_linear():
     d = np.random.default_rng(5).poisson(80, 500).astype(float)
-    nd, nv, lost = affine_rebin(d, None, None, 12.3, 0.987)
-    # Poisson variance == counts, so the linear split keeps nv.sum() + var_lost == d.sum()
-    assert np.isclose(nv.sum() + lost, d.sum())
+    v = 2.5 * d + 3.0                    # a variance unlike the counts
+    nd, nv, lost = affine_rebin(d, v, None, 12.3, 0.987)
+    # Content and variance take the same fractions: nv.sum() + var_lost == v.sum()
+    _, _, var_lost = affine_rebin(v, v, None, 12.3, 0.987)
+    assert np.isclose(nv.sum() + var_lost, v.sum())
+    assert not np.allclose(nv, nd)
 
 
-def test_affine_with_zero_offset_equals_stretch():
-    d = np.random.default_rng(9).poisson(30, 300).astype(float)
-    v = d + 1.0
-    for g in (0.97, 1.0, 1.013, 2.3):
-        a = affine_rebin(d, v, None, 0.0, g)
-        s = stretch(d, v, None, g)
-        assert np.array_equal(a[0], s[0]) and np.array_equal(a[1], s[1]) and a[2] == s[2]
+def test_stretch_matches_the_pre_744_implementation():
+    # Golden values from the pre-7.4.4 `stretch` (commit 2b94db9), g = 1.37.
+    d = np.array([3., 0, 5, -2, 7, 1, 4, 0, 6, 2, 9, 1]); v = d + 1.5
+    nd, nv, lost = stretch(d, v, None, 1.37)
+    assert np.allclose(nd, [2.18978102189781, 0.405109489051095, 1.6240875912408752,
+        3.2664233576642348, -1.4598540145985406, 3.171532846715326, 3.642335766423359,
+        0.7299270072992705, 2.843065693430655, 1.18248175182482, 0.9854014598540124,
+        4.379562043795617], rtol=1e-14, atol=1e-14)
+    assert np.allclose(nv, [3.2846715328467155, 1.5, 2.71897810218978, 4.36131386861314,
+        -0.36496350364963515, 4.26642335766423, 4.7372262773722635, 1.8248175182481763,
+        3.937956204379559, 2.277372262773725, 2.080291970802918, 5.474452554744522],
+        rtol=1e-14, atol=1e-14)
+    assert np.isclose(lost, 13.040145985401466, rtol=1e-14)
+
+
+def test_affine_counts_pushed_past_the_top_are_lost():
+    d = _gauss(300, 280.0, 2.0)
+    nd, _, lost = affine_rebin(d, None, None, 60.0, 1.0)
+    assert np.isclose(lost, d.sum(), rtol=1e-6)
+    assert np.allclose(nd[-5:], 0.0, atol=1e-9)
+
+
+def test_affine_pure_offset_shifts_the_line_through_the_loop():
+    d = _gauss(600, 300.0, 25.0)
+    nd, _, lost = affine_rebin(d, None, None, 7.3, 1.0)
+    assert np.isclose(nd.sum() + lost, d.sum())
+    assert abs(_centroid(nd) - (300.0 + 7.3)) < 1e-6
 
 
 def test_affine_on_a_coarse_axis_maps_detector_channels():
