@@ -4,6 +4,55 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [7.4.4] - 2026-12-16
+
+Align Spectra to Peak can now align on two or more regions, correcting a
+gain and an offset together with a weighted straight line x' = a + b*x.
+Tests: TBD (was 3061).
+
+### Added
+
+- **Align on two or more regions.** Mark a region with R (and its two B
+  regions, if wanted) and press Ctrl+K (Operations > Add Alignment
+  Region) to store it; repeat for each line; then Ctrl+J. An R region
+  still marked when Ctrl+J is pressed is used as well, so the last Ctrl+K
+  is optional. Stored regions are drawn as numbered orange bands. They are
+  kept in detector channels, so switching the active spectrum, closing or
+  reloading a spectrum, clearing the marks or turning the calibration off
+  and on leaves them. Ctrl+Shift+K (Operations > Clear Alignment Regions)
+  forgets them. A region that overlaps a stored one is not added.
+- **The straight-line map.** Every other visible spectrum is re-binned by
+  x' = a + b*x, fitted by weighted least squares to its lines and the
+  active spectrum's (weight 1 / (sigma_ref^2 + b^2 sigma^2), iterated on
+  b), with the same count-conserving split of counts and variance as the
+  stretch; counts can now be lost at either end. The message gives a and b
+  with their errors, for example x' = -31.08(19) + 1.03118(37)*x. With
+  three or more regions it also gives the reduced chi-squared of the line
+  (n/a when a centroid has no usable error and the line is fitted
+  unweighted); above 1 it enlarges the errors by its square root, below 1
+  it never shrinks them. A line more than 2 FWHM from where the fitted
+  line puts it is pointed out (the spectrum is still aligned).
+- **What is refused.** A spectrum is aligned only if every region's line
+  is found in it and passes the one-line checks, with b in place of g
+  (width 0.67-1.5x the active FWHM / b, b within 0.8-1.25); otherwise it
+  is skipped and named with the region. Align aligns nothing when two
+  regions overlap, when a region's line cannot be fitted in the active
+  spectrum, or when two lines in the active spectrum are closer than 5
+  times the larger FWHM. The stored regions are cleared after an alignment
+  that aligned a spectrum and kept otherwise. Undo Alignment reverses the
+  map as it does a stretch.
+- One region (an R region alone, or one stored region and no R mark)
+  aligns exactly as in 7.4.3: a stretch about channel 0.
+
+### Help
+
+- How to: the shortcut table lists Ctrl+K and Ctrl+Shift+K; section 5
+  has a step-by-step procedure for aligning on two or more regions, and
+  the one-line text says where it differs.
+- Knowledge Database, "Aligning spectra": the straight line, its weights
+  and errors, chi-squared, and the refusals. Figure 8 has a second row: a
+  gain and offset drift aligned on one region and on two.
+
 ## [7.4.3] - 2026-12-15
 
 Fixes from the two 2026-12-14 audits of 7.4.2 (the code and the Help

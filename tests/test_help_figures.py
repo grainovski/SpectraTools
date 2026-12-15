@@ -191,6 +191,33 @@ def test_align_example_is_aligned_by_the_apps_own_functions():
         assert abs(after - ref) < 0.5
 
 
+
+def test_align_regions_example_is_aligned_by_the_apps_own_functions():
+    """Figure 8's bottom row: a gain and offset drift that one region
+    cannot correct (line 2 ends up far off) and two regions do."""
+    import main_window
+    from spectrum_align import find_line
+
+    ex = help_figures._align_regions_example()
+    m = ex["map"]
+    lo, hi = main_window.ALIGN_FACTOR_BAND
+    assert lo < ex["g"] < hi and lo < m.b < hi
+    assert abs(m.a) > 20                          # a real offset
+    # Both lines sit too high before, as the caption says.
+    for p, p_ref in zip(ex["p"], ex["p_ref"]):
+        assert p - p_ref > 5
+    # The regions are far enough apart for Align to accept them.
+    width = find_line(ex["reference"], None, ex["p_ref"][0]).fwhm
+    assert (ex["p_ref"][1] - ex["p_ref"][0]
+            > main_window.ALIGN_MIN_REGION_SEPARATION_FWHM * width)
+    stretched = [find_line(ex["stretched"], ex["stretched_variance"], at).centroid
+                 for at in (ex["p_ref"][0], ex["p_ref"][1] - 37.0)]
+    assert abs(stretched[0] - ex["p_ref"][0]) < 0.5
+    assert ex["p_ref"][1] - stretched[1] > 30     # "far too low"
+    for at in ex["p_ref"]:
+        after = find_line(ex["mapped"], ex["mapped_variance"], at).centroid
+        assert abs(after - at) < 0.5
+
 def _drawn(monkeypatch, make):
     """The Figure a figure function draws, before it becomes a PNG."""
     kept = []

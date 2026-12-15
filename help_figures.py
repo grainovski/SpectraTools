@@ -642,12 +642,59 @@ def _align_example():
             "p_ref": p_ref, "p": p, "g": g}
 
 
+def _align_regions_example():
+    """Two runs of one detector, the second with its gain 3% low and its
+    zero 30 channels up, aligned two ways as the app does it: on region 1
+    alone (the stretch, g = p_ref / p) and on both regions (the weighted
+    straight line x' = a + b*x of spectrum_align.linear_map, re-binned by
+    affine_rebin). Each region is the same channels in both runs and the
+    line is fitted over it (find_line with fit_region), as in
+    MainWindow._align_to_regions."""
+    from spectrum_align import affine_rebin, find_line, gain_factor, linear_map, stretch
+
+    rng = np.random.default_rng(11)
+    channel = np.arange(1000, dtype=float)
+    lines, sigma, gain, offset = (300.0, 700.0), 6.0, 0.97, 30.0
+    regions = tuple((at - 40.0, at + 40.0) for at in lines)
+
+    def run(scale, gain, offset):
+        expected = scale * 60.0 * np.exp(-channel / 700.0)
+        for at, height in zip(lines, (900.0, 600.0)):
+            expected += scale * height * np.exp(
+                -0.5 * ((channel - (offset + gain * at)) / (gain * sigma)) ** 2)
+        return rng.poisson(expected).astype(float)
+
+    def fitted(counts, region):
+        return find_line(counts, None, 0.5 * (region[0] + region[1]), region,
+                         fit_region=True)
+
+    reference, drifted = run(1.0, 1.0, 0.0), run(0.7, gain, offset)
+    ref = [fitted(reference, region) for region in regions]
+    found = [fitted(drifted, region) for region in regions]
+    p_ref = [line.centroid for line in ref]
+    p = [line.centroid for line in found]
+    g = gain_factor(p_ref[0], p[0])
+    stretched, stretched_variance, _lost = stretch(drifted, None, None, g)
+    m = linear_map(p_ref, [line.centroid_err for line in ref],
+                   p, [line.centroid_err for line in found])
+    mapped, mapped_variance, _lost = affine_rebin(drifted, None, None, m.a, m.b)
+    return {"lines": lines, "regions": regions, "reference": reference,
+            "drifted": drifted, "p_ref": p_ref, "p": p, "g": g,
+            "stretched": stretched, "stretched_variance": stretched_variance,
+            "map": m, "mapped": mapped, "mapped_variance": mapped_variance}
+
+
 def align_figure():
-    """Two drifted spectra before and after Align Spectra to Peak."""
+    """Two drifted spectra before and after Align Spectra to Peak: on top a
+    gain drift aligned on one line; below a gain and offset drift, aligned
+    on one region and on two."""
     ex = _align_example()
-    fig = Figure(figsize=(8.2, 3.8), dpi=110)
-    ax_before = fig.add_subplot(121)
-    ax_after = fig.add_subplot(122, sharex=ax_before, sharey=ax_before)
+    two = _align_regions_example()
+    fig = Figure(figsize=(8.2, 7.4), dpi=110)
+    # Two panels above, three below: six columns, two or three each.
+    grid = fig.add_gridspec(2, 6)
+    ax_before = fig.add_subplot(grid[0, 0:3])
+    ax_after = fig.add_subplot(grid[0, 3:6], sharex=ax_before, sharey=ax_before)
     for ax, other, title in (
             (ax_before, ex["drifted"], "Before"),
             (ax_after, ex["aligned"], f"After: run 2 stretched by g = {ex['g']:.3f}")):
@@ -664,6 +711,34 @@ def align_figure():
     ax_before.set_ylabel("Counts")
     ax_after.tick_params(labelleft=False)
     ax_before.legend(loc="upper right", fontsize=8)
+
+    m = two["map"]
+    ax_drift = fig.add_subplot(grid[1, 0:2])
+    ax_one = fig.add_subplot(grid[1, 2:4], sharex=ax_drift, sharey=ax_drift)
+    ax_two = fig.add_subplot(grid[1, 4:6], sharex=ax_drift, sharey=ax_drift)
+    for ax, other, title in (
+            (ax_drift, two["drifted"], "Before (gain and offset)"),
+            (ax_one, two["stretched"], f"Region 1 only: g = {two['g']:.3f}"),
+            (ax_two, two["mapped"],
+             f"Regions 1, 2: x' = {m.a:.1f} + {m.b:.4f}·x")):
+        for n, (lo, hi) in enumerate(two["regions"], start=1):
+            ax.axvspan(lo, hi, color="0.85", zorder=0)
+            ax.text(0.5 * (lo + hi), 1.0, str(n), ha="center", va="top",
+                    fontweight="bold", transform=ax.get_xaxis_transform())
+        for at in two["p_ref"]:
+            ax.axvline(at, color="black", linestyle=":", linewidth=1.0)
+        ax.step(np.arange(two["reference"].size), two["reference"], where="mid",
+                color=_DATA_COLOR, linewidth=1.0, label="run 1 (active)")
+        ax.step(np.arange(other.size), other, where="mid", color=_REGION_FIT_COLOR,
+                linewidth=1.0, label="run 3")
+        ax.set_xlabel("Channel")
+        ax.set_title(title, fontsize=9)
+    ax_drift.set_xlim(240, 760)
+    ax_drift.set_ylim(0, 1.3 * two["reference"][240:760].max())
+    ax_drift.set_ylabel("Counts")
+    for ax in (ax_one, ax_two):
+        ax.tick_params(labelleft=False)
+    ax_drift.legend(loc="upper center", fontsize=7)
     fig.tight_layout()
     return _figure_to_png_bytes(fig)
 

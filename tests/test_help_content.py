@@ -2740,3 +2740,89 @@ def test_order_1_is_not_advised_where_it_misses_the_pairs():
     assert "Then use order 1, or" not in howto
     for text in (kb, howto):
         assert "If order 1 fits the pairs about as well" in text
+
+
+# ------------------------------- 7.4.4: aligning on two or more regions
+
+
+def test_howto_shortcut_table_lists_the_alignment_region_actions():
+    html = build_howto_html()
+    table = html.split("<h3>Operations menu</h3>")[1].split("</table>")[0]
+    assert ("<tr><td><kbd>Ctrl+K</kbd></td><td>Add Alignment Region "
+            "(store the marked R region for Align)</td></tr>") in table
+    assert "<tr><td><kbd>Ctrl+Shift+K</kbd></td><td>Clear Alignment Regions</td></tr>" in table
+    # Next to Align and Undo Alignment, in menu order.
+    rows = [table.index(k) for k in ("<kbd>Ctrl+J</kbd>", "<kbd>Ctrl+K</kbd>",
+                                       "<kbd>Ctrl+Shift+K</kbd>", "<kbd>Ctrl+Shift+J</kbd>")]
+    assert rows == sorted(rows)
+
+
+def test_howto_align_section_gives_the_several_region_procedure():
+    import main_window
+
+    html = build_howto_html()
+    raw = html.split("<h3>5. Multiply, Rebin, Normalize, and Align</h3>")[1].split("<h3>")[0]
+    assert "<h4>Aligning on two or more regions</h4>" in raw
+    procedure = raw.split("<h4>Aligning on two or more regions</h4>")[1]
+    steps = procedure.split("<ol>")[1].split("</ol>")[0].split("<li>")[1:]
+    assert len(steps) == 5
+    assert "<kbd>R</kbd>" in steps[1] and "<kbd>B</kbd>" in steps[1]
+    assert "<kbd>Ctrl+K</kbd>" in steps[2]
+    assert "<kbd>Ctrl+J</kbd>" in steps[4] and "need not be stored" in steps[4]
+
+    section = _section(html, "5. Multiply, Rebin, Normalize, and Align")
+    assert "Ctrl+K" in section and "Ctrl+Shift+K" in section
+    assert "x' = a + b&middot;x" in section
+    # One region and several are told apart, and the old sentence is gone.
+    assert "Only the marked line is placed exactly" not in section
+    assert "With one line, only that line is placed exactly" in section
+    assert "stretches about channel 0 as described above" in section
+    # Thresholds as coded.
+    assert main_window.ALIGN_MIN_REGION_SEPARATION_FWHM == 5.0
+    assert "closer than 5 times the larger FWHM" in section
+    assert main_window.ALIGN_FAR_LINE_FWHM == 2.0
+    assert "more than 2 FWHM (of the active line) from where the straight line" in section
+    lo, hi = main_window.ALIGN_WIDTH_MATCH
+    assert f"width {lo:g}-{hi:g}x the active FWHM / b" in section
+    lo, hi = main_window.ALIGN_FACTOR_BAND
+    assert f"b within {lo:g}-{hi:g}" in section
+    # Kept after a refusal, cleared after a successful align, Undo.
+    assert "every region's line is found in it" in section
+    assert "when Align refuses, or skips every spectrum, they are kept" in section
+    assert "does not bring back the stored regions" in section
+
+
+def test_howto_align_quotes_the_status_bar_as_the_code_writes_it():
+    """Each message the Help quotes is the one main_window writes, so a
+    reworded message fails here instead of leaving the Help stale."""
+    import inspect
+    import main_window
+
+    source = inspect.getsource(main_window)
+    section = _section(build_howto_html(), "5. Multiply, Rebin, Normalize, and Align")
+    for quoted, coded in (
+            ("Mark another, or Ctrl+J to align.", '"Mark another, or Ctrl+J to align."'),
+            ("Align: regions 1 and 2 overlap.", 'overlap."'),
+            ("are too close to fix a gain and an offset.",
+             '"a gain and an offset."'),
+            ("could not be fitted in the active spectrum", "could not be fitted in the active "),
+            ("channels off the straight line through the others, check it",
+             '"straight line through the others, check it."'),
+            ("&chi;&sup2;/&nu; 0.84", "χ²/ν {m.chi2_ndf:.2f}"),
+            ("at 2 regions (channels", "at {len(regions)} regions ({where})")):
+        assert quoted in section, quoted
+        assert coded in source, coded
+    assert '", χ²/ν n/a"' in source
+    assert '"n/a"' in section
+
+
+def test_kb_aligning_spectra_explains_the_straight_line():
+    section = _section(build_knowledge_database_html(), "Aligning spectra")
+    assert "The straight line, with two or more regions." in section
+    assert "x' = a + b&middot;x" in section
+    assert "the stretch is the case a = 0, b = g" in section
+    assert "1 / (&sigma; ref,i &sup2; + b&sup2; &middot; &sigma; i &sup2;)" in section
+    assert "&radic;(&chi;&sup2;/&nu;)" in section and "never makes them smaller" in section
+    assert "never a quadratic" in section
+    assert "One region: gain only, no offset." in section
+    assert "Bottom: run 3 has its gain 3% lower and its zero 30 channels higher" in section

@@ -136,6 +136,8 @@ program supports.</p>
 <tr><td><kbd>Ctrl+R</kbd></td><td>Rebin by Factor...</td></tr>
 <tr><td><kbd>Ctrl+N</kbd></td><td>Normalize Spectra</td></tr>
 <tr><td><kbd>Ctrl+J</kbd></td><td>Align Spectra to Peak</td></tr>
+<tr><td><kbd>Ctrl+K</kbd></td><td>Add Alignment Region (store the marked R region for Align)</td></tr>
+<tr><td><kbd>Ctrl+Shift+K</kbd></td><td>Clear Alignment Regions</td></tr>
 <tr><td><kbd>Ctrl+Shift+J</kbd></td><td>Undo Alignment</td></tr>
 <tr><td><kbd>Ctrl+A</kbd></td><td>Add Spectra...</td></tr>
 <tr><td><kbd>Ctrl+Shift+A</kbd></td><td>Subtract Spectra...</td></tr>
@@ -376,12 +378,17 @@ be visible) so they all read the same value there, useful for visually
 comparing spectra taken with different live times. Multiply keeps the
 scaled counts exactly, fractions included.</p>
 
-<p><b>Align Spectra to Peak</b> (<kbd>Ctrl+J</kbd>) corrects a gain drift
-between runs of one detector: it stretches every other <i>visible</i>
-spectrum (at least two must be visible) so that a line you mark in the
-<i>active</i> spectrum falls at the same channel in all of them. The
+<p><b>Align Spectra to Peak</b> (<kbd>Ctrl+J</kbd>) corrects a drift
+between runs of one detector: it re-bins every other <i>visible</i>
+spectrum (at least two must be visible) so that the lines you mark in the
+<i>active</i> spectrum fall at the same channels in all of them. The
 active spectrum is the reference and never changes; hidden spectra are
-not touched. Mark the line first, in one of two ways:</p>
+not touched. Aligned on <b>one line</b>, it corrects a gain drift: each
+spectrum is stretched about channel 0, and only that line is placed
+exactly. Aligned on <b>two or more regions</b>, it corrects a gain and an
+offset together with a straight line x' = a + b&middot;x, and every
+region's line is placed (see "Aligning on two or more regions" below).</p>
+<p>For one line, mark it first, in one of two ways:</p>
 <ul>
 <li><b>A single channel</b> -- hold <kbd>R</kbd> and click once. The line
 is fitted in the active spectrum, and the others are searched within
@@ -409,7 +416,7 @@ spectrum, and another spectrum is skipped. The active spectrum is searched over 
 exactly as marked. The others are searched over at least &plusmn;2 of their
 own bins around the expected position, so a coarsely binned one is not given
 a window narrower than its bins.</p>
-<p>Each spectrum is then stretched about channel 0 by the factor g =
+<p>With one line, each spectrum is then stretched about channel 0 by the factor g =
 (line channel in the active spectrum) / (line channel in that spectrum).
 The total is kept, apart from counts pushed past the last channel; the
 result holds non-integer counts, and the variance is propagated. Fits
@@ -430,29 +437,103 @@ than the active one can be skipped for its width too, because its bins
 widen the line. A spectrum with no usable line in the window
 (for example no peak, no background beside it, or a failed fit) is
 skipped and named in the status bar with the reason.</p>
-<p>Counts the stretch pushes past the last channel are
-reported only when they exceed 0.5% of that spectrum's counts (summed as
+<p>Counts the stretch pushes past the last channel (or, with two or more
+regions, past either end) are reported only when they exceed 0.5% of that spectrum's counts (summed as
 absolute values, so a subtracted spectrum that nets to about zero is
 judged by what it holds). When more than one peak was found in a search
 window the status bar says so, so you can check which was taken or mark a
-region; it also points out a spectrum whose line was found more than 2
-FWHM (of the active line) from where it was expected, which is still
-aligned.</p>
-<p>Only the marked line is placed exactly. If the detector's channel scale
-has an offset (zero energy does not fall at channel 0), lines far from the
-marked one stay slightly off, so align on a line near the energies you
-care about. Within that limit the active spectrum's calibration applies
+region; with one line it also points out a spectrum whose line was found
+more than 2 FWHM (of the active line) from where it was expected, which is
+still aligned.</p>
+<p>With one line, only that line is placed exactly. If the detector's
+channel scale has an offset (zero energy does not fall at channel 0), lines
+far from the marked one stay slightly off, so align on a line near the
+energies you care about, or on two or more regions, which correct the
+offset too. Within that limit the active spectrum's calibration applies
 to the aligned spectra. They keep their own binning, and only those
 binned like the active spectrum can be combined with <b>Add
 Spectra...</b>, which refuses spectra binned differently. "Aligning
-spectra" on the Knowledge Database page explains the stretch, and what it
-does to peak widths and to the reduced chi-squared.</p>
+spectra" on the Knowledge Database page explains the stretch and the
+straight line, and what they do to peak widths and to the reduced
+chi-squared.</p>
 <p><b>Undo Alignment</b> (<kbd>Ctrl+Shift+J</kbd>) puts back the counts,
-variance and fits of the last alignment only (one level; a new alignment
+variance and fits of the last alignment only, on one line or on several
+regions (one level; a new alignment
 replaces it). It does not restore a spectrum that was changed since --
 multiplied, normalized or reloaded, for example -- and a spectrum you
 closed drops out of Undo; the status bar names the ones not restored. <b>Reload
 Spectrum</b> also gives back the file's original counts.</p>
+
+<h4>Aligning on two or more regions</h4>
+<p>One line fixes only the gain. When runs differ by an offset as well -- a
+shifted zero or a different threshold, so that a stretch matching one end
+of the spectrum leaves the other end off -- align on a line near each end.
+Each line gets its own region, stored with <b>Operations &gt; Add
+Alignment Region</b> (<kbd>Ctrl+K</kbd>). Align then re-bins every other
+visible spectrum by the straight line x' = a + b&middot;x that takes the
+lines found in it (at channels x) to where they are in the active
+spectrum (x').</p>
+<ol>
+<li>Show the runs to be aligned and hide the others. Make the reference run
+the active spectrum: the spectrum active when you press <kbd>Ctrl+J</kbd>
+is the one the others are aligned to.</li>
+<li>Hold <kbd>R</kbd> and click twice, once on each side of the first
+line. To take its background from regions of your own, mark the two
+<kbd>B</kbd> regions now as well.</li>
+<li>Press <kbd>Ctrl+K</kbd>. The region is stored, with its two B regions
+when both are marked, and drawn as a shaded orange band numbered 1; the R
+and B marks are cleared so the next region can be marked. The status bar
+reads, for example, "Alignment region 1 added (channels 260.0-340.0).
+Mark another, or Ctrl+J to align."</li>
+<li>Repeat steps 2 and 3 for every further line. Two regions fix a and b;
+spread them across the range you care about.</li>
+<li>Press <kbd>Ctrl+J</kbd>. The last region need not be stored first: an
+R region still marked when you press <kbd>Ctrl+J</kbd> is used as one
+more region, with its B regions.</li>
+</ol>
+<p>The regions are kept in detector channels, so each one covers the same
+channels in every spectrum, whatever its binning. They stay when you switch
+the active spectrum, close or reload a spectrum, clear the marks, or turn
+the calibration off and on. A region that overlaps one already stored is
+not added. <b>Operations &gt; Clear Alignment Regions</b>
+(<kbd>Ctrl+Shift+K</kbd>) forgets them all. They are also cleared after an
+alignment that aligned at least one spectrum; when Align refuses, or skips
+every spectrum, they are kept, so you can change the marks and try
+again. With only one region -- one stored and none marked, or one marked
+and none stored -- Align stretches about channel 0 as described above.</p>
+<p>In every spectrum each region is the search and fit region of its line,
+as for a single marked region above: the background comes from the region's
+own B regions when both were marked, otherwise from the strips just
+outside it. For each other spectrum a and b are fitted by weighted least
+squares to the pairs of line positions, so a well-measured line counts for
+more than a poorly measured one. The status bar names the channels aligned
+to (and the energies when a calibration is active) and gives each
+spectrum's map with its errors, for example "Aligned 1 spectrum at 2
+regions (channels 299.96, 699.98): run3.txt x' = -31.08(19) +
+1.03118(37)&middot;x". With three or more regions it adds the reduced
+chi-squared of the straight line, "&chi;&sup2;/&nu; 0.84", and the errors are
+enlarged when &chi;&sup2;/&nu; is above 1; it reads "n/a" when a line's
+position has no usable error and the straight line is fitted unweighted. A
+large &chi;&sup2;/&nu; means a wrong line was taken or the gain is not
+linear. The status bar also names any line that lies more than 2 FWHM
+(of the active line) from where the straight line puts it ("region 2 is
+6.3 channels off the straight line through the others, check it"). That
+spectrum is still aligned. With two regions this cannot happen: two points
+always lie on a straight line.</p>
+<p>A spectrum is aligned only if <b>every</b> region's line is found in it
+and passes the same tests as a single line (with b in place of g: width
+0.67-1.5x the active FWHM / b, b within 0.8-1.25). Otherwise it is
+skipped and named with the region and the reason, for example "Skipped:
+run4.txt (region 2: no peak in the search window)". Align refuses
+outright, and aligns nothing, when two regions overlap ("Align: regions 1
+and 2 overlap."), when a region's line cannot be fitted in the active
+spectrum ("Align: region 2 could not be fitted in the active spectrum
+(...)"), or when two regions' lines in the active spectrum lie closer than
+5 times the larger FWHM ("Align: regions 1 and 2 are too close to fix a
+gain and an offset."): two nearly coincident points do not determine a
+gain and an offset. Counts, variance, cleared fits and the report of lost
+counts are as for one line. <b>Undo Alignment</b> reverses the straight
+line as it does a stretch; it does not bring back the stored regions.</p>
 
 <h3>6. Add and Subtract Spectra</h3>
 <p><b>Add Spectra...</b> (<kbd>Ctrl+A</kbd>) and <b>Subtract
@@ -3218,7 +3299,12 @@ gain 3% lower. The dotted line is the marked line's channel in run 1, the active
 spectrum. Left: both lines of run 2 sit too low, the higher one by more
 channels. Right: after Align, one factor g has put both in place. The counts are
 only shared out anew, not scaled, so run 2 still shows the fewer counts it
-had.</figcaption>
+had. Bottom: run 3 has its gain 3% lower and its zero 30 channels higher,
+so both lines sit too high (left). Aligned on region 1 alone, line 2 lands
+far too low (middle); aligned on regions 1 and 2, the straight line
+x' = a + b&middot;x puts both in place (right). The dotted lines are the
+active spectrum's lines; the grey bands are the two alignment
+regions.</figcaption>
 </figure>
 <p><b>The stretch.</b> A gain drift multiplies every pulse height by the
 same factor, so <b>Align Spectra to Peak</b> (HowTo, "5. Multiply, Rebin,
@@ -3228,6 +3314,28 @@ spectrum over its channel in the other one. The new channels do not line
 up with the old ones, so each old channel's counts are shared among the
 new channels it overlaps, in proportion to the overlap. This keeps the
 total, apart from what moves past the last channel.</p>
+<p><b>The straight line, with two or more regions.</b> When the runs
+differ by an offset too, the content of channel x moves to
+x' = a + b&middot;x instead; the stretch is the case a = 0, b = g. The
+re-binning is the same: each old channel's edges are mapped by the
+straight line, and its counts and variance are shared among the new
+channels it overlaps, in proportion. Content can now leave at either end.
+a (in channels) and b are fitted by weighted least squares to the pairs
+(p<sub>i</sub>, p<sub>ref,i</sub>), one per region: the line's fitted
+channel in the other spectrum and in the active one. Both are uncertain,
+so pair i is weighted by</p>
+<p style="text-align:center"><code>1 / (&sigma;<sub>ref,i</sub>&sup2; + b&sup2; &middot; &sigma;<sub>i</sub>&sup2;)</code></p>
+<p>from the two centroids' fit errors, and the fit is repeated with the new
+b until b settles. The errors of a and b come from the fit's covariance.
+With two regions the straight line passes through both points exactly,
+and the errors come from the centroid errors alone. With three or more,
+the reduced chi-squared &chi;&sup2;/&nu; (&nu; = regions &minus; 2) is
+shown, and when it is above 1 the errors are multiplied by
+&radic;(&chi;&sup2;/&nu;), as in calibration; a value below 1 never makes
+them smaller. If a centroid has no usable error, the straight line is
+fitted unweighted, its errors are taken from the scatter about it (none
+with two regions), and &chi;&sup2;/&nu; reads n/a. The map is always a
+straight line, never a quadratic.</p>
 <p><b>The variance, and a low reduced chi-squared.</b> The variance is
 shared out in the same proportions: a new channel that receives a fraction
 <i>f</i> of an old one receives <i>f</i> of its variance. Sums and fitted
@@ -3244,7 +3352,7 @@ not read it as an overfit, and do not compare it with the active
 spectrum's, which was not stretched. The fitted positions and areas, and
 their uncertainties, need no correction.</p>
 <p><b>Peaks become slightly wider.</b> The stretch itself makes a peak g
-times as wide in channels, as it should. Splitting a channel's counts between
+times as wide in channels (b times, with two or more regions), as it should. Splitting a channel's counts between
 two neighbours spreads them a little more, by 1/6 of a channel squared on
 average. So a peak of width &sigma; (in channels, as fitted before aligning)
 grows, besides being multiplied by g, by a further factor</p>
@@ -3254,16 +3362,20 @@ varies from peak to peak, from nothing where the channels line up to about
 one and a half times these values. This matters only for spectra with few
 channels per peak, as from a germanium detector at about 1 keV per
 channel. Measure widths on the spectra before aligning them.</p>
-<p><b>Gain only, no offset.</b> One line fixes one number, so only the
-marked line is placed exactly. If zero energy falls at channel <i>o</i>
+<p><b>One region: gain only, no offset.</b> One line fixes one number, so
+only the marked line is placed exactly. If zero energy falls at channel <i>o</i>
 rather than 0, a line of energy E ends up off by</p>
 <p style="text-align:center"><code>(g &minus; 1) &middot; <i>o</i> &middot; (1 &minus; E / E<sub>marked</sub>)</code></p>
 <p>channels. With an offset of 20 channels and g = 1.01, a line at twice
 the marked energy is 0.2 channels off. Align on a line near the energies
-you care about.</p>
+you care about, or on two or more regions: the straight line corrects the
+offset as well, and lines between the regions are placed to within the
+errors of a and b, provided the gain is linear.</p>
 <p><b>The error shown with g</b> is statistical only: it combines the fit
 errors of the two centroids, and for lines narrower than about one bin
-(FWHM) it can be too small.</p>
+(FWHM) it can be too small. The same holds for the errors of a and b,
+except that with three or more regions a &chi;&sup2;/&nu; above 1 enlarges
+them.</p>
 <p><b>What is refused.</b> A wrong line or a poor fit would stretch the
 whole spectrum wrongly, so the fit must describe the peak it was started
 on: its centroid within 0.5 of the found FWHM, and its width no more than 2
@@ -3273,7 +3385,15 @@ spectra the line must also have 0.67-1.5 times the width expected there,
 the active line's FWHM / g, and g must lie within 0.8-1.25, since a drift
 between runs is normally a few percent. A spectrum that fails is skipped
 with the reason. One binned much more coarsely than the active spectrum can
-fail the width test although the line is the right one.</p>
+fail the width test although the line is the right one. With two or more
+regions the same tests are made on every region's line, with b in place of
+g, and a spectrum is aligned only if all of them pass. Regions that
+overlap, and regions whose lines in the active spectrum lie closer than 5
+times the larger FWHM, are refused outright: two nearly coincident points
+fix a gain but not an offset. With three or more regions, a line more than
+2 FWHM (of the active line) from where the fitted straight line puts it is
+pointed out, since it may be a different line; the spectrum is still
+aligned.</p>
 <p><b>Fitting a marked region.</b> With a single channel marked, the fit
 and background windows are chosen automatically, as in automatic
 calibration, and in a crowded spectrum there may be no clear background

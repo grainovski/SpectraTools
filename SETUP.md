@@ -22,7 +22,7 @@ cd SpectraTools
 ```
 
 That brings the application, the tests, the packaging scripts, the docs, and
-all 59 tags (`v1.0.0` … `v7.4.3`). The repository is the source of truth for
+all 60 tags (`v1.0.0` … `v7.4.4`). The repository is the source of truth for
 everything under version control.
 
 **`master` is not always the released state.** Work is sometimes committed
@@ -90,12 +90,12 @@ Verify:
 .venv/Scripts/python.exe -m pytest -q
 ```
 
-Expect **3061 collected, 0 failed** (as of 7.4.3). A smaller
+Expect **TBD collected, 0 failed** (as of 7.4.4). A smaller
 number that still passes is the failure to watch for: a missing optional
 dependency makes pytest skip whole files rather than error, so read the
 count, not the colour.
 
-Two of the 3061 may report as **skipped** rather than passed, and that is
+Two of the TBD may report as **skipped** rather than passed, and that is
 normal. The decode-speed guard and its control compare `lc_codec.decode_row`
 against a frozen copy of the pre-optimization decoder in the same process
 and assert a ratio, which cancels machine speed. It cannot cancel machine
@@ -105,9 +105,11 @@ verdict rests on. On a thermally limited laptop that happens often; the skip
 message prints the measured spread. A skip there says the timing could not
 resolve the question, not that the decoder regressed.
 
-Twenty more skip, each naming what is missing, when the untracked
+Twenty-one more skip, each naming what is missing, when the untracked
 CoMPASS run `Na22_261126_ANI_STEF_180/` (the full 600 s two-detector
-Na-22 run) is not at the repository root -- 3041 passed. One more skips
+Na-22 run) is not at the repository root -- TBD passed; one of them, the
+7.4.4 real-data Align check, also skips without the untracked run
+`Na22_112726/`. One more skips
 when the untracked Co-60 run `Co60_021226/` (its subrun file
 `UNFILTERED/SData_Co60_021226_1.root`) is not there. Fifteen more skip when
 the untracked runs `Ani_Stefan_Eu152_031226/` and
@@ -137,7 +139,7 @@ while iterating.
 `tests/test_view_kept_on_add.py` skip without `uproot` (`pytest.importorskip`), so a
 virtualenv predating v4.0.0 — when `uproot` was added to `requirements.txt`
 — silently collects 133 fewer tests and still reports all-passed. If the count
-comes out 133 short (2928 rather than 3061), that is this, and the fix is to re-run the install step above. Note
+comes out 133 short (TBD rather than TBD), that is this, and the fix is to re-run the install step above. Note
 the Windows build needs `uproot` too: `build.ps1` passes
 `--collect-all awkward_cpp`, which fails outright without it.
 
