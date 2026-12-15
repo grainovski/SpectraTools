@@ -435,26 +435,46 @@ def fit_window(peak, found):
     return lo, hi
 
 
-def flatness(counts, lo, hi):
+def _holds_zeroed(variance, variance_floor, lo, hi):
+    """Whether a window contains a channel an efficiency correction
+    zeroed (its own variance floor is 0): nothing was measured there, so
+    no background can be read from it."""
+    return (variance is not None and np.ndim(variance_floor) > 0
+            and bool(np.any(np.asarray(variance_floor)[int(round(lo)):int(round(hi)) + 1] <= 0.0)))
+
+
+def flatness(counts, lo, hi, variance=None, variance_floor=1.0):
     """How much a window looks like a background: the reduced chi-squared
     of a straight line through it with Poisson weights, plus the line's
     relative change across the window.
 
+    Without `variance` the counts are their own variance, at least one
+    count. With it the weights are the spectrum's own, floored as the fit
+    floors them, so the score does not depend on the spectrum's scale:
+    weighted by its counts, a spectrum scaled by 10 scored every window
+    ten times too rough, and one scaled by 0.01 passed anything (7.4.3).
+
     1 means the window is as flat as counting statistics allow; a hidden
     peak, a Compton edge or a step drives it up. Infinite for a window
-    too short to fit a line through.
+    too short to fit a line through, or holding a zeroed channel.
     """
     lo, hi = int(round(lo)), int(round(hi))
     y = np.asarray(counts[lo:hi + 1], dtype=float)
-    if y.size < 4:
+    if y.size < 4 or _holds_zeroed(variance, variance_floor, lo, hi):
         return float("inf")
     x = np.arange(y.size, dtype=float)
-    weight = 1.0 / np.maximum(y, 1.0)
+    if variance is None:
+        weight, one_count = 1.0 / np.maximum(y, 1.0), 1.0
+    else:
+        window = slice(lo, hi + 1)
+        floor = floor_in(variance_floor, window)
+        weight = 1.0 / np.maximum(np.asarray(variance, dtype=float)[window], floor)
+        one_count = float(np.mean(np.sqrt(floor)))
     design = np.vstack([x, np.ones_like(x)]).T * np.sqrt(weight)[:, None]
     slope, intercept = np.linalg.lstsq(design, y * np.sqrt(weight), rcond=None)[0]
     residual = y - (slope * x + intercept)
     chi2 = float(np.sum(weight * residual * residual)) / (y.size - 2)
-    tilt = abs(slope) * (y.size - 1) / max(float(np.mean(y)), 1.0)
+    tilt = abs(slope) * (y.size - 1) / max(float(np.mean(y)), one_count)
     return chi2 + 2.0 * tilt
 
 
@@ -469,11 +489,12 @@ def _keep_away(peak, other):
     return other.channel - reach, other.channel + reach
 
 
-def _clear_window(counts, peak, direction, avoid):
+def _clear_window(counts, peak, direction, avoid, variance=None, variance_floor=1.0):
     """The nearest window on one side of `peak` that is clear of every
     peak in `avoid` and flatter than FLAT_SCORE; failing that, the
     flattest clear window within reach; None when nothing clear fits
-    between the peak and the spectrum edge."""
+    between the peak and the spectrum edge. A window holding a channel an
+    efficiency correction zeroed is passed over."""
     counts = np.asarray(counts, dtype=float)
     width = BG_WINDOW_FWHM * peak.fwhm
     exclusions = [_keep_away(peak, other) for other in avoid]
@@ -492,7 +513,9 @@ def _clear_window(counts, peak, direction, avoid):
         distance += BG_STEP_FWHM * peak.fwhm
         if any(not (hi < a or lo > b) for a, b in exclusions):
             continue
-        score = flatness(counts, lo, hi)
+        if _holds_zeroed(variance, variance_floor, lo, hi):
+            continue
+        score = flatness(counts, lo, hi, variance, variance_floor)
         if score < FLAT_SCORE:
             return lo, hi
         if best is None or score < best[0]:
@@ -500,7 +523,7 @@ def _clear_window(counts, peak, direction, avoid):
     return None if best is None else best[1]
 
 
-def background_window(counts, peak, direction, found):
+def background_window(counts, peak, direction, found, variance=None, variance_floor=1.0):
     """(lo, hi) of a background window on one side of `peak`, or None.
 
     Searched outward from just beyond the fit window, in two tiers. First
@@ -511,18 +534,20 @@ def background_window(counts, peak, direction, found):
     would actually bias the reading (see WEAK_NEIGHBOUR_FRACTION). None
     when even that fails, in which case the peak is skipped rather than
     fitted against a background read from something that is not one.
+
+    `variance` and `variance_floor` are the spectrum's own, for flatness.
     """
     others = [other for other in found if other is not peak]
-    window = _clear_window(counts, peak, direction, others)
+    window = _clear_window(counts, peak, direction, others, variance, variance_floor)
     if window is not None:
         return window
     matter = [other for other in others
               if other.broad
               or other.prominence >= WEAK_NEIGHBOUR_FRACTION * peak.prominence]
-    return _clear_window(counts, peak, direction, matter)
+    return _clear_window(counts, peak, direction, matter, variance, variance_floor)
 
 
-def regions(peak, counts, found):
+def regions(peak, counts, found, variance=None, variance_floor=1.0):
     """(bg_left, bg_right, fit_region, [position]) for fitting `peak`
     alone, or None when a background cannot be read on both sides.
 
@@ -530,10 +555,11 @@ def regions(peak, counts, found):
     fit window and the background windows steer clear of everything in
     it. Refusing rather than clipping to the edge is deliberate -- a
     background region read from almost nothing reports a slope fitted to
-    almost nothing, and the peak's area inherits it.
+    almost nothing, and the peak's area inherits it. `variance` and
+    `variance_floor` are the spectrum's own (see flatness).
     """
-    left = background_window(counts, peak, -1, found)
-    right = background_window(counts, peak, +1, found)
+    left = background_window(counts, peak, -1, found, variance, variance_floor)
+    right = background_window(counts, peak, +1, found, variance, variance_floor)
     if left is None or right is None:
         return None
     return left, right, fit_window(peak, found), [peak.channel]
@@ -569,7 +595,7 @@ def fit_one(x, y, peak, found, variance, variance_floor=1.0):
     reason is None for a fit, "skipped" when no background could be read
     on both sides, "failed" when the fit raised. Shared by
     auto-calibration, gain matching and Align (7.4.3, audit C2)."""
-    markers = regions(peak, y, found)
+    markers = regions(peak, y, found, variance, variance_floor)
     if markers is None:
         return None, "skipped"
     return fit_markers(x, y, markers, variance, variance_floor)

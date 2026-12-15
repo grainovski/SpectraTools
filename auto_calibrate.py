@@ -1334,7 +1334,8 @@ def refit_source_lines(x, counts, lines, calibration,
         if line.energy in unticked:
             outcome.excluded += 1
             continue
-        region = peak_search.regions(photopeaks[k], counts, found)
+        region = peak_search.regions(photopeaks[k], counts, found,
+                                     variance, variance_floor)
         if region is None:
             outcome.skipped += 1
             continue
