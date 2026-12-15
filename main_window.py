@@ -218,8 +218,9 @@ def _aligned_line_checks(name, factor, lines):
                 f"{prefix}line {width_ratio:.2f}x the expected width, a different line?")
         where = f"{name}, {label}" if label else name
         if others:
-            notes.append(f"{where}: two lines in the search window, "
-                         "check it or mark a region.")
+            # A region is already marked: "mark a region" would be no help.
+            advice = "check it." if label else "check it or mark a region."
+            notes.append(f"{where}: two lines in the search window, {advice}")
         distance = abs(found - expected)
         if distance > ALIGN_FAR_LINE_FWHM * ref_fwhm:
             if label:
@@ -1458,7 +1459,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                          width_to_channel(ref_axis, line.fwhm)))
             if line.others:
                 notes.append(f"{os.path.basename(active.path)}, region {k}: two lines "
-                             "in the search window, check it or mark a region.")
+                             "in the search window, check it.")
         for i in range(len(refs)):
             for j in range(i + 1, len(refs)):
                 separation = abs(refs[i][0] - refs[j][0])
@@ -1504,8 +1505,10 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 continue
             notes.extend(line_notes)
             text = f"{name} x' = {_with_error(m.a, m.a_err)} + {_with_error(m.b, m.b_err)}·x"
-            if len(regions) >= 3 and math.isfinite(m.chi2_ndf):
-                text += f", χ²/ν {m.chi2_ndf:.2f}"
+            if len(regions) >= 3:
+                # nan in linear_map's unweighted fallback: said, not hidden.
+                text += (f", χ²/ν {m.chi2_ndf:.2f}" if math.isfinite(m.chi2_ndf)
+                         else ", χ²/ν n/a")
             maps.append(text)
             if abs(m.b - 1.0) <= 1e-9 and abs(m.a) <= 1e-9:
                 continue

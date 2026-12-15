@@ -463,3 +463,84 @@ def test_three_regions_note_names_the_non_linear_one(qapp):
     assert re.search(r"other\.txt: region 2 is [\d.]+ channels off the straight "
                      r"line through the others, check it\.", message), message
     assert "region 1 is" not in message and "region 3 is" not in message
+
+
+def _coarse_active_pair():
+    """The active spectrum at two channels per bin from channel 1; the
+    other one channel per bin, drifted by _A + _B*x."""
+    coarse = ChannelAxis(1.0, 2.0)
+    main_window = MainWindow()
+    active = _spectrum(main_window, "active.txt",
+                       _lines([to_index(coarse, c) for c in _LINES], seed=1,
+                              n=1000, sigma=1.5),
+                       active=True, axis=coarse)
+    other = _spectrum(main_window, "other.txt",
+                      _lines(_drifted(_LINES), seed=2, sigma=3.0 / _B))
+    return main_window, active, other, coarse
+
+
+def test_coarse_active_axis_one_stored_region_and_two_regions(qapp):
+    # Regions are marked in the active spectrum's (coarse) bins.
+    bins = [(to_index(ChannelAxis(1.0, 2.0), lo), to_index(ChannelAxis(1.0, 2.0), hi))
+            for lo, hi in _REGIONS]
+
+    stored, _, other_stored, _ = _coarse_active_pair()
+    _store(stored, bins[:1])
+    stored.align_action.trigger()
+    marked, _, other_marked, _ = _coarse_active_pair()
+    _mark(marked, *bins[0])
+    marked.align_action.trigger()
+    assert _message(stored).startswith("Aligned 1 spectrum to channel ")
+    assert np.allclose(other_stored.data, other_marked.data, rtol=0, atol=1e-9)
+    assert _message(stored) == _message(marked)
+
+    main_window, active, other, coarse = _coarse_active_pair()
+    _store(main_window, bins)
+    main_window.align_action.trigger()
+    assert _message(main_window).startswith("Aligned 1 spectrum at 2 regions")
+    fwhm = 3.0 * 2.3548
+    for (lo, hi), (blo, bhi) in zip(_REGIONS, bins):
+        ref = to_channel(coarse, _centroid(active, blo, bhi))
+        assert abs(_centroid(other, lo, hi) - ref) < 0.1 * fwhm
+
+
+def test_calibrated_message_gives_the_regions_in_kev(qapp):
+    main_window, _, _ = _pair()
+    main_window._apply_calibration_change(Calibration(kind="linear", a=1.0, b=2.0), True)
+    _store(main_window, _REGIONS)
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    match = re.match(r"Aligned 1 spectrum at 2 regions \(channels ([\d.]+), ([\d.]+) "
+                     r"/ ([\d.]+), ([\d.]+) keV\): ", message)
+    assert match, message
+    c1, c2, e1, e2 = map(float, match.groups())
+    assert abs(e1 - (1.0 + 2.0 * c1)) < 0.02 and abs(e2 - (1.0 + 2.0 * c2)) < 0.02
+
+
+def test_three_regions_unknown_chi2_says_n_a(qapp, monkeypatch):
+    import dataclasses
+    import main_window as mw_module
+    real = mw_module.linear_map
+    monkeypatch.setattr(mw_module, "linear_map", lambda *args: dataclasses.replace(
+        real(*args), chi2_ndf=float("nan")))
+    lines = (400.0, 1000.0, 1600.0)
+    main_window, _, _ = _pair(lines=lines)
+    _store(main_window, [(c - 40.0, c + 25.0) for c in lines])
+    main_window.align_action.trigger()
+    assert ", χ²/ν n/a" in _message(main_window)
+
+
+def test_two_lines_note_in_a_region_says_check_it_only(qapp, monkeypatch):
+    import dataclasses
+    import main_window as mw_module
+    real = mw_module.find_line
+    monkeypatch.setattr(mw_module, "find_line", lambda *args, **kwargs: dataclasses.replace(
+        real(*args, **kwargs), others=1))
+    main_window, _, _ = _pair()
+    _store(main_window, _REGIONS)
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert ("active.txt, region 1: two lines in the search window, check it."
+            in message), message
+    assert "other.txt, region 1: two lines in the search window, check it." in message
+    assert "mark a region" not in message
