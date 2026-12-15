@@ -8,7 +8,7 @@ when individual pieces of work happened.
 
 Align Spectra to Peak can now align on two or more regions, correcting a
 gain and an offset together with a weighted straight line x' = a + b*x.
-Tests: TBD (was 3061).
+Tests: 3121 (was 3061).
 
 ### Added
 
