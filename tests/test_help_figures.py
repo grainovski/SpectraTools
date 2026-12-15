@@ -1,3 +1,4 @@
+import help_figures
 from help_figures import (
     anatomy_of_a_fit_figure,
     calibration_curve_figure,
@@ -51,3 +52,180 @@ def test_matrix_projection_cut_figure_returns_valid_png():
     data = matrix_projection_cut_figure()
     assert data.startswith(_PNG_SIGNATURE)
     assert len(data) > 20000  # measured ~46.5KB
+
+
+# --- 7.4.3: the list-mode, gain-match and Align figures, and the data the
+# redrawn ones are made from (audit 7.4.2, H2 and F1-F4) ---------------
+
+
+def test_time_windows_figure_returns_valid_png():
+    data = help_figures.time_windows_figure()
+    assert data.startswith(_PNG_SIGNATURE)
+    assert len(data) > 20000
+
+
+def test_gain_match_figure_returns_valid_png():
+    data = help_figures.gain_match_figure()
+    assert data.startswith(_PNG_SIGNATURE)
+    assert len(data) > 20000
+
+
+def test_align_figure_returns_valid_png():
+    data = help_figures.align_figure()
+    assert data.startswith(_PNG_SIGNATURE)
+    assert len(data) > 20000
+
+
+def _window(axis_sum, centre, half=4):
+    return float(axis_sum[centre - half:centre + half + 1].sum())
+
+
+def test_matrix_example_is_a_cascade_not_a_diagonal():
+    """Two spots, at (E1, E2) and (E2, E1), each well above the ridge
+    crossings around it, and nothing on either diagonal (H2)."""
+    ex = help_figures._matrix_example()
+    m, e1, e2, e3 = ex["matrix"], ex["e1"], ex["e2"], ex["e3"]
+
+    def spot(y, x):
+        return m[y - 2:y + 3, x - 2:x + 3].mean()
+
+    floor = spot(e2 + 25, e1 + 80)
+    for y, x in ((e1, e2), (e2, e1)):
+        ridge = max(spot(y, x - 25), spot(y - 25, x))
+        assert ridge > 1.5 * floor          # the ridges are there
+        assert spot(y, x) > 5 * ridge       # and the spot stands on them
+    for line in (e1, e2, e3):     # on x = y only two ridges crossing, no spot
+        crossing = spot(line, line - 8) + spot(line - 8, line)
+        assert spot(line, line) < 1.2 * crossing
+    # none along x + y = const either (off the middle, where E3 crosses itself)
+    assert spot(e1 + 18, e2 - 18) < spot(e1, e2) / 5
+
+
+def test_matrix_example_gate_pulls_out_the_coincident_line():
+    """The projection shows three lines; the background-subtracted gate on
+    the first leaves only its partner, by the app's own matrix_cut."""
+    import numpy as np
+    from matrix_cut import compute_cut, compute_projection
+
+    ex = help_figures._matrix_example()
+    m, e1, e2, e3 = ex["matrix"], ex["e1"], ex["e2"], ex["e3"]
+    np.testing.assert_allclose(ex["projection"], compute_projection(m, "x"))
+    np.testing.assert_allclose(
+        ex["net"], compute_cut(m, "x", ex["gate"], [ex["background"]]))
+    assert ex["gate"][0] < e1 < ex["gate"][1]
+
+    def excess(spectrum, at):
+        sides = (_window(spectrum, at - 10) + _window(spectrum, at + 10)) / 2
+        return _window(spectrum, at) - sides
+
+    for line in (e1, e2, e3):
+        assert excess(ex["projection"], line) > 1000
+    partner = excess(ex["net"], e2)
+    assert excess(ex["gated"], e3) > 0.2 * partner   # there before subtraction
+    assert abs(excess(ex["net"], e3)) < 0.05 * partner
+    assert abs(excess(ex["net"], e1)) < 0.05 * partner
+
+
+def test_calibration_example_residuals_are_tenths_of_a_kev():
+    """F2: the residuals were +-50 keV; the text speaks of tenths."""
+    import numpy as np
+    ex = help_figures._calibration_example()
+    linear = ex["energies"] - ex["linear"].apply(ex["channels"])
+    quadratic = ex["energies"] - ex["quadratic"].apply(ex["channels"])
+    assert 0.1 < np.max(np.abs(linear)) < 0.7
+    assert np.max(np.abs(quadratic)) < np.max(np.abs(linear)) / 3
+    assert np.all(ex["errors_kev"] > 0)
+    assert np.max(ex["errors_kev"]) < np.max(np.abs(linear)) / 2
+    signs = np.sign(linear)                 # one sweep across zero and back
+    assert signs[0] == signs[-1] != signs[len(signs) // 2]
+
+
+def test_time_window_example_uses_the_dialogs_default_windows():
+    from listmode_sort import window_weight
+    from time_window_dialog import default_windows
+
+    ex = help_figures._time_window_example()
+    g, m = ex["granularity_ps"], ex["max_dt_ps"]
+    assert (g, m) == (10_000, 2_000_000)
+    prompt, randoms = default_windows(ex["centres"], ex["counts"], g, m)
+    assert (ex["prompt"], ex["randoms"]) == (prompt, randoms)
+    assert (ex["w"], ex["n_prompt"], ex["n_random"]) == window_weight(
+        prompt, randoms, g, m) == (3 / 302, 3, 302)
+
+
+def test_gain_match_example_is_fitted_and_extrapolates():
+    from gain_match import DEFAULT_NCHAN, fit_gain
+    from gain_match_dialog import extrapolation_check, pair_range
+
+    ex = help_figures._gain_match_example()
+    gain, linear, pairs = ex["gain"], ex["linear"], ex["pairs"]
+    assert gain.order == 2 and linear.order == 1
+    assert gain.coefficients == fit_gain(pairs, order=2).coefficients
+    assert ex["covered"] == pair_range(pairs)
+    assert ex["covered"][1] < 0.8 * DEFAULT_NCHAN   # a band to see
+    assert extrapolation_check(gain, linear, pairs, DEFAULT_NCHAN).warn
+    assert 0.3 < gain.reduced_chi2 < 2.5
+
+
+def test_align_example_is_aligned_by_the_apps_own_functions():
+    import main_window
+    from spectrum_align import find_line, gain_factor
+
+    ex = help_figures._align_example()
+    lo, hi = main_window.ALIGN_FACTOR_BAND
+    assert lo < ex["g"] < hi and abs(ex["g"] - 1) > 0.01
+    assert ex["g"] == gain_factor(ex["p_ref"], ex["p"])
+    for line in ex["lines"]:
+        ref = find_line(ex["reference"], None, line).centroid
+        before = find_line(ex["drifted"], None, line / ex["g"]).centroid
+        after = find_line(ex["aligned"], ex["aligned_variance"], line).centroid
+        assert abs(before - ref) > 10
+        assert abs(after - ref) < 0.5
+
+
+def _drawn(monkeypatch, make):
+    """The Figure a figure function draws, before it becomes a PNG."""
+    kept = []
+    real = help_figures._figure_to_png_bytes
+    monkeypatch.setattr(help_figures, "_figure_to_png_bytes",
+                        lambda fig: kept.append(fig) or real(fig))
+    make()
+    return kept[0]
+
+
+def test_legends_stay_off_the_background_bands(monkeypatch):
+    """F4: Figure 1's legend lay over the left background band; Figure 5's
+    did the same."""
+    for make in (anatomy_of_a_fit_figure, integration_background_figure):
+        fig = _drawn(monkeypatch, make)
+        renderer = fig.canvas.get_renderer()
+        for ax in fig.axes:
+            legend = ax.get_legend()
+            assert legend is not None
+            box = legend.get_window_extent(renderer)
+            assert not box.overlaps(ax.get_window_extent(renderer)), make.__name__
+
+
+def test_multiplet_components_are_drawn_above_the_total(monkeypatch):
+    """F4: the third component was hidden under the total curve."""
+    (ax,) = _drawn(monkeypatch, multiplet_figure).axes
+    z = {line.get_label(): line.get_zorder() for line in ax.lines}
+    total = z.pop("Combined fit (shared FWHM)")
+    assert len(z) == 3 and min(z.values()) > total
+
+
+def test_no_text_is_clipped_by_the_edge_of_any_figure(monkeypatch):
+    names = [n for n in dir(help_figures) if n.endswith("_figure")]
+    assert len(names) == 12
+    for name in names:
+        fig = _drawn(monkeypatch, getattr(help_figures, name))
+        renderer = fig.canvas.get_renderer()
+        whole = fig.bbox
+        items = [t for ax in fig.axes for t in
+                 [*ax.texts, ax.title, ax.xaxis.label, ax.yaxis.label]]
+        for t in items + list(fig.texts):
+            if not t.get_text():
+                continue
+            b = t.get_window_extent(renderer)
+            assert (b.x0 >= whole.x0 and b.x1 <= whole.x1
+                    and b.y0 >= whole.y0 and b.y1 <= whole.y1), (name, t.get_text())

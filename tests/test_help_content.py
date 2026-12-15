@@ -157,7 +157,8 @@ def test_knowledge_database_html_documents_fix_checkbox_zero_uncertainty():
 
 def test_knowledge_database_html_embeds_every_figure():
     """Nine since 6.1.0, when the efficiency section gained one showing the
-    two models over the same points and one showing the Monte Carlo band.
+    two models over the same points and one showing the Monte Carlo band;
+    twelve since 7.4.3 (Align, gain matching, the time windows).
 
     The count is asserted against help_figures rather than written out, so
     adding a figure and forgetting to embed it fails here instead of
@@ -167,7 +168,7 @@ def test_knowledge_database_html_embeds_every_figure():
 
     expected = len([n for n in dir(help_figures) if n.endswith("_figure")])
     html = build_knowledge_database_html()
-    assert expected == 9, "figure count changed; was 9 at 6.1.0"
+    assert expected == 12, "figure count changed; was 12 at 7.4.3"
     assert html.count("data:image/png;base64,") == expected, (
         "help_figures defines %d figures but the page embeds %d"
         % (expected, html.count("data:image/png;base64,")))
@@ -943,7 +944,8 @@ def test_kb_explains_how_the_background_line_is_determined():
 
 def test_kb_says_ctrl_b_is_a_preview_and_needs_only_the_bg_regions():
     text = _rendered_text(build_knowledge_database_html())
-    assert "needs both background regions marked and nothing else" in text
+    assert "needs only the two background regions marked" in text
+    assert "nothing else -- no fit region" not in text
     assert "nothing is fitted, computed or stored" in text
 
 
@@ -2679,6 +2681,10 @@ def test_howto_fix_round_wording():
     assert "and CH1 then through the gain match" in text
     assert ("is not kept, except the sensitivity and cutoff of step 3 and the "
             "file options of step 5") in text
+    # What comes back with Next's choices (gain_match_dialog._store_peak_source)
+    # is not the same as what survives an edit followed by Back.
+    assert ("last left it with Next (in step 3 also the calibration run and the "
+            "re-anchor box)") in text
     align = _section(build_howto_html(), "5. Multiply, Rebin, Normalize, and Align")
     assert "nothing is aligned if that happens in the active spectrum" in align
     assert "another spectrum is skipped" in align
@@ -2697,3 +2703,26 @@ def test_kb_limits_the_scaling_claim_to_the_default_weights():
     section = _section(build_knowledge_database_html(),
                        "Why a cut's uncertainty is not &radic;N")
     assert "With the default weights" in section and "Model weights" in section
+
+
+def test_kb_new_figures_sit_in_their_own_sections():
+    html = build_knowledge_database_html()
+    assert "<!-- figure" not in html
+    for title, caption in (
+            ("2D matrices, projections, and cuts", "Figure 7."),
+            ("Aligning spectra", "Figure 8."),
+            ("Gain matching two detectors", "Figure 9."),
+            ("Random subtraction in a sorted \u03b3\u03b3 matrix", "Figure 10.")):
+        assert caption in _section(html, title), title
+    cut = _section(html, "2D matrices, projections, and cuts")
+    assert "not shown here" not in cut
+    assert "the gated spectrum" in cut
+
+
+def test_pages_have_a_dark_theme_that_keeps_the_figures_on_white():
+    for html in (build_howto_html(), build_knowledge_database_html()):
+        assert "@media (prefers-color-scheme: dark)" in html
+        dark = html.split("@media (prefers-color-scheme: dark)", 1)[1].split("</style>")[0]
+        assert "background: #fff" in dark
+        for selector in ("body", "th", "kbd", "figcaption"):
+            assert selector in dark, selector

@@ -16,15 +16,18 @@ from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
 from help_figures import (
+    align_figure,
     anatomy_of_a_fit_figure,
     calibration_curve_figure,
     efficiency_band_figure,
     efficiency_models_figure,
+    gain_match_figure,
     integration_background_figure,
     matrix_projection_cut_figure,
     multiplet_figure,
     sigma_fwhm_figure,
     tail_effect_figure,
+    time_windows_figure,
 )
 
 
@@ -58,6 +61,17 @@ kbd {
 figure { margin: 1.5rem 0; text-align: center; }
 figure img { max-width: 100%; border: 1px solid #ddd; }
 figcaption { font-size: 0.9em; color: #555; margin-top: 0.4rem; }
+@media (prefers-color-scheme: dark) {
+    :root { color-scheme: dark; }
+    body { background: #1e1e1e; color: #e0e0e0; }
+    h1 { border-bottom-color: #555; }
+    h2 { border-bottom-color: #444; }
+    th, td { border-color: #555; }
+    th { background: #2d2d2d; }
+    kbd { background: #333; border-color: #666; }
+    figure img { background: #fff; border-color: #555; }
+    figcaption { color: #b0b0b0; }
+}
 """
 
 
@@ -1048,8 +1062,8 @@ the end of one file and the start of the next.</p>
 titled from "Sort List-Mode γγ Data — Step 1 of 5: Input" to "Step 5 of 5:
 Sort and Save", each with <b>&lt; Back</b>, <b>Next &gt;</b> and
 <b>Cancel</b>. <b>Back</b> returns to the previous step with what you chose
-there when you last left it with Next; what you changed on the current step
-before pressing Back is not kept, except the sensitivity and cutoff of step
+there when you last left it with Next (in step 3 also the calibration run and
+the re-anchor box); what you changed on the current step before pressing Back is not kept, except the sensitivity and cutoff of step
 3 and the file options of step 5.
 <b>Cancel</b> (or Escape) ends the operation at any step.</li>
 <li><b>Nothing is written to disk before</b> you press <b>Sort and Save</b>
@@ -1648,7 +1662,7 @@ the energies the file covers are zeroed rather than guessed at.</p>
 @functools.lru_cache(maxsize=1)
 def build_knowledge_database_html():
     """The fit model, parameter meanings, and calibration math, each
-    cross-referenced to one of help_figures.py's seven annotated figures
+    cross-referenced to one of help_figures.py's annotated figures
     -- content verified against peak_fit.py/fit_mode.py's actual
     behavior through two rounds of correction after the first draft
     shipped wrong claims about area terminology and multiplet parameter
@@ -1662,6 +1676,9 @@ def build_knowledge_database_html():
     integration_bg_src = _embed_png(integration_background_figure())
     calibration_src = _embed_png(calibration_curve_figure())
     matrix_src = _embed_png(matrix_projection_cut_figure())
+    align_src = _embed_png(align_figure())
+    gain_match_src = _embed_png(gain_match_figure())
+    time_windows_src = _embed_png(time_windows_figure())
 
     body = f"""
 <h1>SpectraTools -- Knowledge Database</h1>
@@ -1916,8 +1933,8 @@ not a least-squares fit to the background channels, which is why its
 uncertainty can be written down exactly (see "How certain is the
 background?" below).</p>
 <p><kbd>Ctrl+B</kbd> draws that line before you commit to anything. It
-needs both background regions marked and nothing else -- no fit region, no
-peaks -- so it is the quickest way to check that your two regions actually
+needs only the two background regions marked, not a fit region or peaks, so
+it is the quickest way to check that your two regions actually
 sit on background before spending a fit on them. Press it again to hide
 the line. It is a preview only: nothing is fitted, computed or stored, and
 the line disappears the moment the marks change.</p>
@@ -2898,8 +2915,10 @@ includes that correlation by construction.)</p>
 <figure>
 <img src="{calibration_src}" alt="Calibration curve">
 <figcaption>Figure 6. Linear vs. quadratic calibration through the same
-points, with residuals -- the systematic curve in the linear residuals
-is exactly what a quadratic term corrects for.</figcaption>
+points (simulated). The detector departs from a straight line by a few tenths
+of a keV: the two curves cannot be told apart above, but the residuals below
+show it. The linear ones sweep from one side of zero to the other and back, far
+outside their error bars, and the quadratic term removes the sweep.</figcaption>
 </figure>
 <p>Calibration converts channel numbers to energy: linear
 (<i>E = a + b&middot;channel</i>) or quadratic
@@ -2921,12 +2940,14 @@ the calibration alone.</p>
 
 <h2>2D matrices, projections, and cuts</h2>
 <figure>
-<img src="{matrix_src}" alt="2D matrix, cut, and projection">
-<figcaption>Figure 7. A schematic 2D coincidence matrix (left) and its
-full X projection (right), with a cut region (orange) and background region (purple) marked on
-the X axis of both. Activating the cut sums only the gated columns to
-build a new spectrum on the <i>other</i> axis -- not shown
-here.</figcaption>
+<img src="{matrix_src}" alt="2D matrix, X projection with a gate, and the gated spectrum">
+<figcaption>Figure 7. A simulated coincidence matrix (left), its full X
+projection (top right) with a cut region (orange) and a background region
+(purple) marked, and the gated spectrum on the Y axis (bottom right). E1 and E2
+are one cascade. The projection shows every line; the cut on E1 shows its
+partner E2. E3 is not in coincidence with E1. It appears in the cut (grey)
+because its own partner's Compton continuum lies under E1, and subtracting the
+background region (blue) removes it.</figcaption>
 </figure>
 <p>A <b>2D coincidence matrix</b> (<b>File &gt; Open Matrix...</b>, see
 the HowTo page's "15. Matrix analysis") records pairs of gamma rays
@@ -3151,7 +3172,15 @@ one on a raw spectrum with similar counts, expect the cut's error bars to
 be wider. That is the correct answer, not a defect.</p>
 
 <h2>Aligning spectra</h2>
-<!-- figure: one line in two spectra, before and after Align -->
+<figure>
+<img src="{align_src}" alt="Two drifted spectra before and after Align">
+<figcaption>Figure 8. Two runs of one detector (simulated), the second with its
+gain 3% lower. The dotted line is the marked line's channel in run 1, the active
+spectrum. Left: both lines of run 2 sit too low, the higher one by more
+channels. Right: after Align, one factor g has put both in place. The counts are
+only shared out anew, not scaled, so run 2 still shows the fewer counts it
+had.</figcaption>
+</figure>
 <p><b>The stretch.</b> A gain drift multiplies every pulse height by the
 same factor, so <b>Align Spectra to Peak</b> (HowTo, "5. Multiply, Rebin,
 Normalize, and Align") scales the channel axis by one factor about channel
@@ -3215,7 +3244,15 @@ neighbouring line inside the region or the strips pulls the fit, so the
 factor can change with the width you mark.</p>
 
 <h2>Gain matching two detectors</h2>
-<!-- figure: gain match overlay and the map's extrapolation band -->
+<figure>
+<img src="{gain_match_src}" alt="Gain match: singles before and after, the map and its residuals">
+<figcaption>Figure 9. Gain matching two LaBr3 detectors (simulated). Top: CH0's
+and CH1's singles, first each on its own channels, then with CH1 gain-matched
+to CH0. Bottom left: the order 2 map, solid over the range of the pairs and
+dashed over the grey band, where it is extrapolated; the straight line through
+the same pairs (dotted) agrees with it among the pairs and leaves it above
+them. Bottom right: the pairs' residuals.</figcaption>
+</figure>
 <p>The two axes of a γγ matrix come from two detectors, each with its own gain
 and offset, so one gamma ray falls at different channels on X and Y. Comparing
 the axes, or folding the matrix onto itself, needs both on one scale. Step 3
@@ -3324,6 +3361,15 @@ once rather than twice. CH0 of a corrected file is dithered too, from a seed of
 its own.</p>
 
 <h2>Random subtraction in a sorted γγ matrix</h2>
+<figure>
+<img src="{time_windows_src}" alt="Time-difference spectrum with prompt and random windows">
+<figcaption>Figure 10. A simulated Δt spectrum (logarithmic counts) with the
+default windows on 10 ns ticks and a &plusmn;2 &micro;s pairing range: the
+prompt window (red) of 3 bins and two random windows (blue) of 151 bins each.
+The random windows measure the level of the randoms (dashed), which goes on
+under the prompt peak; <i>w</i> scales their counts to the 3 bins of the prompt
+window.</figcaption>
+</figure>
 <p>Two detectors fire together for two reasons: both gamma rays came
 from one decay (a true coincidence), or two unrelated gamma rays happened
 to arrive close together (a random one). True coincidences sit in a

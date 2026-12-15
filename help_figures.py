@@ -10,7 +10,7 @@ import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
-from calibration import Calibration
+from calibration import from_points
 from peak_fit import FWHM_FACTOR, hypermet_left_tail
 
 _DATA_COLOR = "#1f77b4"
@@ -18,6 +18,7 @@ _FIT_COLOR = "#d62728"
 _BG_COLOR = "#2ca02c"
 _REGION_BG_COLOR = "#9467bd"
 _REGION_FIT_COLOR = "#ff7f0e"
+_COMPONENT_COLORS = ("#1f77b4", "#111111", "#2ca02c")
 
 
 def _figure_to_png_bytes(fig):
@@ -25,6 +26,14 @@ def _figure_to_png_bytes(fig):
     buf = BytesIO()
     canvas.print_png(buf)
     return buf.getvalue()
+
+
+def _title_over_legend(ax, title, fontsize):
+    """The legend as one row between the title and the axes, so it covers
+    neither the data nor a marked region's band."""
+    ax.set_title(title, pad=24)
+    ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.005), fontsize=fontsize,
+              ncol=3, frameon=False, columnspacing=1.5)
 
 
 def anatomy_of_a_fit_figure():
@@ -58,19 +67,19 @@ def anatomy_of_a_fit_figure():
     ax.axvline(position - fwhm / 2, color="gray", linestyle=":", linewidth=0.8)
     ax.axvline(position + fwhm / 2, color="gray", linestyle=":", linewidth=0.8)
 
-    ax.text(
-        0.5, -0.13,
-        "purple = background regions (mark with B)   "
-        "orange = fit region (mark with R)   "
-        "dotted black = peak position (mark with P), dotted gray = FWHM span",
-        transform=ax.transAxes, ha="center", va="top", fontsize=8, wrap=True,
+    fig.text(
+        0.5, 0.015,
+        "purple = background regions (mark with B)     "
+        "orange = fit region (mark with R)\n"
+        "dotted black = peak position (mark with P)     "
+        "dotted gray = FWHM span",
+        ha="center", va="bottom", fontsize=8,
     )
 
     ax.set_xlabel("Channel")
     ax.set_ylabel("Counts")
-    ax.set_title("Anatomy of a fit")
-    ax.legend(loc="upper left", fontsize=8)
-    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    _title_over_legend(ax, "Anatomy of a fit", fontsize=8)
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
     return _figure_to_png_bytes(fig)
 
 
@@ -160,9 +169,13 @@ def multiplet_figure():
     for i, (position, amplitude) in enumerate(peaks):
         component = amplitude * hypermet_left_tail(x, position, sigma, r, beta)
         total += component
-        ax.plot(x, component, linestyle="--", linewidth=1.0, label=f"Peak {i + 1} component")
+        # Above the total (zorder), which it coincides with wherever the
+        # peak stands alone and would otherwise hide it.
+        ax.plot(x, component, color=_COMPONENT_COLORS[i], linestyle="--",
+                linewidth=1.5, zorder=3, label=f"Peak {i + 1} component")
 
-    ax.plot(x, total, color=_FIT_COLOR, linewidth=1.8, label="Combined fit (shared FWHM)")
+    ax.plot(x, total, color=_FIT_COLOR, linewidth=3.5, alpha=0.45, zorder=2,
+            label="Combined fit (shared FWHM)")
 
     ax.set_xlabel("Channel")
     ax.set_ylabel("Counts")
@@ -204,10 +217,9 @@ def integration_background_figure():
     ax1.axvspan(*left_bg, color=_REGION_BG_COLOR, alpha=0.25)
     ax1.axvspan(*right_bg, color=_REGION_BG_COLOR, alpha=0.25)
     ax1.axvspan(*fit_region, color=_REGION_FIT_COLOR, alpha=0.10)
-    ax1.set_title("With background regions")
     ax1.set_xlabel("Channel")
     ax1.set_ylabel("Counts")
-    ax1.legend(loc="upper left", fontsize=7)
+    _title_over_legend(ax1, "With background regions", fontsize=8)
 
     ax2 = fig.add_subplot(122, sharey=ax1)
     ax2.step(x, gross_noisy, where="mid", color=_DATA_COLOR, linewidth=1.0, label="Gross (data)")
@@ -216,101 +228,442 @@ def integration_background_figure():
         color=_FIT_COLOR, alpha=0.25, label="Gross area",
     )
     ax2.axvspan(*fit_region, color=_REGION_FIT_COLOR, alpha=0.10)
-    ax2.set_title("Without background regions")
     ax2.set_xlabel("Channel")
-    ax2.legend(loc="upper left", fontsize=7)
+    _title_over_legend(ax2, "Without background regions", fontsize=8)
 
     fig.suptitle("Integration: with vs. without background subtraction")
-    fig.tight_layout(rect=(0, 0, 1, 0.92))
-    return _figure_to_png_bytes(fig)
-
-
-def calibration_curve_figure():
-    """Linear vs. quadratic calibration through the same 5 points, with
-    a residuals panel -- deliberately exaggerated curvature (real
-    detectors are usually far more linear than this) so the difference
-    is visually obvious rather than realistically subtle."""
-    channels = np.array([120.0, 340.0, 610.0, 890.0, 1150.0])
-    true_energies = 0.95 * channels + 0.00035 * channels ** 2 + np.array(
-        [3.0, -2.0, 4.0, -3.0, 2.0]
-    )
-
-    lin_b, lin_a = np.polyfit(channels, true_energies, 1)
-    quad_c, quad_b, quad_a = np.polyfit(channels, true_energies, 2)
-    linear_cal = Calibration(kind="linear", a=lin_a, b=lin_b)
-    quadratic_cal = Calibration(kind="quadratic", a=quad_a, b=quad_b, c=quad_c)
-
-    x = np.linspace(0, 1300, 300)
-    fig = Figure(figsize=(7.5, 5.0), dpi=110)
-    ax_curve = fig.add_subplot(211)
-    ax_resid = fig.add_subplot(212, sharex=ax_curve)
-
-    ax_curve.scatter(channels, true_energies, color="black", zorder=3, label="Calibration points")
-    ax_curve.plot(x, linear_cal.apply(x), color=_DATA_COLOR, label="Linear fit")
-    ax_curve.plot(x, quadratic_cal.apply(x), color=_FIT_COLOR, linestyle="--", label="Quadratic fit")
-    ax_curve.set_ylabel("Energy (keV)")
-    ax_curve.set_title("Calibration curve: channel -> energy")
-    ax_curve.legend(loc="upper left", fontsize=8)
-
-    lin_resid = true_energies - linear_cal.apply(channels)
-    quad_resid = true_energies - quadratic_cal.apply(channels)
-    ax_resid.axhline(0, color="gray", linewidth=0.8)
-    ax_resid.scatter(channels, lin_resid, color=_DATA_COLOR, label="Linear residuals")
-    ax_resid.scatter(channels, quad_resid, color=_FIT_COLOR, marker="x", label="Quadratic residuals")
-    ax_resid.set_xlabel("Channel")
-    ax_resid.set_ylabel("Residual (keV)")
-    ymin, ymax = ax_resid.get_ylim()
-    ax_resid.set_ylim(ymin, ymax + 0.4 * (ymax - ymin))
-    ax_resid.legend(loc="upper right", fontsize=7)
-
     fig.tight_layout()
     return _figure_to_png_bytes(fig)
 
 
-def matrix_projection_cut_figure():
-    """A small schematic 2D coincidence matrix with a cut (orange) and
-    background (purple) band marked on one axis, alongside the full 1D
-    projection those bands are marked on -- the reference figure for the
-    "2D matrices, projections, and cuts" section. Same region colors as
-    anatomy_of_a_fit_figure's R/B marks (_REGION_FIT_COLOR /
-    _REGION_BG_COLOR), reused here for the analogous cut/background
-    concept."""
-    rng = np.random.default_rng(1)
-    size = 60
-    matrix = rng.poisson(3.0, size=(size, size)).astype(float)
-    # A diagonal ridge of coincidence counts, the kind of structure a
-    # real gamma-gamma matrix shows for genuinely correlated peaks.
-    for i in range(size):
-        j = min(size - 1, i + 5)
-        matrix[i, :] += 40 * np.exp(-((np.arange(size) - j) ** 2) / 8.0)
+def _calibration_example():
+    """Seven Eu-152 lines in an HPGe spectrum at 0.35 keV per channel, with
+    a quadratic term that bends the scale by a few tenths of a keV over the
+    range, and centroids known to 0.05-0.15 channel. Both fits are the
+    app's own weighted ones (calibration.from_points)."""
+    energies = np.array([121.78, 344.28, 443.96, 778.90, 964.06, 1112.08, 1408.01])
+    sigma_ch = np.array([0.05, 0.06, 0.15, 0.08, 0.10, 0.10, 0.08])
+    a, b, c = 0.40, 0.3500, 1.6e-7
+    true_channels = (-b + np.sqrt(b * b - 4.0 * c * (a - energies))) / (2.0 * c)
+    channels = true_channels + np.random.default_rng(3).normal(0.0, sigma_ch)
+    linear = from_points(channels, energies, channel_errors=sigma_ch)
+    quadratic = from_points(channels, energies, quadratic=True, channel_errors=sigma_ch)
+    return {"channels": channels, "energies": energies, "linear": linear,
+            "quadratic": quadratic,
+            # the residual strip's bar: the centroid's error in keV
+            "errors_kev": sigma_ch * (linear.b + 2.0 * linear.c * channels)}
 
-    fig = Figure(figsize=(8.0, 4.2), dpi=110)
-    ax_matrix = fig.add_subplot(121)
-    ax_matrix.imshow(matrix, origin="lower", cmap="viridis", aspect="auto")
-    cut_lo, cut_hi = 20, 30
-    bg_lo, bg_hi = 40, 46
-    ax_matrix.axvspan(cut_lo, cut_hi, color=_REGION_FIT_COLOR, alpha=0.35)
-    ax_matrix.axvspan(bg_lo, bg_hi, color=_REGION_BG_COLOR, alpha=0.35)
+
+def calibration_curve_figure():
+    """Linear vs. quadratic calibration through the same points, with a
+    residuals panel. The non-linearity is a realistic one for HPGe, a few
+    tenths of a keV: invisible on the curve itself, plain in the residuals
+    against their error bars, which is what the panel is for."""
+    ex = _calibration_example()
+    channels, energies = ex["channels"], ex["energies"]
+    x = np.linspace(0, 4200, 300)
+
+    fig = Figure(figsize=(7.5, 5.4), dpi=110)
+    grid = fig.add_gridspec(2, 1, height_ratios=(1, 1.15))
+    ax_curve = fig.add_subplot(grid[0])
+    ax_resid = fig.add_subplot(grid[1], sharex=ax_curve)
+
+    ax_curve.plot(x, ex["linear"].apply(x), color=_DATA_COLOR, linewidth=3.0,
+                  alpha=0.5, label="Linear fit")
+    ax_curve.plot(x, ex["quadratic"].apply(x), color=_FIT_COLOR, linestyle="--",
+                  linewidth=1.3, label="Quadratic fit (on top of it at this scale)")
+    ax_curve.scatter(channels, energies, color="black", s=22, zorder=3,
+                     label="Calibration points")
+    ax_curve.set_ylabel("Energy (keV)")
+    ax_curve.set_title("Calibration curve: channel -> energy")
+    ax_curve.legend(loc="upper left", fontsize=8)
+
+    ax_resid.axhline(0, color="gray", linewidth=0.8)
+    for fit, color, marker, label in (
+            ("linear", _DATA_COLOR, "o", "Linear residuals"),
+            ("quadratic", _FIT_COLOR, "s", "Quadratic residuals")):
+        ax_resid.errorbar(channels, energies - ex[fit].apply(channels),
+                          yerr=ex["errors_kev"], fmt=marker, color=color, ms=5,
+                          capsize=3, linewidth=1.2, label=label)
+    ax_resid.set_xlabel("Channel")
+    ax_resid.set_ylabel("Residual (keV)")
+    ymin, ymax = ax_resid.get_ylim()
+    ax_resid.set_ylim(ymin, ymax + 0.25 * (ymax - ymin))
+    ax_resid.legend(loc="upper center", fontsize=8, ncol=2)
+
+    fig.align_ylabels()
+    fig.tight_layout()
+    return _figure_to_png_bytes(fig)
+
+
+def _matrix_example():
+    """A synthetic γγ matrix [y][x] and the cut of it the figure shows.
+
+    Built from what one detector does with one gamma ray: a full-energy
+    peak, or a Compton continuum below its edge. A cascade (E1, E2) is
+    then the product of the two detectors' responses, either way round,
+    which by itself gives the spots at (E1, E2) and (E2, E1) and the
+    ridges through them. E3 is in coincidence with a gamma ray above the
+    range, of which only the Compton continuum shows, so that continuum
+    lies under E1 and E3 shows up in E1's gate until the background region
+    takes it out. On top: chance pairs of a continuum falling with energy.
+    """
+    from matrix_cut import compute_cut, compute_projection
+
+    size, kev_per_channel, sigma = 200, 8.0, 2.2
+    e1, e2, e3 = 85, 145, 115
+    ch = np.arange(size, dtype=float)
+
+    def compton(channel):
+        ratio = 2.0 * channel * kev_per_channel / 511.0
+        edge = channel * ratio / (1.0 + ratio)
+        shape = 1.0 / (1.0 + np.exp((ch - edge) / 2.0))
+        return shape / shape.sum()
+
+    def response(channel):
+        peak = np.exp(-0.5 * ((ch - channel) / sigma) ** 2)
+        return 0.35 * peak / peak.sum() + 0.65 * compton(channel)
+
+    r1, r2, r3 = (response(c) for c in (e1, e2, e3))
+    above_range = compton(300)
+    falling = np.exp(-ch / 60.0)
+    falling /= falling.sum()
+
+    expected = 3.0e4 * (np.outer(r1, r2) + np.outer(r2, r1))
+    expected += 4.0e4 * (np.outer(r3, above_range) + np.outer(above_range, r3))
+    expected += 6.0e4 * np.outer(falling, falling)
+    matrix = np.random.default_rng(1).poisson(expected).astype(float)
+
+    gate, background = (e1 - 5, e1 + 5), (e1 + 9, e1 + 19)
+    return {"matrix": matrix, "e1": e1, "e2": e2, "e3": e3,
+            "gate": gate, "background": background,
+            "projection": compute_projection(matrix, "x"),
+            "gated": compute_cut(matrix, "x", gate, []),
+            "net": compute_cut(matrix, "x", gate, [background])}
+
+
+def matrix_projection_cut_figure():
+    """A coincidence matrix with a cascade's two spots and their ridges, the
+    X projection with a gate (orange) and a background band (purple), and
+    the gated spectrum, in which the coincident line stands alone -- the
+    reference figure for the "2D matrices, projections, and cuts" section.
+    Same region colors as anatomy_of_a_fit_figure's R/B marks
+    (_REGION_FIT_COLOR / _REGION_BG_COLOR), reused here for the analogous
+    cut/background concept."""
+    from matplotlib.colors import LogNorm
+
+    ex = _matrix_example()
+    e1, e2, e3 = ex["e1"], ex["e2"], ex["e3"]
+    matrix = ex["matrix"]
+    channels = np.arange(matrix.shape[0])
+
+    fig = Figure(figsize=(8.2, 5.0), dpi=110)
+    grid = fig.add_gridspec(2, 2, width_ratios=(1.15, 1))
+    ax_matrix = fig.add_subplot(grid[:, 0])
+    ax_proj = fig.add_subplot(grid[0, 1])
+    ax_gated = fig.add_subplot(grid[1, 1])
+
+    ax_matrix.imshow(np.maximum(matrix, 0.5), origin="lower", cmap="viridis",
+                     norm=LogNorm(0.5, matrix.max()), aspect="equal",
+                     interpolation="nearest")
+    for (lo, hi), color in ((ex["gate"], _REGION_FIT_COLOR),
+                            (ex["background"], "#d9b3ff")):
+        for edge in (lo - 0.5, hi + 0.5):
+            ax_matrix.axvline(edge, color=color, linewidth=1.3)
+    for x, y, label, dx in ((e1, e2, "(E1, E2)", 38), (e2, e1, "(E2, E1)", 12)):
+        ax_matrix.annotate(label, xy=(x + 3, y + 3), xytext=(x + dx, y + 16),
+                           color="white", fontsize=9,
+                           arrowprops=dict(arrowstyle="-", color="white", lw=0.8))
+    ax_matrix.text(e3 + 6, matrix.shape[0] - 5, "E3: ridges only", color="white",
+                   fontsize=9, ha="left", va="top")
     ax_matrix.set_xlabel("X channel")
     ax_matrix.set_ylabel("Y channel")
-    ax_matrix.set_title("2D matrix")
+    ax_matrix.set_title("Matrix (log color scale)", fontsize=10)
 
-    projection = matrix.sum(axis=0)
-    ax_proj = fig.add_subplot(122)
-    ax_proj.step(np.arange(size), projection, where="mid", color=_DATA_COLOR, linewidth=1.0)
-    ax_proj.axvspan(cut_lo, cut_hi, color=_REGION_FIT_COLOR, alpha=0.25)
-    ax_proj.axvspan(bg_lo, bg_hi, color=_REGION_BG_COLOR, alpha=0.25)
+    def name_lines(ax, spectrum, lines):
+        for at, label in lines:
+            top = spectrum[at - 3:at + 4].max()
+            ax.annotate(label, xy=(at, top), xytext=(0, 3),
+                        textcoords="offset points", ha="center", fontsize=8)
+
+    ax_proj.axvspan(ex["gate"][0] - 0.5, ex["gate"][1] + 0.5,
+                    color=_REGION_FIT_COLOR, alpha=0.35, lw=0)
+    ax_proj.axvspan(ex["background"][0] - 0.5, ex["background"][1] + 0.5,
+                    color=_REGION_BG_COLOR, alpha=0.25, lw=0)
+    ax_proj.step(channels, ex["projection"], where="mid", color=_DATA_COLOR, linewidth=1.0)
+    name_lines(ax_proj, ex["projection"], ((e1, "E1"), (e2, "E2"), (e3, "E3")))
+    ax_proj.set_ylim(0, 1.15 * ex["projection"].max())
     ax_proj.set_xlabel("X channel")
     ax_proj.set_ylabel("Counts")
-    ax_proj.set_title("X projection")
+    ax_proj.set_title("X projection: every line", fontsize=10)
 
-    fig.text(
-        0.5, 0.01,
-        "orange = cut region (the gate)   purple = background region -- "
-        "summing along Y gives the projection shown on the right",
-        ha="center", va="bottom", fontsize=8,
-    )
-    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    ax_gated.axhline(0, color="gray", linewidth=0.8)
+    ax_gated.step(channels, ex["gated"], where="mid", color="0.65", linewidth=1.0,
+                  label="gate on E1 alone")
+    ax_gated.step(channels, ex["net"], where="mid", color=_DATA_COLOR, linewidth=1.2,
+                  label="minus background")
+    name_lines(ax_gated, ex["gated"], ((e2, "E2"), (e3, "E3")))
+    ax_gated.set_ylim(top=1.15 * ex["gated"].max())
+    ax_gated.set_xlabel("Y channel")
+    ax_gated.set_ylabel("Counts")
+    ax_gated.set_title("Gated spectrum: E1's partner, E2", fontsize=10)
+    ax_gated.legend(loc="upper left", fontsize=8)
+
+    fig.text(0.5, 0.012,
+             "orange = cut region (the gate on E1)     purple = background region",
+             ha="center", va="bottom", fontsize=8)
+    fig.tight_layout(rect=(0, 0.035, 1, 1))
+    return _figure_to_png_bytes(fig)
+
+
+# --- list-mode sorting and Align (7.4.3) -------------------------------
+#
+# The modules whose arithmetic these show are imported inside the functions:
+# gain_match and spectrum_align's search reach scipy, and main_window imports
+# this module at start-up (tests/test_startup_imports.py).
+
+
+def _time_window_example():
+    """A Δt spectrum on 10 ns ticks over +-2 us, with the windows step 4
+    places by default on it and their weight."""
+    from listmode_sort import dt_histogram, window_mask, window_weight
+    from time_window_dialog import default_windows
+
+    granularity_ps, max_dt_ps = 10_000, 2_000_000
+    rng = np.random.default_rng(5)
+    k = max_dt_ps // granularity_ps
+    true_dt = rng.normal(0.0, 5_000.0, 6000)
+    random_dt = rng.integers(-k, k + 1, 25 * (2 * k + 1)) * granularity_ps
+    dt = np.concatenate([np.rint(true_dt / granularity_ps).astype(np.int64)
+                         * granularity_ps, random_dt])
+    centres, counts = dt_histogram(dt, granularity_ps, max_dt_ps)
+    prompt, randoms = default_windows(centres, counts, granularity_ps, max_dt_ps)
+    w, n_prompt, n_random = window_weight(prompt, randoms, granularity_ps, max_dt_ps)
+    return {"granularity_ps": granularity_ps, "max_dt_ps": max_dt_ps,
+            "centres": centres, "counts": counts, "prompt": prompt,
+            "randoms": randoms, "w": w, "n_prompt": n_prompt, "n_random": n_random,
+            "prompt_pairs": int(window_mask(dt, [prompt], granularity_ps).sum()),
+            "random_pairs": int(window_mask(dt, randoms, granularity_ps).sum())}
+
+
+def time_windows_figure():
+    """The Δt spectrum with the default prompt and random windows, over the
+    whole pairing range and around the prompt peak, and the weight w."""
+    ex = _time_window_example()
+    half = ex["granularity_ps"] / 2
+    ns = 1e-3
+    level = ex["random_pairs"] / ex["n_random"]
+
+    fig = Figure(figsize=(8.2, 4.4), dpi=110)
+    grid = fig.add_gridspec(1, 2, width_ratios=(1.7, 1))
+    ax_all = fig.add_subplot(grid[0])
+    ax_zoom = fig.add_subplot(grid[1], sharey=ax_all)
+    for ax in (ax_all, ax_zoom):
+        lo, hi = ex["prompt"]
+        ax.axvspan((lo - half) * ns, (hi + half) * ns, color=_FIT_COLOR, alpha=0.25,
+                   lw=0, label=f"prompt window: {ex['n_prompt']} bins")
+        for i, (lo, hi) in enumerate(ex["randoms"]):
+            ax.axvspan((lo - half) * ns, (hi + half) * ns, color=_DATA_COLOR,
+                       alpha=0.18, lw=0, label=None if i else
+                       f"random windows: {ex['n_random']} bins together")
+        ax.step(ex["centres"] * ns, ex["counts"], where="mid", color="0.25",
+                linewidth=0.9 if ax is ax_all else 1.4)
+        ax.axhline(level, color=_REGION_FIT_COLOR, linestyle="--", linewidth=1.6,
+                   label="random level, from the random windows")
+        ax.set_xlabel("Δt = t(CH1) - t(CH0) (ns)")
+    ax_all.set_yscale("log")
+    ax_all.set_ylim(5, 2e5)
+    ax_all.set_xlim(-2050, 2050)
+    ax_all.set_xticks((-2000, -1000, -500, 0, 500, 1000, 2000))
+    ax_all.set_ylabel("Pairs per 10 ns bin")
+    ax_all.set_title("The whole pairing range", fontsize=10)
+    ax_zoom.set_xlim(-65, 65)
+    ax_zoom.tick_params(labelleft=False)
+    ax_zoom.set_title("Around the prompt peak", fontsize=10)
+
+    handles, labels = ax_all.get_legend_handles_labels()
+    ax_all.legend(handles, labels, loc="upper left", fontsize=8, title_fontsize=9,
+                  title=f"w = {ex['n_prompt']} / {ex['n_random']}"
+                        f" = {ex['w']:.4f}", alignment="left")
+    ax_zoom.text(0.5, 0.965,
+                 f"prompt window P: {ex['prompt_pairs']:,} pairs\n"
+                 f"random part w·R: {ex['w'] * ex['random_pairs']:.0f} pairs",
+                 transform=ax_zoom.transAxes, ha="center", va="top", fontsize=8)
+    fig.tight_layout()
+    return _figure_to_png_bytes(fig)
+
+
+def _gain_match_example():
+    """Two LaBr3 detectors' singles of a calibration source and the map
+    gain_match.fit_gain puts through their line pairs. The pairs are drawn
+    with the centroid errors the fit is told, instead of fitting sixteen
+    peaks each time the page is built."""
+    from gain_match import DEFAULT_NCHAN, GainPair, fit_gain
+    from gain_match_dialog import pair_range
+
+    rng = np.random.default_rng(12)
+    nchan = DEFAULT_NCHAN
+    ch1_lines = np.array([1150.0, 2280.0, 3190.0, 4080.0, 7050.0, 8700.0, 10000.0])
+    areas = np.array([9.0, 4.0, 10.0, 2.5, 5.0, 4.5, 4.0]) * 2.0e4
+
+    def true_map(c):
+        return -90.0 + 1.10 * c + 5.0e-6 * c * c
+
+    ch0_lines = true_map(ch1_lines)
+    fwhm0 = 0.031 * np.sqrt(7000.0 * ch0_lines)
+    fwhm1 = fwhm0 / 1.10
+    err0 = err1 = np.array([1.2, 1.8, 1.5, 3.0, 2.8, 3.2, 3.6])
+    pairs = [GainPair(ch1=float(c1), ch1_err=float(s1), ch0=float(c0), ch0_err=float(s0),
+                      fwhm1=float(w1), fwhm0=float(w0))
+             for c1, s1, c0, s0, w1, w0 in zip(
+                 ch1_lines + rng.normal(0.0, err1), err1,
+                 ch0_lines + rng.normal(0.0, err0), err0, fwhm1, fwhm0)]
+    gain = fit_gain(pairs, order=2, nchan=nchan)
+
+    channel = np.arange(nchan, dtype=float)
+
+    def singles(lines, widths, scale):
+        expected = scale * 60.0 * np.exp(-channel / 3500.0)
+        for at, width, area in zip(lines, widths, areas):
+            s = width / FWHM_FACTOR
+            expected += (scale * area / (s * np.sqrt(2 * np.pi))
+                         * np.exp(-0.5 * ((channel - at) / s) ** 2))
+        return rng.poisson(expected)
+
+    ch0 = singles(ch0_lines, fwhm0, 1.0)
+    ch1 = singles(ch1_lines, fwhm1, 0.8)
+    return {"pairs": pairs, "gain": gain, "linear": fit_gain(pairs, order=1, nchan=nchan),
+            "covered": pair_range(pairs), "nchan": nchan, "ch0": ch0, "ch1": ch1,
+            "ch1_mapped": gain.map_histogram(ch1)[0]}
+
+
+def gain_match_figure():
+    """CH0 with CH1 laid over it before and after the gain match, the pairs'
+    residuals, and the map over the whole ADC range with the extrapolated
+    part shaded -- the panels of step 3."""
+    ex = _gain_match_example()
+    gain, linear, pairs, nchan = ex["gain"], ex["linear"], ex["pairs"], ex["nchan"]
+    lo, hi = ex["covered"]
+    x = np.arange(nchan, dtype=float)
+
+    fig = Figure(figsize=(8.2, 6.4), dpi=110)
+    # Fixed margins rather than tight_layout, which spaces every row alike:
+    # the two singles panels belong together.
+    singles = fig.add_gridspec(2, 1, left=0.1, right=0.98, top=0.955, bottom=0.53,
+                               hspace=0.08)
+    fit = fig.add_gridspec(1, 2, left=0.1, right=0.98, top=0.42, bottom=0.08,
+                           wspace=0.26)
+    ax_raw = fig.add_subplot(singles[0])
+    ax_over = fig.add_subplot(singles[1], sharex=ax_raw, sharey=ax_raw)
+    ax_map = fig.add_subplot(fit[0])
+    ax_res = fig.add_subplot(fit[1])
+
+    bins = 16
+    centres = x.reshape(-1, bins).mean(axis=1)
+
+    def draw(ax, counts, color, label):
+        ax.plot(centres, counts.reshape(-1, bins).sum(axis=1), color=color,
+                linewidth=1.1, label=label)
+
+    draw(ax_raw, ex["ch0"], _DATA_COLOR, "CH0")
+    draw(ax_raw, ex["ch1"], _REGION_FIT_COLOR, "CH1, own channels")
+    draw(ax_over, ex["ch0"], _DATA_COLOR, "CH0")
+    draw(ax_over, ex["ch1_mapped"], _REGION_FIT_COLOR, "CH1, gain-matched")
+    ax_raw.set_yscale("log")
+    ax_raw.set_xlim(0, 13000)
+    ax_raw.set_ylim(20, None)
+    ax_raw.set_title("Singles before and after the gain match", fontsize=10)
+    ax_raw.tick_params(labelbottom=False)
+    ax_over.set_xlabel("Channel (lower panel: CH0's scale)")
+    for ax in (ax_raw, ax_over):
+        ax.set_ylabel("Counts")
+        ax.legend(loc="upper right", fontsize=8, ncol=2)
+
+    inside = (x >= lo) & (x <= hi)
+    ax_map.plot(x[inside], gain.map(x[inside]), color=_DATA_COLOR, linewidth=1.8,
+                label="order 2, pair range")
+    for part in (x < lo, x > hi):
+        ax_map.plot(x[part], gain.map(x[part]), "--", color=_DATA_COLOR, linewidth=1.2)
+    ax_map.axvspan(0, lo, color="gray", alpha=0.2, lw=0)
+    ax_map.axvspan(hi, nchan - 1, color="gray", alpha=0.2, lw=0, label="extrapolated")
+    ax_map.plot(x, linear.map(x), ":", color=_FIT_COLOR, linewidth=1.5,
+                label="order 1, same pairs")
+    ax_map.plot([p.ch1 for p in pairs], [p.ch0 for p in pairs], "o", ms=5,
+                color=_BG_COLOR, label="pairs")
+    ax_map.set_xlim(0, nchan - 1)
+    ax_map.set_xticks(range(0, nchan, 4000))
+    ax_map.set_xlabel("CH1 channel")
+    ax_map.set_ylabel("CH0 channel")
+    ax_map.set_title("The map ch0 = P(ch1)", fontsize=10)
+    ax_map.legend(loc="upper left", fontsize=8)
+    apart = abs(float(gain.map(x[-1]) - linear.map(x[-1])))
+    ax_map.annotate(f"orders 1 and 2\n{round(apart, -1):.0f} ch apart", xy=(x[-1], gain.map(x[-1])),
+                    xytext=(0.965, 0.22), textcoords="axes fraction", ha="right",
+                    va="center", fontsize=8,
+                    arrowprops=dict(arrowstyle="->", color="0.3", lw=0.8))
+
+    ax_res.axhline(0, color="gray", linewidth=0.8)
+    ax_res.errorbar([p.ch1 for p in pairs], gain.residuals,
+                    yerr=[p.ch0_err for p in pairs], fmt="o", ms=5, capsize=3,
+                    color=_BG_COLOR)
+    ax_res.set_xlabel("CH1 channel")
+    ax_res.set_ylabel("ch0 - P(ch1) (channels)")
+    ax_res.set_title("Residuals (bars: CH0's error only)", fontsize=10)
+
+    fig.align_ylabels([ax_raw, ax_over, ax_map])
+    return _figure_to_png_bytes(fig)
+
+
+def _align_example():
+    """Two runs of one detector, the second with its gain 3% low, and the
+    second after Align on the marked line: the line fitted in both
+    (spectrum_align.find_line), g = p_ref / p, and the stretch."""
+    from spectrum_align import find_line, gain_factor, stretch
+
+    rng = np.random.default_rng(7)
+    channel = np.arange(1000, dtype=float)
+    lines, sigma, drift = (500.0, 640.0), 4.0, 0.97
+
+    def run(gain, scale):
+        expected = scale * 60.0 * np.exp(-channel / 700.0)
+        for at, height in zip(lines, (900.0, 600.0)):
+            expected += scale * height * np.exp(
+                -0.5 * ((channel - gain * at) / (gain * sigma)) ** 2)
+        return rng.poisson(expected).astype(float)
+
+    reference, drifted = run(1.0, 1.0), run(drift, 0.7)
+    p_ref = find_line(reference, None, lines[0]).centroid
+    p = find_line(drifted, None, p_ref).centroid
+    g = gain_factor(p_ref, p)
+    aligned, variance, _lost = stretch(drifted, None, None, g)
+    return {"lines": lines, "reference": reference, "drifted": drifted,
+            "aligned": aligned, "aligned_variance": variance,
+            "p_ref": p_ref, "p": p, "g": g}
+
+
+def align_figure():
+    """Two drifted spectra before and after Align Spectra to Peak."""
+    ex = _align_example()
+    fig = Figure(figsize=(8.2, 3.8), dpi=110)
+    ax_before = fig.add_subplot(121)
+    ax_after = fig.add_subplot(122, sharex=ax_before, sharey=ax_before)
+    for ax, other, title in (
+            (ax_before, ex["drifted"], "Before"),
+            (ax_after, ex["aligned"], f"After: run 2 stretched by g = {ex['g']:.3f}")):
+        ax.axvline(ex["p_ref"], color="black", linestyle=":", linewidth=1.0,
+                   label="marked line, active spectrum")
+        ax.step(np.arange(ex["reference"].size), ex["reference"], where="mid",
+                color=_DATA_COLOR, linewidth=1.2, label="run 1 (active)")
+        ax.step(np.arange(other.size), other, where="mid", color=_REGION_FIT_COLOR,
+                linewidth=1.2, label="run 2")
+        ax.set_xlabel("Channel")
+        ax.set_title(title, fontsize=10)
+    ax_before.set_xlim(440, 690)
+    ax_before.set_ylim(0, 1.35 * ex["reference"][440:690].max())
+    ax_before.set_ylabel("Counts")
+    ax_after.tick_params(labelleft=False)
+    ax_before.legend(loc="upper right", fontsize=8)
+    fig.tight_layout()
     return _figure_to_png_bytes(fig)
 
 
