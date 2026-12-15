@@ -380,8 +380,9 @@ lines out of it and out of the strips beside it.</p>
 the click, or nearest the centre of a marked region; the others take the
 one nearest the active spectrum's fitted line. If no peak is found in a
 marked region, its highest bin is used instead, unless that is the region's
-first or last bin: it is then only the flank of a neighbouring line, and
-the region is refused. The active spectrum is searched over the region
+first or last bin: it is then only the flank of a neighbouring line. No
+line is taken there: nothing is aligned if that happens in the active
+spectrum, and another spectrum is skipped. The active spectrum is searched over the region
 exactly as marked. The others are searched over at least &plusmn;2 of their
 own bins around the expected position, so a coarsely binned one is not given
 a window narrower than its bins.</p>
@@ -1048,7 +1049,8 @@ titled from "Sort List-Mode γγ Data — Step 1 of 5: Input" to "Step 5 of 5:
 Sort and Save", each with <b>&lt; Back</b>, <b>Next &gt;</b> and
 <b>Cancel</b>. <b>Back</b> returns to the previous step with what you chose
 there when you last left it with Next; what you changed on the current step
-before pressing Back is not kept, except the file options of step 5.
+before pressing Back is not kept, except the sensitivity and cutoff of step
+3 and the file options of step 5.
 <b>Cancel</b> (or Escape) ends the operation at any step.</li>
 <li><b>Nothing is written to disk before</b> you press <b>Sort and Save</b>
 in step 5, apart from gain coefficients you choose to save in step 3.
@@ -1311,7 +1313,7 @@ unexpected error in <b>Measure and review...</b>, <b>Measure all again</b> or
 message box. Sorting and measuring run behind a progress bar, file by file,
 and step 5 reuses the singles sorted here instead of reading those files for
 them again. Step 5 then sorts each corrected file with both detectors put
-through their straight lines.</p>
+through their straight lines, and CH1 then through the gain match.</p>
 <p>Changing what the measurements were made
 against makes them stale, and Next asks for them again: with <b>This
 run</b>, the ticks of the gain match; with <b>Calibration run</b>, the
@@ -1920,11 +1922,15 @@ sit on background before spending a fit on them. Press it again to hide
 the line. It is a preview only: nothing is fitted, computed or stored, and
 the line disappears the moment the marks change.</p>
 <p><b><kbd>Ctrl+B</kbd> is not affected by the "Fit background"
-checkbox.</b> The preview always shows this same two-point line, whether
+checkbox.</b> The preview shows the same line whether
 that box is ticked or not. The checkbox changes what happens when you
 <i>fit</i>, not what the preview draws -- so the preview tells you where
 the background regions put the line, and nothing about which fitting mode
 you are in.</p>
+<p>The marks do change it. With a fit region marked but no peaks,
+<kbd>Ctrl+I</kbd> is what would run, so the preview shows the line Integration
+fits through every channel of both regions (see "How integration computes
+gross, background, and net" below) instead of the two-point line.</p>
 
 <h2>How certain is the background?</h2>
 <p>The background under a fit is the straight line through the mean
@@ -3219,8 +3225,9 @@ not changed.</p>
 <p><b>The map.</b> It is a polynomial of order 1 or 2,</p>
 <p style="text-align:center"><code>ch0 = P(ch1) = p0 + p1 &middot; ch1 (+ p2 &middot; ch1&sup2;)</code></p>
 <p>fitted to pairs of peaks: the fitted centroids of the same line in the two
-singles spectra, which are taken as raw counts. p1 is the ratio of the two
-gains, p0 comes from the offsets, and p2 allows for
+singles spectra, which are taken as raw counts. At order 1, p1 is the ratio of the two
+gains; at order 2 it is the slope at channel 0, and the ratio changes along
+the range. p0 comes from the offsets, and p2 allows for
 responses that curve differently, as two scintillators' can. The map has to
 rise over the whole ADC range. One that turned over would send two CH1
 channels to one CH0 channel, so it is refused.</p>
@@ -3241,10 +3248,13 @@ peaks.</li>
 include the two strongest peaks, and no other such pairing may explain as
 many. Two pairs fix a straight line exactly, so nothing then confirms
 them.</li>
-<li><b>With five or more pairs</b> the areas are checked too. For a line both
-detectors see, the ratio of the two areas is the ratio of their efficiencies,
-which changes smoothly with energy. A pair that stands out starts
-unticked.</li>
+<li><b>With five or more pairs on the straight line,</b> their areas are
+checked too. For a line both detectors see, the ratio of the two areas is the
+ratio of their efficiencies, which changes smoothly with energy. A pair that
+stands out starts unticked, and a pairing whose areas scatter too much is
+refused. Pairs added under the quadratic are not checked this way, so look at
+their residuals. With a source file, each detector's areas are compared with
+the source's intensities instead.</li>
 </ul>
 <p>Very weak fits are set aside before any of this. In a spectrum with narrow,
 germanium-like lines, one-channel noise spikes in the sparse high-energy tail

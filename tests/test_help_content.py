@@ -949,12 +949,23 @@ def test_kb_says_ctrl_b_is_a_preview_and_needs_only_the_bg_regions():
 
 def test_kb_says_ctrl_b_ignores_the_fit_background_checkbox():
     """The user asked how Ctrl+B differs with "Fit background" on. It does
-    not: toggle_background_preview never reads the checkbox, and the
-    preview always draws the same two-point line. Documenting the
-    non-interaction is the point."""
+    not: toggle_background_preview never reads the checkbox. Documenting the
+    non-interaction is the point. What does change the line is a fit region
+    with no peaks: then it is Integration's."""
+    from fit_mode import FitModeState
+
     text = _rendered_text(build_knowledge_database_html())
     assert "is not affected by the" in text
-    assert "always shows this same two-point line" in text
+    assert "shows the same line whether that box is ticked or not" in text
+    assert "always shows this same two-point line" not in text
+    assert "a fit region marked but no peaks" in text
+    assert "the line Integration fits" in text
+    state = FitModeState()
+    assert not state.preview_is_for_integration()
+    state.fit_region = (10, 20)
+    assert state.preview_is_for_integration()
+    state.peak_positions = [15]
+    assert not state.preview_is_for_integration()
 
 
 def test_kb_describes_what_a_committed_fit_draws():
@@ -2630,6 +2641,47 @@ def test_kb_explains_gain_matching():
     for moved in ("picket", "dithered once rather than twice",
                   "Nothing constrains the curvature"):
         assert moved not in howto, moved
+
+
+def test_kb_says_which_gain_pairs_have_their_areas_checked():
+    """Only the straight-line pairs are: pair_peaks adds the quadratic's
+    pairs after the check. The same bad area refuses the pairing on a
+    straight line and passes unflagged on a pair the quadratic added."""
+    from gain_match import GainPeak, pair_peaks
+
+    def peaks(centroids, areas):
+        return [GainPeak(centroid=c, centroid_err=0.1, fwhm=40.0, area=a,
+                         area_err=a ** 0.5) for c, a in zip(centroids, areas)]
+
+    ch1 = [1000, 1900, 3100, 4600, 6000, 8200, 9900]
+    areas = [1e5] * 6 + [3e2]
+
+    def paired(quadratic):
+        ch0 = [20 + 1.05 * c + quadratic * c * c for c in ch1]
+        return pair_peaks(peaks(ch1, [1e5] * 7), peaks(ch0, areas))
+
+    straight, curved = paired(0.0), paired(3e-6)
+    assert not straight.ok and "efficiency curve" in straight.reason
+    assert curved.ok and len(curved.pairs) == 7
+    assert curved.pairs[-1].included
+
+    section = _section(build_knowledge_database_html(), "Gain matching two detectors")
+    for said in ("With five or more pairs on the straight line",
+                 "scatter too much is refused",
+                 "added under the quadratic are not checked this way",
+                 "compared with the source's intensities",
+                 "the slope at channel 0"):
+        assert said in section, said
+
+
+def test_howto_fix_round_wording():
+    text = _listmode_howto_text()
+    assert "and CH1 then through the gain match" in text
+    assert ("is not kept, except the sensitivity and cutoff of step 3 and the "
+            "file options of step 5") in text
+    align = _section(build_howto_html(), "5. Multiply, Rebin, Normalize, and Align")
+    assert "nothing is aligned if that happens in the active spectrum" in align
+    assert "another spectrum is skipped" in align
 
 
 def test_howto_align_says_which_peak_is_taken():
