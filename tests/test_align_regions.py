@@ -5,10 +5,13 @@ import os
 import tempfile
 
 import numpy as np
+from matplotlib.colors import to_rgb
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QMenu
 
-from channel_axis import ChannelAxis, axis_of, to_channel
+from calibration import Calibration
+from channel_axis import ChannelAxis, axis_of, to_channel, to_index
+from fit_mode import ALIGN_REGION_COLOR
 from main_window import MainWindow
 from spectrum import LoadedSpectrum
 
@@ -113,9 +116,7 @@ def test_stored_regions_are_drawn_as_numbered_bands(qapp):
     main_window._plot_data()
     assert sorted(t.get_text() for t in main_window.axes.texts) == ["1", "2"]
     spans = [p for p in main_window.axes.patches
-             if p.get_facecolor()[:3] == tuple(
-                 __import__("matplotlib.colors").colors.to_rgb(
-                     __import__("fit_mode").ALIGN_REGION_COLOR))]
+             if p.get_facecolor()[:3] == to_rgb(ALIGN_REGION_COLOR)]
     assert len(spans) == 2
 
 
@@ -145,3 +146,39 @@ def test_current_r_region_already_stored_is_not_counted_twice(qapp):
     assert len(regions) == 2
     assert (regions[1].lo, regions[1].hi) == (500.0, 520.0)
     assert len(main_window._alignment_regions) == 1
+
+
+def _bands(main_window):
+    return [p for p in main_window.axes.patches
+            if p.get_facecolor()[:3] == to_rgb(ALIGN_REGION_COLOR)]
+
+
+def test_stored_regions_survive_reset_marks_and_closing_a_spectrum(qapp):
+    main_window, active = _window()
+    other = _add(main_window, "other.txt")
+    _mark(main_window, 100.0, 120.0)
+    main_window.add_alignment_region_action.trigger()
+    before = list(main_window._alignment_regions)
+    main_window.fit_controller.reset_marks()
+    main_window._remove_spectrum(other.path)
+    main_window._plot_data()
+    assert main_window._alignment_regions == before
+    assert len(_bands(main_window)) == 1
+    assert [t.get_text() for t in main_window.axes.texts] == ["1"]
+
+
+def test_band_extent_follows_calibration_display_units(qapp):
+    main_window, active = _window()
+    _mark(main_window, 100.0, 120.0)
+    main_window.add_alignment_region_action.trigger()
+    main_window._apply_calibration_change(Calibration(kind="linear", a=1.0, b=2.0), True)
+    main_window._plot_data()
+    (region,) = main_window._alignment_regions
+    axis = axis_of(active)
+    expected = sorted(main_window.channel_to_display(to_index(axis, c))
+                      for c in (region.lo, region.hi))
+    (band,) = _bands(main_window)
+    x0 = band.get_x()
+    got = sorted((x0, x0 + band.get_width()))
+    assert np.allclose(got, expected)
+    assert expected[0] == 1.0 + 2.0 * region.lo
