@@ -4,6 +4,90 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## Unreleased -- 7.4.3
+
+Fixes from the two 2026-12-14 audits of 7.4.2 (the code and the Help
+pages). Fits of multiplied or normalized spectra report correct errors,
+and Align refuses a runaway line fit instead of using it.
+Tests: 3061 (was 2919).
+
+### Fixed -- numbers that move
+
+- **Fit errors on a multiplied or normalized spectrum.** The fit never
+  let a channel's variance fall below 1, which is one count only in an
+  unscaled spectrum. That floor now scales with the spectrum (factor
+  squared), up as well as down. At a factor of 0.01 the area errors were
+  about four times too large (pull width 0.27, reduced chi-squared 0.02;
+  now 0.91 and 0.97). Spectra scaled up with empty channels change too.
+  This applies to every fit, automatic calibration and Align, and to
+  Integration's background line. Spectra of plain counts fit exactly as
+  before.
+- **Efficiency-corrected spectra** use one count divided by the
+  efficiency squared, channel by channel. With a background of 0.3
+  counts per channel and an efficiency of 0.01, reduced chi-squared was
+  1412 and is now 0.68, as on the raw spectrum. Channels the correction
+  sets to zero (below 50 keV) are left out of fits, Integration and the
+  peak search; a background region wholly inside them is refused with the
+  reason. A line just above 50 keV therefore needs its background marked
+  above 50 keV.
+- **Add and Subtract** take the larger of the two spectra's floors.
+- **Align Spectra to Peak refuses a fit that does not describe the
+  peak** (moved by more than half the found width, or more than twice as
+  wide). On a LaBr Eu-152 spectrum a runaway fit at channel 2858 had
+  given a factor wrong by 1.1% without a note. A spectrum is now skipped,
+  with the reason, when its factor is outside 0.8-1.25 or its line's
+  width does not match the active one (ratio outside 0.67-1.5). A much
+  more coarsely binned spectrum can be skipped for that reason.
+- **The peak search uses a spectrum's propagated variance**, so automatic
+  calibration finds the same peaks after Multiply. A LaBr spectrum gave 8
+  peaks as counts but 3 at x0.01 and 305 at x10; it now gives 8 in each
+  case. The automatic background windows use the variance as well: on a
+  x10 copy they had moved for most lines, shifting areas by 1.8 standard
+  deviations in the median.
+- **Automatic fits of matrix cuts give different areas from 7.4.2**,
+  because they use the same windows: on cuts of two real matrices by
+  about one standard deviation in the median and sometimes several. The
+  automatic compression can change too. Peaks of known area put into
+  those cuts come out closer to the truth than before (median pull -0.90
+  -> -0.41 and -1.55 -> -1.18). Added or subtracted spectra can change in
+  the same way. Fits with marks you set yourself are not affected.
+- **Rebin no longer moves the energy axis of the other open spectra.** It
+  rescaled the calibration all spectra share; it now gives the rebinned
+  spectrum its own channel axis. Reload puts the file's axis back. Fits
+  saved in 7.4.2 on a rebinned spectrum load at the wrong channels in
+  7.4.3, because their file does not say that it was rebinned.
+- **A .txt file that starts with a byte-order mark** (as some Windows
+  editors write) lost its first count, shifting every channel by one.
+
+### Changed
+
+- **A marked region is now the fit region when aligning.** Crowded lines
+  that could not be aligned before can be: 4 of 5 such lines in a test
+  HPGe Eu-152 spectrum. Background regions (B) are used when marked.
+- **Align's message shows each factor with its uncertainty**, for example
+  x1.0123(4).
+- **Plain .txt spectra.** Skipped text lines are now counted in the status
+  bar (lines starting with # are comments). A decimal value or several
+  numbers on one line is refused, naming the line: such lines used to be
+  skipped, which shifted every later channel.
+- **Saving a rebinned spectrum or a cut** says that the file does not hold
+  the channel scale, so the present calibration will not fit it when it
+  is opened again.
+- **Add and Subtract refuse a rebinned spectrum together with one that was
+  recorded at that binning**, because the second one's channel scale is
+  unknown. The message gives two ways round it.
+
+### Help
+
+- How to and the Knowledge Database were corrected throughout: what the
+  tail fraction r means, coincidence matrices and gate background, Rebin,
+  Load Fits, the checkboxes, the shortcut tables and the .txt rules.
+- New Knowledge Database sections on aligning spectra and on gain
+  matching two detectors.
+- Three new figures (alignment, gain matching, time windows). The matrix
+  and calibration figures were redrawn, and the pages follow a dark
+  browser theme.
+
 ## [7.4.2] - 2026-12-14
 
 New Operations > Align Spectra to Peak and Undo Alignment for gain drift
