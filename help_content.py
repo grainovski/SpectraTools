@@ -304,6 +304,13 @@ spectrum with fractional counts (a scaled, added or subtracted spectrum,
 or a matrix cut) is saved to .txt and .spk rounded to the nearest whole
 count, because those formats hold whole counts only; .spe keeps the values
 as they are, and they are rounded when the file is loaded again.</p>
+<p>All three formats hold one count per bin and <b>no channel scale</b>. A
+spectrum whose bins are not one channel wide -- rebinned, cut from a ROOT or
+rebinned matrix, or read from a coarsely binned ROOT histogram -- therefore
+reopens at one channel per bin, and an energy calibration that was right for
+it does not fit the reopened file. Saving such a spectrum says so, and gives
+the bin width and the channel of bin 0. To keep the scale, save the
+spectrum before rebinning it, and rebin after opening it.</p>
 
 <h3>4. Calibrating the energy axis</h3>
 <p><b>Operations &gt; Calibration...</b> (<kbd>Ctrl+L</kbd>) opens a
@@ -359,7 +366,9 @@ reducing the active spectrum's number of bins. The rebinned spectrum
 keeps its place on the channel scale (each new bin sits at the centre of
 the channels it sums, as in a matrix cut), so the calibration, shared by
 every loaded spectrum, is left as it is and still reads right for all of
-them. The spectrum's fits and marks are cleared. <b>Normalize
+them. A saved file holds no channel scale, so a rebinned spectrum loses
+its place when it is saved and opened again (see "3. Saving a spectrum").
+The spectrum's fits and marks are cleared. <b>Normalize
 Spectra</b> (<kbd>Ctrl+N</kbd>) needs a reference point marked first --
 hold <kbd>R</kbd> and click once for a single channel, or twice for a
 region -- then scales every <i>visible</i> spectrum (at least two must
@@ -453,7 +462,14 @@ loaded spectra, Spectrum A and Spectrum B, plus a factor (defaulting to
 scaled by the factor -- added alongside the originals, which are left
 untouched. Both spectra must have the same number of channels; picking a
 mismatched pair shows an error naming both channel counts instead of
-proceeding. Subtracting can produce negative channel counts in the
+proceeding. They must also be on the same channel scale: a spectrum rebinned
+by 4 is not combined with one read from a file, even when both have 4096
+bins, because the file does not say how wide its bins are. The message gives
+the scale of each. There are two ways to go on: rebin full-resolution runs
+by the same factor and combine those; or, if you know that both spectra
+cover the same range, save the rebinned one, open that file and combine it
+instead, since it then opens at one channel per bin like the other.
+Subtracting can produce negative channel counts in the
 result -- this is expected, not an error. The result is not rounded:
 rounding would turn most small scaled values into zero, so a background
 scaled by 0.4 and subtracted at one count per channel would leave about 29%
@@ -2272,10 +2288,12 @@ number of standard deviations above the continuum around it, measured
 as its prominence divided by the square root of that continuum, so the
 same sensitivity means the same thing in a weak spectrum and a strong
 one. A spectrum that carries its own variance (a matrix cut, an
-Add/Subtract result, or one scaled by Multiply or Normalize) is divided
+Add/Subtract result, an efficiency-corrected copy, or one scaled by
+Multiply or Normalize) is divided
 by the square root of that variance at the continuum instead, smoothed
 the same way and floored as the fit floors it (one count in the
-spectrum's own units: f&sup2; for a spectrum scaled by f), so a scaled
+spectrum's own units, see "Why a cut's uncertainty is not &radic;N":
+f&sup2; for a spectrum scaled by f), so a scaled
 spectrum finds the peaks its counts do.
 A peak too close to the end of the spectrum for a background window on
 both sides is skipped rather than fitted against nothing.</p>
@@ -3064,7 +3082,9 @@ alone predicts. Positions and areas are not biased by it.</li>
 16k spectrum -- cannot be added or subtracted, because their bins do not
 line up. <b>Rebin</b> on a coarse spectrum widens its bins on the same
 channel scale and leaves the calibration alone. <b>Save Spectrum</b>
-writes counts only, so a saved cut reopens one bin per channel. A ROOT
+writes counts only, so a saved cut or rebinned spectrum reopens at one
+channel per bin, and the calibration that was right for it no longer is; the
+save says so and gives the axis that is lost. A ROOT
 axis is a channel scale, not an energy calibration, so it is never
 switched on as one; a histogram already binned in keV shows keV numbers as
 its channels. For bins narrower than one unit -- the usual keV case, where
@@ -3164,8 +3184,15 @@ spectrum has no variance yet). Align Spectra shares it out among the new
 channels as it shares the counts (see "Aligning spectra" below).</p>
 <p>A fit never lets a channel's variance fall below one count in the
 spectrum's own units: 1 for raw counts, and f&sup2; after Multiply or
-Normalize by f. Without such a floor an empty channel would carry an
-unlimited weight. Because the floor scales with the spectrum, multiplying
+Normalize by f. In an efficiency-corrected spectrum the floor differs from
+channel to channel: it is the original spectrum's floor divided by the
+square of the efficiency there, since one count is worth 1/efficiency. Rebin
+and Align Spectra give a new channel the average floor of the channels it is
+made from, and a sum or difference takes the larger of the two operands'
+floors, Spectrum B's multiplied by the square of its factor. Channels the
+efficiency correction set to zero hold no measurement: fits and Integration
+leave them out, and the search finds no peak in them. Without such a floor an
+empty channel would carry an unlimited weight. Because the floor scales with the spectrum, multiplying
 by a factor does not change which peaks the peak search finds. With the
 default weights it does not change the relative uncertainties of a fit
 either. With <b>Model weights</b> ticked it can, because those replace the
@@ -3228,6 +3255,9 @@ rather than 0, a line of energy E ends up off by</p>
 <p>channels. With an offset of 20 channels and g = 1.01, a line at twice
 the marked energy is 0.2 channels off. Align on a line near the energies
 you care about.</p>
+<p><b>The error shown with g</b> is statistical only: it combines the fit
+errors of the two centroids, and for lines narrower than about one bin
+(FWHM) it can be too small.</p>
 <p><b>What is refused.</b> A wrong line or a poor fit would stretch the
 whole spectrum wrongly, so the fit must describe the peak it was started
 on: its centroid within 0.5 of the found FWHM, and its width no more than 2

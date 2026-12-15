@@ -105,8 +105,9 @@ def test_multiply_sets_floor_on_spectrum(qapp):
     main_window._apply_multiply(b, 3.0)
     assert b.variance_floor == pytest.approx(9.0)
 
+    # A sum takes the larger of the two (final review of 7.4.3, 4).
     main_window._apply_add(a, b, 1.0)
-    assert main_window.spectra[-1].variance_floor == pytest.approx(1e-4)
+    assert main_window.spectra[-1].variance_floor == pytest.approx(9.0)
     main_window._apply_subtract(b, a, 1.0)
     # A's floor: b, multiplied by 3, now weighs one count at 9.
     assert main_window.spectra[-1].variance_floor == pytest.approx(9.0)
@@ -285,7 +286,7 @@ def test_refit_source_lines_passes_the_floor(monkeypatch):
     assert seen and all(v == pytest.approx(1e-4) for v in seen), seen
 
 
-def test_efficiency_copy_inherits_the_floor(qapp, monkeypatch):
+def test_efficiency_copy_takes_the_floor_of_the_correction(qapp, monkeypatch):
     import efficiency_apply
 
     main_window = MainWindow()
@@ -294,15 +295,19 @@ def test_efficiency_copy_inherits_the_floor(qapp, monkeypatch):
     class Out:
         counts = np.asarray(s.data, dtype=float) * 2.0
         variance = None
+        variance_floor = np.full(len(s.data), 4e-4)     # s's 1e-4 / 0.5**2
         zeroed_nonpositive = 0
         zeroed_nonfinite = 0
 
-    monkeypatch.setattr(efficiency_apply, "apply_efficiency", lambda *a, **k: Out())
+    given = {}
+    monkeypatch.setattr(efficiency_apply, "apply_efficiency",
+                        lambda *a, **k: given.update(k) or Out())
     monkeypatch.setattr(type(main_window), "efficiency_label",
                         staticmethod(lambda spectrum, result: spectrum.path + " eff"))
     main_window.apply_efficiency(s, object())
     assert main_window.spectra[-1] is not s
-    assert main_window.spectra[-1].variance_floor == pytest.approx(1e-4)
+    assert given["variance_floor"] == pytest.approx(1e-4)     # the source's own
+    assert main_window.spectra[-1].variance_floor is Out.variance_floor
 
 
 def test_reload_resets_the_floor(qapp, tmp_path):

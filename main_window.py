@@ -35,8 +35,8 @@ from PySide6.QtWidgets import (
 
 from calibration import turning_point
 from channel_axis import (
-    axis_of, compose, fit_marks_onto_axis, rebinned, same_axis, to_channel, to_index,
-    width_to_channel,
+    axis_of, compose, describe as describe_axis, fit_marks_onto_axis, rebinned, same_axis,
+    to_channel, to_index, width_to_channel,
 )
 from calibration_plot_dialog import CalibrationPlotDialog
 from dialog_utils import close_previous
@@ -71,10 +71,11 @@ from spectrum import (
 )
 from spectrum_align import (
     SEARCH_HALF_WIDTH_FWHM, AlignError, find_line, gain_factor_with_error, stretch,
+    stretched_floor,
 )
 from spectrum_operations import (
-    add, combined_variance, multiply, normalize_factors, rebin, rebinned_variance,
-    reference_value, scaled_floor, scaled_variance, subtract,
+    add, combined_floor, combined_variance, multiply, normalize_factors, rebin, rebinned_variance,
+    rebinned_floor, reference_value, scaled_floor, scaled_variance, subtract,
 )
 from spectrum_files import SPECTRUM_FILTER, load_spectrum_file_with_notes
 from spk_io import save_spk
@@ -101,11 +102,42 @@ def _peaks_in_channels(peaks, axis):
     ]
 
 
-_AXIS_MISMATCH = (
-    "The two spectra are binned differently on the detector's channel scale "
-    "(for example a 1k matrix cut and a 16k spectrum), so their bins do not "
-    "line up and cannot be combined bin by bin."
-)
+def _axis_mismatch_text(spectrum_a, spectrum_b):
+    """Why Add/Subtract refuses two spectra on different channel axes,
+    and what to do instead."""
+    def line(letter, spectrum):
+        axis = describe_axis(axis_of(spectrum)) or "one channel per bin"
+        return f"Spectrum {letter} ({os.path.basename(spectrum.path)}): {axis}."
+
+    return (
+        "The two spectra are binned differently on the detector's channel "
+        "scale, so their bins do not line up and cannot be combined bin by "
+        "bin, even when they have the same number of bins.\n\n"
+        + line("A", spectrum_a) + "\n" + line("B", spectrum_b) + "\n\n"
+        "A .txt, .spe or .spk file holds no channel scale. It is read as one "
+        "channel per bin, so SpectraTools cannot know that it covers the same "
+        "range as a rebinned spectrum.\n\n"
+        "To combine them, either:\n"
+        "- use full-resolution spectra and Rebin by Factor both by the same "
+        "factor; or\n"
+        "- if you know that both cover the same range with the same number of "
+        "bins, save each rebinned one (File > Save Spectrum...), open the "
+        "saved file and combine that instead: it opens at one channel per bin."
+    )
+
+
+def _scale_not_saved_text(axis):
+    """What saving a spectrum on this channel axis loses; None when the
+    axis is the ordinary one channel per bin and nothing is lost."""
+    described = describe_axis(axis)
+    if described is None:
+        return None
+    return (
+        "The file holds one count per bin and no channel scale. In this "
+        f"spectrum {described}; the saved file reopens at one channel per bin "
+        "(bin 0 is channel 0). An energy calibration that is right for this "
+        "spectrum, such as the one in use, will not fit the reopened file."
+    )
 
 #: Align Spectra reports the counts a stretch pushed off the end only when
 #: they exceed this fraction of the spectrum's total: a little background
@@ -1081,7 +1113,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # loaded spectrum shares is never touched. Before 7.4.3 a plain
         # spectrum had the shared calibration rescaled instead, which put
         # every OTHER loaded spectrum's keV axis wrong (H5, Help audit
-        # 7.4.2). The variance floor is a property of one count and stays.
+        # 7.4.2).
+        spectrum.variance_floor = rebinned_floor(
+            getattr(spectrum, "variance_floor", 1.0), factor)
         spectrum.axis = rebinned(axis_of(spectrum), factor)
         self.fit_controller.reset_marks()
         spectrum.fits.clear()
@@ -1276,7 +1310,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             factors.append(f"{name} x{shown}")
             if abs(g - 1.0) <= 1e-9:
                 continue
-            undo.append((s, new_data, s.data, s.variance, s.fits, new_variance))
+            old_floor = getattr(s, "variance_floor", 1.0)
+            undo.append((s, new_data, s.data, s.variance, s.fits, old_floor, new_variance,
+                         stretched_floor(old_floor, axis, g)))
             # Against the counts in the spectrum, not its net total: a
             # subtracted spectrum can sum to about nothing.
             total = float(np.sum(np.abs(s.data)))
@@ -1286,10 +1322,11 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         if undo:
             # One level: a new alignment replaces whatever could be undone.
             self._alignment_undo = []
-            for s, new_data, old_data, old_variance, old_fits, new_variance in undo:
-                self._alignment_undo.append((s, new_data, old_data, old_variance, old_fits))
+            for s, new_data, *old, new_variance, new_floor in undo:
+                self._alignment_undo.append((s, new_data, *old))
                 s.data = new_data
                 s.variance = new_variance
+                s.variance_floor = new_floor
                 s.fits = []
 
         self.fit_controller.reset_marks()
@@ -1316,7 +1353,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         """Put back what the last alignment changed, for every spectrum
         still loaded whose data has not been changed again since."""
         restored, not_restored = 0, []
-        for s, aligned_data, old_data, old_variance, old_fits in self._alignment_undo:
+        for s, aligned_data, old_data, old_variance, old_fits, old_floor in self._alignment_undo:
             name = os.path.basename(s.path)
             if not any(s is loaded for loaded in self.spectra):
                 not_restored.append(f"{name} (closed)")
@@ -1324,6 +1361,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 not_restored.append(f"{name} (changed since)")
             else:
                 s.data, s.variance, s.fits = old_data, old_variance, old_fits
+                s.variance_floor = old_floor
                 restored += 1
         self._alignment_undo = []
         self.fit_controller.reset_marks()
@@ -1355,7 +1393,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         spectrum on A's axis."""
         title, verb, sign = self._COMBINE_WORDS[op]
         if not same_axis(axis_of(spectrum_a), axis_of(spectrum_b)):
-            QMessageBox.warning(self, title, _AXIS_MISMATCH)
+            QMessageBox.warning(self, title, _axis_mismatch_text(spectrum_a, spectrum_b))
             return
         operation = add if op == "add" else subtract
         try:
@@ -1382,8 +1420,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             spectrum_a.data, spectrum_b.data, factor,
             spectrum_a.variance, spectrum_b.variance,
         ), axis=axis_of(spectrum_a),
-            # A's unit, as the result is on A's axis and in A's scale.
-            variance_floor=getattr(spectrum_a, "variance_floor", 1.0))
+            variance_floor=combined_floor(
+                getattr(spectrum_a, "variance_floor", 1.0),
+                getattr(spectrum_b, "variance_floor", 1.0), factor))
 
     _open_add_dialog = partialmethod(_open_combine_dialog, "add")
     _open_subtract_dialog = partialmethod(_open_combine_dialog, "subtract")
@@ -1543,11 +1582,13 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # The calibration is a function of the CHANNEL; the correction
         # needs an energy per BIN of this spectrum.
         out = _apply(spectrum.data, compose(self._calibration, axis_of(spectrum)),
-                     result, variance=getattr(spectrum, "variance", None))
+                     result, variance=getattr(spectrum, "variance", None),
+                     variance_floor=getattr(spectrum, "variance_floor", 1.0))
         self._add_combined_spectrum(
             self.efficiency_label(spectrum, result), out.counts,
             variance=out.variance, axis=axis_of(spectrum),
-            variance_floor=getattr(spectrum, "variance_floor", 1.0))
+            # One value per channel: one count there is 1/efficiency.
+            variance_floor=out.variance_floor)
         # Flagged rather than recognised by name: Apply to all skips these,
         # and a name is something the user can change.
         self.spectra[-1].efficiency_corrected = True
@@ -1645,6 +1686,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 "Try a different format (e.g. Text), or Multiply by a smaller factor first.",
             )
             return
+        lost = []
         if spectrum.variance is not None:
             # A derived spectrum (matrix cut, Add/Subtract, Multiply result)
             # carries a propagated per-channel variance that no spectrum
@@ -1653,14 +1695,22 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             # read off them. That silent downgrade is exactly what the
             # variance propagation exists to prevent, so say it happened
             # rather than let a later analysis trust the wrong error bars.
-            QMessageBox.information(
-                self, "Save Spectrum",
+            lost.append(
                 "Saved counts only. This spectrum carries propagated "
                 "uncertainties (it is a derived spectrum), and no spectrum "
                 "file format stores them -- reloading the saved file will "
                 "assume Poisson uncertainties from the counts instead, "
-                "which are not the ones this spectrum carries now.",
+                "which are not the ones this spectrum carries now."
             )
+        # Nor can any of the formats hold the channel axis of a rebinned
+        # spectrum, a matrix cut or a ROOT histogram: a x4 spectrum at
+        # 0.5 keV/channel came back with its 4000.75 keV line at 1000 keV
+        # and nothing said (final review of 7.4.3).
+        scale_lost = _scale_not_saved_text(axis_of(spectrum))
+        if scale_lost is not None:
+            lost.append(scale_lost)
+        if lost:
+            QMessageBox.information(self, "Save Spectrum", "\n\n".join(lost))
 
     def _on_theme_toggled(self, checked):
         theme = "dark" if checked else "light"

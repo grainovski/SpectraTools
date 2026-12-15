@@ -143,12 +143,21 @@ def same_axis(a, b):
         a.width, b.width, rel_tol=1e-9)
 
 
+def describe(axis):
+    """The axis in words, for a message: None for the ordinary one channel
+    per bin (bin i is channel i), else its bin width and where bin 0 is."""
+    if same_axis(axis or ChannelAxis(0.0, 1.0), ChannelAxis(0.0, 1.0)):
+        return None
+    return (f"each bin is {axis.width:.6g} channel{'' if axis.width == 1.0 else 's'} "
+            f"wide and bin 0 is channel {axis.offset:.6g}")
+
+
 def rebinned(axis, factor):
     """The axis of a spectrum after summing every `factor` bins into one.
 
     New bin k holds old bins [k*n, k*n + n-1], so it sits at the centre
-    of that group -- old index k*n + (n-1)/2 -- the same anchor
-    Calibration.rescaled uses and for the same reason.
+    of that group -- old index k*n + (n-1)/2 -- because its counts come
+    from the whole group.
     """
     current = axis if axis is not None else ChannelAxis(0.0, 1.0)
     return ChannelAxis(
@@ -196,8 +205,7 @@ def decompose(calibration, axis):
 
         J = [[1, -o/w, o**2/w**2], [0, 1/w, -2*o/w**2], [0, 0, 1/w**2]]
 
-    -- the inverse of compose's, which Calibration.rescaled applies to its
-    covariance -- so the covariance carries over as J C J^T and the errors
+    -- the inverse of compose's -- so the covariance carries over as J C J^T and the errors
     are its diagonal. Errors without a covariance are propagated as if
     uncorrelated, and then no covariance is claimed.
     """
