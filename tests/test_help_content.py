@@ -2726,3 +2726,17 @@ def test_pages_have_a_dark_theme_that_keeps_the_figures_on_white():
         assert "background: #fff" in dark
         for selector in ("body", "th", "kbd", "figcaption"):
             assert selector in dark, selector
+
+
+def test_order_1_is_not_advised_where_it_misses_the_pairs():
+    """Figure 9's straight line misses its pairs by up to 80 channels, so
+    neither page may say to use order 1 whenever the two orders part."""
+    kb = _section(build_knowledge_database_html(), "Gain matching two detectors")
+    assert "agrees with it among the pairs" not in kb
+    assert "misses them by up to about 80 channels" in kb
+    assert "about 610 channels" in kb
+    assert "Use order 1 there" not in kb
+    howto = _listmode_howto_text()
+    assert "Then use order 1, or" not in howto
+    for text in (kb, howto):
+        assert "If order 1 fits the pairs about as well" in text

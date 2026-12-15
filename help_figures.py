@@ -454,7 +454,7 @@ def time_windows_figure():
     ns = 1e-3
     level = ex["random_pairs"] / ex["n_random"]
 
-    fig = Figure(figsize=(8.2, 4.4), dpi=110)
+    fig = Figure(figsize=(8.2, 4.6), dpi=110)
     grid = fig.add_gridspec(1, 2, width_ratios=(1.7, 1))
     ax_all = fig.add_subplot(grid[0])
     ax_zoom = fig.add_subplot(grid[1], sharey=ax_all)
@@ -472,7 +472,7 @@ def time_windows_figure():
                    label="random level, from the random windows")
         ax.set_xlabel("Δt = t(CH1) - t(CH0) (ns)")
     ax_all.set_yscale("log")
-    ax_all.set_ylim(5, 2e5)
+    ax_all.set_ylim(5, 3e4)
     ax_all.set_xlim(-2050, 2050)
     ax_all.set_xticks((-2000, -1000, -500, 0, 500, 1000, 2000))
     ax_all.set_ylabel("Pairs per 10 ns bin")
@@ -481,15 +481,16 @@ def time_windows_figure():
     ax_zoom.tick_params(labelleft=False)
     ax_zoom.set_title("Around the prompt peak", fontsize=10)
 
+    # Below the panels, clear of the window bands.
     handles, labels = ax_all.get_legend_handles_labels()
-    ax_all.legend(handles, labels, loc="upper left", fontsize=8, title_fontsize=9,
-                  title=f"w = {ex['n_prompt']} / {ex['n_random']}"
-                        f" = {ex['w']:.4f}", alignment="left")
+    fig.legend(handles, labels, loc="lower center", ncol=3, fontsize=8,
+               title_fontsize=9, frameon=False,
+               title=f"w = {ex['n_prompt']} / {ex['n_random']} = {ex['w']:.4f}")
     ax_zoom.text(0.5, 0.965,
                  f"prompt window P: {ex['prompt_pairs']:,} pairs\n"
                  f"random part w·R: {ex['w'] * ex['random_pairs']:.0f} pairs",
                  transform=ax_zoom.transAxes, ha="center", va="top", fontsize=8)
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.11, 1, 1))
     return _figure_to_png_bytes(fig)
 
 

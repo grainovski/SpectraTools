@@ -1063,8 +1063,9 @@ titled from "Sort List-Mode γγ Data — Step 1 of 5: Input" to "Step 5 of 5:
 Sort and Save", each with <b>&lt; Back</b>, <b>Next &gt;</b> and
 <b>Cancel</b>. <b>Back</b> returns to the previous step with what you chose
 there when you last left it with Next (in step 3 also the calibration run and
-the re-anchor box); what you changed on the current step before pressing Back is not kept, except the sensitivity and cutoff of step
-3 and the file options of step 5.
+the re-anchor box); what you changed on the current step before pressing Back
+is not kept, except the sensitivity and cutoff of step 3 and the file options
+of step 5.
 <b>Cancel</b> (or Escape) ends the operation at any step.</li>
 <li><b>Nothing is written to disk before</b> you press <b>Sort and Save</b>
 in step 5, apart from gain coefficients you choose to save in step 3.
@@ -1248,8 +1249,10 @@ drawn dashed over a grey band, and with order 2 the straight line through the
 same pairs is drawn dotted beside it. When the quadratic leaves that
 straight line by more than one FWHM (the largest FWHM among the ticked pairs)
 anywhere outside the pairs, an orange warning says by how many channels
-and where. Then use order 1, or pairs that reach further, such as a
-calibration run's.</p>
+and where. Pairs that reach further, such as a calibration run's, settle it.
+If order 1 fits the pairs about as well, use order 1; if its residuals are far
+larger than order 2's, keep order 2 and do not rely on the map outside the
+pairs.</p>
 <p><b>Show spectra...</b> (under Pairing) opens a large window with the
 CH1 and CH0 spectra the peaks come from, one above the other, and below
 them CH0 with the gain-matched CH1 laid over it. Every peak the search
@@ -2947,7 +2950,10 @@ projection (top right) with a cut region (orange) and a background region
 are one cascade. The projection shows every line; the cut on E1 shows its
 partner E2. E3 is not in coincidence with E1. It appears in the cut (grey)
 because its own partner's Compton continuum lies under E1, and subtracting the
-background region (blue) removes it.</figcaption>
+background region (blue) removes it. The small grey peak at E1 itself goes the
+same way: it comes from E2's Compton continuum under the gate. The continuum
+left below E2 is not a failed subtraction: it is E2's own Compton continuum, in
+true coincidence with E1.</figcaption>
 </figure>
 <p>A <b>2D coincidence matrix</b> (<b>File &gt; Open Matrix...</b>, see
 the HowTo page's "15. Matrix analysis") records pairs of gamma rays
@@ -3249,9 +3255,11 @@ factor can change with the width you mark.</p>
 <figcaption>Figure 9. Gain matching two LaBr3 detectors (simulated). Top: CH0's
 and CH1's singles, first each on its own channels, then with CH1 gain-matched
 to CH0. Bottom left: the order 2 map, solid over the range of the pairs and
-dashed over the grey band, where it is extrapolated; the straight line through
-the same pairs (dotted) agrees with it among the pairs and leaves it above
-them. Bottom right: the pairs' residuals.</figcaption>
+dashed over the grey bands, where it is extrapolated, and the straight line
+through the same pairs (dotted). Among the pairs the two cannot be told apart at
+this scale, but the straight line misses them by up to about 80 channels; at the
+top of the range the two are about 610 channels apart. Bottom right: the pairs'
+residuals from the order 2 map, a few channels.</figcaption>
 </figure>
 <p>The two axes of a γγ matrix come from two detectors, each with its own gain
 and offset, so one gamma ray falls at different channels on X and Y. Comparing
@@ -3317,8 +3325,17 @@ highest ticked pair. Nothing constrains the curvature outside them: a
 quadratic that takes its curvature from a low-channel feature can be hundreds
 of channels off at the top of the range while passing through every pair. That
 is why step 3 compares it with the straight line through the same pairs, and
-warns when the two part by more than one FWHM. Use order 1 there, or a
-calibration run with lines across the range.</p>
+warns when the two part by more than one FWHM. The warning does not say which of
+them is right, only that the pairs do not settle it. The cure is pairs that
+reach further, such as those of a calibration run with lines across the range.
+Without them, switch <b>Order</b> and compare the residuals:</p>
+<ul>
+<li>If order 1 fits the pairs about as well as order 2, use order 1.</li>
+<li>If order 1 misses them by far more than their centroid errors, as in
+Figure 9, it is wrong among the pairs too. First check that the curvature does
+not hang on one doubtful pair, by unticking it. If it does not, keep order 2, and
+do not rely on the map outside the pairs.</li>
+</ul>
 <p><b>Placing each event.</b> An ADC value is a whole number that stands for
 anything within half a channel of it. Mapping the whole numbers themselves
 would leave a regular pattern, a <b>picket fence</b>: with a slope above 1

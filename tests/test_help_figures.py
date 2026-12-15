@@ -165,6 +165,14 @@ def test_gain_match_example_is_fitted_and_extrapolates():
     assert ex["covered"][1] < 0.8 * DEFAULT_NCHAN   # a band to see
     assert extrapolation_check(gain, linear, pairs, DEFAULT_NCHAN).warn
     assert 0.3 < gain.reduced_chi2 < 2.5
+    # What Figure 9's caption and the text beside it say of order 1: it
+    # misses the pairs by up to about 80 channels, far beyond their errors.
+    worst = max(abs(r) for r in linear.residuals)
+    assert 75 < worst < 85
+    assert worst > 20 * max(p.ch0_err for p in pairs)
+    assert linear.reduced_chi2 > 100
+    apart = extrapolation_check(gain, linear, pairs, DEFAULT_NCHAN).deviation
+    assert 595 < apart < 615
 
 
 def test_align_example_is_aligned_by_the_apps_own_functions():
@@ -204,6 +212,17 @@ def test_legends_stay_off_the_background_bands(monkeypatch):
             assert legend is not None
             box = legend.get_window_extent(renderer)
             assert not box.overlaps(ax.get_window_extent(renderer)), make.__name__
+
+
+def test_time_windows_legend_covers_no_panel(monkeypatch):
+    fig = _drawn(monkeypatch, help_figures.time_windows_figure)
+    renderer = fig.canvas.get_renderer()
+    (legend,) = fig.legends
+    assert "3 / 302" in legend.get_title().get_text()
+    box = legend.get_window_extent(renderer)
+    for ax in fig.axes:
+        assert ax.get_legend() is None
+        assert not box.overlaps(ax.get_tightbbox(renderer))
 
 
 def test_multiplet_components_are_drawn_above_the_total(monkeypatch):
