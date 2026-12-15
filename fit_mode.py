@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 import fit_export
 from calibration import CalibrationError
 from channel_axis import (
-    as_calibration, axis_of, compose, result_in_channels, to_channel, width_to_channel,
+    as_calibration, axis_of, compose, result_in_channels, to_channel, to_index, width_to_channel,
 )
 from peak_fit import (
     FWHM_FACTOR, FitError, IntegrationResult, channel_indices, compute_background, fit_peaks,
@@ -35,6 +35,9 @@ BG_REGION_COLOR = "tab:green"
 BG_REGION_ALPHA = 0.3
 FIT_REGION_COLOR = "tab:blue"
 FIT_REGION_ALPHA = 0.2
+#: Stored alignment regions (Operations > Add Alignment Region).
+ALIGN_REGION_COLOR = "tab:orange"
+ALIGN_REGION_ALPHA = 0.25
 
 
 class FitModeState:
@@ -772,6 +775,25 @@ class FitModeController(HeldKeyFilter):
         self.state.reset()
         self.parameters_table.setRowCount(0)
         self._parameter_names_shown = []
+
+    def draw_alignment_bands(self):
+        """Draws each stored alignment region as a numbered band. Called
+        by MainWindow._plot_data after it clears the axes, so the bands
+        survive every redraw. The regions are in detector channels; they
+        are carried into the active spectrum's bins, then to display."""
+        mw = self.main_window
+        regions = getattr(mw, "_alignment_regions", None)
+        active = active_spectrum(mw.spectra)
+        if not regions or active is None:
+            return
+        axis = axis_of(active)
+        for n, region in enumerate(regions, start=1):
+            lo = mw.channel_to_display(to_index(axis, region.lo))
+            hi = mw.channel_to_display(to_index(axis, region.hi))
+            mw.axes.axvspan(lo, hi, color=ALIGN_REGION_COLOR, alpha=ALIGN_REGION_ALPHA)
+            mw.axes.text(0.5 * (lo + hi), 1.0, str(n), color=ALIGN_REGION_COLOR,
+                         ha="center", va="top", fontweight="bold",
+                         transform=mw.axes.get_xaxis_transform(), clip_on=True)
 
     def _redraw_progress(self):
         """Clears and fully rebuilds every in-progress marking artist

@@ -1,6 +1,7 @@
 import math
 import os
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partialmethod
 
@@ -138,6 +139,18 @@ def _scale_not_saved_text(axis):
         "(bin 0 is channel 0). An energy calibration that is right for this "
         "spectrum will not fit the reopened file."
     )
+
+
+@dataclass(frozen=True)
+class AlignmentRegion:
+    """A region stored for Align Spectra to Peak, in detector channels (so
+    it means the same thing in every spectrum, whatever its binning).
+    `background` is the two B regions ((lo, hi), (lo, hi)) in channels, or
+    None to read the background just outside the region."""
+    lo: float
+    hi: float
+    background: tuple | None = None
+
 
 #: Align Spectra reports the counts a stretch pushed off the end only when
 #: they exceed this fraction of the spectrum's total: a little background
@@ -560,6 +573,11 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         #: old_variance, old_fits) for each spectrum the last alignment
         #: changed. Empty when there is nothing to undo.
         self._alignment_undo = []
+        #: Regions stored with Add Alignment Region, for Align Spectra to
+        #: Peak (in detector channels). They live here, not in the fit
+        #: marks, so reset_marks() and closing or reloading spectra leave
+        #: them alone.
+        self._alignment_regions = []
 
         self._build_spectrum_panel()
         self._build_menu()
@@ -849,6 +867,21 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         self.align_action.setEnabled(False)
         self.align_action.triggered.connect(self._align_spectra)
         self.operations_menu.addAction(self.align_action)
+
+        self.add_alignment_region_action = QAction("Add Alignment Region", self)
+        self.add_alignment_region_action.setShortcut("Ctrl+K")
+        self.add_alignment_region_action.setToolTip(
+            "Store the marked R region (and its B regions) as an alignment "
+            "region, then mark another. Align Spectra to Peak uses them all.")
+        self.add_alignment_region_action.setEnabled(False)
+        self.add_alignment_region_action.triggered.connect(self._add_alignment_region)
+        self.operations_menu.addAction(self.add_alignment_region_action)
+
+        self.clear_alignment_regions_action = QAction("Clear Alignment Regions", self)
+        self.clear_alignment_regions_action.setShortcut("Ctrl+Shift+K")
+        self.clear_alignment_regions_action.setEnabled(False)
+        self.clear_alignment_regions_action.triggered.connect(self._clear_alignment_regions)
+        self.operations_menu.addAction(self.clear_alignment_regions_action)
 
         self.undo_alignment_action = QAction("Undo Alignment", self)
         self.undo_alignment_action.setShortcut("Ctrl+Shift+J")
@@ -1348,6 +1381,57 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             message += (f" And {len(notes) - ALIGN_MESSAGE_LIST_LIMIT} more "
                         "to check.")
         show(message, 8000)
+
+    def _regions_for_alignment(self):
+        """The stored regions plus the R region now marked, unless that one
+        is already stored (the same channels, to 1e-6). In detector channels."""
+        regions = list(self._alignment_regions)
+        current = self._current_marked_region()
+        if current is not None and not any(
+                abs(r.lo - current.lo) <= 1e-6 and abs(r.hi - current.hi) <= 1e-6
+                for r in regions):
+            regions.append(current)
+        return regions
+
+    def _current_marked_region(self):
+        """The R region (and both B regions when set) now marked in the
+        active spectrum, as an AlignmentRegion in detector channels; None
+        when there is no R region or no active spectrum."""
+        active = active_spectrum(self.spectra)
+        state = self.fit_controller.state
+        if active is None or state.fit_region is None:
+            return None
+        axis = axis_of(active)
+        lo, hi = sorted(to_channel(axis, b) for b in state.fit_region)
+        background = None
+        if len(state.bg_regions) == 2:
+            background = tuple(
+                (to_channel(axis, blo), to_channel(axis, bhi))
+                for blo, bhi in state.ordered_bg_regions())
+        return AlignmentRegion(lo, hi, background)
+
+    def _add_alignment_region(self, _checked=False):
+        show = self.fit_controller._show_status_message
+        region = self._current_marked_region()
+        if region is None:
+            show("Mark a region (hold R, click twice) first.", 8000)
+            return
+        for n, other in enumerate(self._alignment_regions, start=1):
+            if region.lo < other.hi and other.lo < region.hi:
+                show(f"That region overlaps alignment region {n} "
+                     f"(channels {other.lo:.1f}-{other.hi:.1f}); nothing added.", 8000)
+                return
+        self._alignment_regions.append(region)
+        self.fit_controller.reset_marks()
+        self._plot_data(preserve_view=True)
+        show(f"Alignment region {len(self._alignment_regions)} added "
+             f"(channels {region.lo:.1f}-{region.hi:.1f}). "
+             "Mark another, or Ctrl+J to align.", 8000)
+
+    def _clear_alignment_regions(self, _checked=False):
+        self._alignment_regions = []
+        self._plot_data(preserve_view=True)
+        self.fit_controller._show_status_message("Alignment regions cleared.", 8000)
 
     def _undo_alignment(self, _checked=False):
         """Put back what the last alignment changed, for every spectrum
@@ -2886,6 +2970,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             self.axes.plot(x, spectrum.data, drawstyle="steps-mid", color=spectrum.color)
             self.fit_controller.draw_committed_fits(spectrum, view_xlim=view_xlim)
         self.draw_goto_marker()
+        self.fit_controller.draw_alignment_bands()
         self.axes.set_xlabel("Energy (keV)" if self._calibration_active else "Channel")
         self.axes.set_ylabel("Counts")
         self.axes.grid(True)
@@ -3344,6 +3429,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         self.normalize_action.setEnabled(visible_count >= 2)
         self.align_action.setEnabled(visible_count >= 2)
         self.undo_alignment_action.setEnabled(bool(self._alignment_undo))
+        self.add_alignment_region_action.setEnabled(active is not None)
+        self.clear_alignment_regions_action.setEnabled(bool(self._alignment_regions))
         self.add_action.setEnabled(len(self.spectra) >= 2)
         self.subtract_action.setEnabled(len(self.spectra) >= 2)
 
