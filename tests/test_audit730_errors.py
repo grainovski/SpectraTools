@@ -230,21 +230,6 @@ def test_the_covariance_is_not_written_into_the_repr():
     assert "covariance" not in repr(cal)
 
 
-def test_rebinning_carries_the_calibration_uncertainty_along():
-    """rescaled() is a reparametrisation: the energy, and the calibration's
-    uncertainty at it, must not move when the same point is named in new
-    channels."""
-    cal = _fitted_quadratic()
-    factor = 4
-    new = cal.rescaled(factor)
-    old_channel = 2203.5
-    new_channel = (old_channel - (factor - 1) / 2.0) / factor
-    assert new.apply(new_channel) == pytest.approx(cal.apply(old_channel))
-    assert new.energy_error(new_channel, 0.0) == pytest.approx(
-        cal.energy_error(old_channel, 0.0), rel=1e-9)
-    assert len(new.coefficient_errors) == 3
-
-
 def _peak(position=3000.0, position_err=0.02):
     return PeakResult(
         position=position, position_err=position_err, fwhm=3.0, fwhm_err=0.1,

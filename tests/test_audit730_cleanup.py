@@ -307,9 +307,9 @@ def test_without_a_source_the_calibration_is_unchanged(qapp):
     ("quadratic", ((0.09, -3e-5, 2e-9), (-3e-5, 2.5e-8, -1.5e-12), (2e-9, -1.5e-12, 1e-16))),
 ])
 def test_decompose_transforms_errors_and_covariance(kind, cov):
-    """Calibration.rescaled(n) IS compose onto the axis (offset (n-1)/2,
-    width n) and carries the covariance as J C J^T. decompose, its
-    inverse, used to copy the bin-space coefficient_errors unchanged and
+    """Rebinning by n is compose onto the axis (offset (n-1)/2, width n);
+    the bin-space covariance is then J C J^T, written out here. decompose,
+    its inverse, used to copy the bin-space coefficient_errors unchanged and
     drop the covariance; it must hand back the channel-space ones."""
     import numpy as np
 
@@ -322,10 +322,15 @@ def test_decompose_transforms_errors_and_covariance(kind, cov):
                       coefficient_errors=errors, covariance=cov)
     n = 8
     axis = ChannelAxis((n - 1) / 2.0, float(n))
-    in_bins = raw.rescaled(n)
     composed = compose(raw, axis)
-    assert (in_bins.a, in_bins.b, in_bins.c) == pytest.approx(
-        (composed.a, composed.b, composed.c), rel=1e-12)
+    d, size = (n - 1) / 2.0, len(cov)
+    jacobian = np.array([[1.0, d, d * d], [0.0, n, 2.0 * n * d],
+                         [0.0, 0.0, float(n * n)]])[:size, :size]
+    carried = jacobian @ np.array(cov) @ jacobian.T
+    in_bins = Calibration(
+        kind=kind, a=composed.a, b=composed.b, c=composed.c,
+        coefficient_errors=tuple(np.sqrt(np.diag(carried))),
+        covariance=tuple(map(tuple, carried)))
     assert in_bins.covariance != raw.covariance        # the transform is not trivial
 
     back = decompose(in_bins, axis)

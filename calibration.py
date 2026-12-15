@@ -160,54 +160,6 @@ class Calibration:
             iterations += 1
         return x
 
-    def rescaled(self, factor):
-        """A new Calibration equivalent to this one after rebinning by
-        `factor`.
-
-        Rebinning sums old channels [k*n, k*n + n - 1] into new channel k,
-        so new channel k sits at the CENTRE of that group -- old channel
-        k*n + (n-1)/2, not k*n. Substituting
-
-            ch_old = ch_new * n + d,    d = (n - 1) / 2
-
-        into E = a + b*ch_old + c*ch_old**2 gives
-
-            a' = a + b*d + c*d**2
-            b' = n * (b + 2*c*d)
-            c' = c * n**2
-
-        This previously mapped new channel k to old channel k*n exactly,
-        i.e. to the FIRST old channel of the group rather than its centre,
-        leaving every rebinned spectrum's energy axis low by b*(n-1)/2 --
-        half a channel at factor 2, three and a half at factor 8. The
-        centre is the right anchor because a rebinned bin's counts come
-        from the whole group, and it is the convention used everywhere
-        else here: root_io derives a calibration from a ROOT axis as
-        edges[0] + width/2, the centre of bin 0.
-        """
-        offset = (factor - 1) / 2.0
-        # The map (a, b, c) -> (a', b', c') above is linear, with Jacobian
-        # J = [[1, d, d**2], [0, n, 2nd], [0, 0, n**2]], so the covariance
-        # carries over exactly as J C J^T. Dropping it (as before 7.3.1)
-        # took the calibration's own uncertainty out of every energy error
-        # the moment a spectrum was rebinned.
-        errors, covariance = (), ()
-        size = len(self.covariance)
-        if size:
-            jacobian = np.array([[1.0, offset, offset ** 2],
-                                 [0.0, factor, 2.0 * factor * offset],
-                                 [0.0, 0.0, float(factor) ** 2]])[:size, :size]
-            carried = jacobian @ np.asarray(self.covariance, dtype=float) @ jacobian.T
-            covariance = _as_tuples(carried)
-            errors = tuple(math.sqrt(max(0.0, v)) for v in np.diag(carried))
-        return Calibration(
-            kind=self.kind,
-            a=self.a + self.b * offset + self.c * offset ** 2,
-            b=factor * (self.b + 2.0 * self.c * offset),
-            c=self.c * factor ** 2,
-            coefficient_errors=errors, covariance=covariance,
-        )
-
 
 def from_points(channels, energies, quadratic=False, channel_errors=None,
                 energy_errors=None):

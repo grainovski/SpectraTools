@@ -191,56 +191,6 @@ def test_read_coefficients_file_non_utf8_raises(tmp_path):
         read_coefficients_file(str(path))
 
 
-def test_rescaled_linear_calibration():
-    # Rebinning by 4 sums old channels [4k, 4k+3] into new channel k, whose
-    # CENTRE is old channel 4k + 1.5. So the new constant term is the old
-    # energy at old channel 1.5, not at old channel 0.
-    cal = Calibration(kind="linear", a=5.0, b=2.0)
-    rescaled = cal.rescaled(4)
-    assert rescaled.kind == "linear"
-    assert rescaled.a == pytest.approx(5.0 + 2.0 * 1.5)
-    assert rescaled.b == 8.0
-
-
-def test_rescaled_quadratic_calibration():
-    cal = Calibration(kind="quadratic", a=1.0, b=2.0, c=3.0)
-    rescaled = cal.rescaled(2)
-    offset = 0.5  # (2 - 1) / 2
-    assert rescaled.a == pytest.approx(1.0 + 2.0 * offset + 3.0 * offset ** 2)
-    assert rescaled.b == pytest.approx(2 * (2.0 + 2 * 3.0 * offset))
-    assert rescaled.c == pytest.approx(12.0)
-
-
-def test_rescaled_is_algebraically_equivalent_at_the_group_centre():
-    """Defining property of the transform: a rebinned channel must report
-    the energy of the CENTRE of the old channels it was summed from.
-
-    This test previously asserted equivalence at old channel
-    new_channel*factor -- the FIRST channel of the group -- which left
-    every rebinned spectrum's energy axis low by half a bin at factor 2
-    and by 3.5 bins at factor 8. The centre is the right anchor because a
-    rebinned bin's counts come from the whole group, and it is the
-    convention used everywhere else here (root_io reads a ROOT axis as
-    edges[0] + width/2, the centre of bin 0).
-    """
-    cal = Calibration(kind="quadratic", a=3.0, b=1.5, c=0.02)
-    factor = 5
-    rescaled = cal.rescaled(factor)
-    for new_channel in (0, 1, 37, 512):
-        centre = new_channel * factor + (factor - 1) / 2.0
-        assert rescaled.apply(new_channel) == pytest.approx(cal.apply(centre))
-
-
-def test_rescaling_by_one_changes_nothing():
-    """factor 1 is the identity: the group is one channel, so its centre
-    is itself."""
-    cal = Calibration(kind="quadratic", a=3.0, b=1.5, c=0.02)
-    rescaled = cal.rescaled(1)
-    assert rescaled.a == pytest.approx(cal.a)
-    assert rescaled.b == pytest.approx(cal.b)
-    assert rescaled.c == pytest.approx(cal.c)
-
-
 # --- non-finite coefficient rejection (v3.1.0 audit, Minor) -------------
 # float("nan")/float("inf") parse happily everywhere a coefficient can
 # enter the app, and `nan == 0.0` is False so the pre-existing b-is-zero
