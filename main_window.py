@@ -136,7 +136,7 @@ def _scale_not_saved_text(axis):
         "The file holds one count per bin and no channel scale. In this "
         f"spectrum {described}; the saved file reopens at one channel per bin "
         "(bin 0 is channel 0). An energy calibration that is right for this "
-        "spectrum, such as the one in use, will not fit the reopened file."
+        "spectrum will not fit the reopened file."
     )
 
 #: Align Spectra reports the counts a stretch pushed off the end only when

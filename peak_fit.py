@@ -592,10 +592,15 @@ def channel_indices(length):
     return cached
 
 
-def measured_channels(x, y, variance, variance_floor):
+def measured_channels(x, y, variance, variance_floor, bg_regions=(), fit_region=None):
     """spectrum_operations.measured_channels for a fit: the arrays without
     the channels an efficiency correction zeroed, after checking that the
-    variance and the floor belong to this spectrum (FitError)."""
+    variance and the floor belong to this spectrum (FitError).
+
+    A marked region (None is allowed) that holds only such channels is
+    refused here, for the fit, Integration and the background preview
+    alike: there is nothing in it to read, and carrying on would take the
+    background from the other region alone, or from none."""
     if variance is None:
         return x, y, None, variance_floor
     variance = np.asarray(variance, dtype=float)
@@ -604,9 +609,26 @@ def measured_channels(x, y, variance, variance_floor):
             f"variance has length {variance.size}, expected {np.size(y)} to match the spectrum"
         )
     try:
-        return spectrum_operations.measured_channels(x, y, variance, variance_floor)
+        measured = spectrum_operations.measured_channels(x, y, variance, variance_floor)
     except ValueError as exc:
         raise FitError(str(exc)) from exc
+    if measured[0] is not x:
+        named = [("Background region", region) for region in bg_regions]
+        for name, region in named + [("Fit region", fit_region)]:
+            if region is None:
+                continue
+            lo, hi = region
+            if (np.any((x >= lo) & (x <= hi))
+                    and not np.any((measured[0] >= lo) & (measured[0] <= hi))):
+                from efficiency_apply import ZEROED_BELOW_KEV
+
+                raise FitError(
+                    f"{name} {region} holds only channels that the efficiency "
+                    f"correction set to zero (below {ZEROED_BELOW_KEV:g} keV, or where "
+                    "the curve gives no usable efficiency), so there is nothing to "
+                    "read there"
+                )
+    return measured
 
 
 def compute_background(x, y, left_bg_region, right_bg_region):
@@ -956,7 +978,8 @@ def fit_peaks(
     of both background regions."""
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
-    x, y, variance, variance_floor = measured_channels(x, y, variance, variance_floor)
+    x, y, variance, variance_floor = measured_channels(
+        x, y, variance, variance_floor, (left_bg_region, right_bg_region), fit_region)
     fixed_params = dict(fixed_params) if fixed_params else {}
 
     if not peak_positions:
@@ -1624,7 +1647,8 @@ def integration_background(x, y, left_bg_region, right_bg_region, variance=None,
     no data."""
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
-    x, y, variance, variance_floor = measured_channels(x, y, variance, variance_floor)
+    x, y, variance, variance_floor = measured_channels(
+        x, y, variance, variance_floor, (left_bg_region, right_bg_region))
     bmask = np.zeros(x.shape, dtype=bool)
     for blo, bhi in (left_bg_region, right_bg_region):
         bmask |= (x >= blo) & (x <= bhi)
@@ -1692,7 +1716,8 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
-    x, y, variance, variance_floor = measured_channels(x, y, variance, variance_floor)
+    x, y, variance, variance_floor = measured_channels(
+        x, y, variance, variance_floor, (left_bg_region, right_bg_region), fit_region)
 
     lo, hi = fit_region
     mask = (x >= lo) & (x <= hi)

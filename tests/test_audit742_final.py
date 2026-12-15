@@ -399,6 +399,7 @@ def test_saving_a_rebinned_spectrum_says_the_scale_is_not_kept(qapp, boxes, tmp_
                  "4 channels wide", "calibration"):
         assert part in text
     assert "uncertainties" not in text
+    assert "in use" not in text          # there may be no calibration at all
     # What it says is true.
     again, error, _cal = window._try_load_spectrum(path)
     assert not error and axis_of(again) is None and len(again.data) == 4096
@@ -485,6 +486,193 @@ def test_a_bom_does_not_lose_the_first_count(tmp_path):
     path.write_bytes("#: header\n7\n8\n".encode("utf-8-sig"))
     data, skipped = load_histogram_with_notes(str(path))
     assert list(data[:3]) == [7, 8, 0] and skipped == 0
+
+
+# ------------------------------------------------ re-review: automatic windows
+
+FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
+
+
+def _auto_spectrum(name):
+    if name == "synthetic":
+        n = 4096
+        x = np.arange(n, dtype=float)
+        slope = 400.0 * np.exp(-x / 1500.0) + 60.0 * (x < 1500)      # a step too
+        rng = np.random.default_rng(11)
+        for c in (300, 420, 700, 1000, 1400, 1560, 1900, 2300, 2360, 2800, 3300, 3700):
+            s = 2.0 + c / 2000.0
+            slope += rng.uniform(300, 9000) / (s * 2.5066) * np.exp(-0.5 * ((x - c) / s) ** 2)
+        return rng.poisson(slope).astype(float)
+    from spectrum_files import load_spectrum_file
+    return np.asarray(load_spectrum_file(os.path.join(FIXTURES, name))[0], dtype=float)
+
+
+def _auto_fits(counts, found, variance=None, floor=1.0):
+    """{channel: (windows, area, area error)} of every automatic fit."""
+    x, out = _x(counts), {}
+    for p in found:
+        markers = peak_search.regions(p, counts, found, variance, floor)
+        result, _reason = peak_search.fit_one(x, counts, p, found, variance, floor)
+        one = result.peaks[0] if result is not None and result.peaks else None
+        out[p.channel] = (markers, one and one.area, one and one.area_err)
+    return out
+
+
+def _compare(raw, copy, unit):
+    """(peaks, windows moved, largest area difference in raw sigma);
+    `unit(channel)` is what one count of the copy is worth."""
+    assert raw.keys() == copy.keys()
+    moved, pulls = 0, []
+    for channel, (markers, area, err) in raw.items():
+        other, area2, _err2 = copy[channel]
+        moved += markers != other
+        assert (area is None) == (area2 is None)
+        if area is not None and np.isfinite(err) and err > 0:
+            pulls.append(abs(area2 / unit(channel) - area) / err)
+    return len(raw), moved, max(pulls)
+
+
+@pytest.mark.parametrize("name", ["synthetic", "eu.spe"])
+@pytest.mark.parametrize("factor", [0.01, 10.0])
+def test_automatic_windows_and_areas_do_not_depend_on_the_scale(name, factor):
+    from spectrum_operations import scaled_floor, scaled_variance
+
+    n = _auto_spectrum(name)
+    found = peak_search.search(n)
+    raw = _auto_fits(n, found)
+    copy = _auto_fits(n * factor, found, scaled_variance(None, factor, n),
+                      scaled_floor(1.0, factor))
+    peaks, moved, worst = _compare(raw, copy, lambda _c: factor)
+    assert peaks >= 10 and moved == 0
+    assert worst < 1e-3
+
+
+@pytest.mark.parametrize("name,typical,largest", [("synthetic", 0.05, 0.2),
+                                                  ("eu.spe", 0.1, 1.0)])
+def test_automatic_areas_of_an_efficiency_copy_stay_close(name, typical, largest):
+    """The same windows as on the raw spectrum, and areas within a small
+    part of a sigma. Not exactly equal: the efficiency varies across each
+    window. Measured with eff = 0.01 (E/500)^-0.9 at 0.5 keV/channel, in
+    raw sigma, median and largest: 0.012 and 0.07 synthetic (12 peaks),
+    0.026 and 0.27 on eu.spe (17 peaks). Only fits that describe the raw data (reduced chi2 < 2) are compared; a doublet
+    or a runaway fitted as one peak has no definite area to preserve."""
+    n = _auto_spectrum(name)
+    cal, curve = Calibration(kind="linear", a=100.0, b=0.5), _Curve(0.01, -0.9)
+    out = apply_efficiency(n, cal, curve)
+    eff = curve.curve(cal.apply(_x(n)))
+    kw = (out.variance, out.variance_floor)
+    found = peak_search.search(n)
+    pulls = []
+    for p in peak_search.reject_broad(found)[0]:
+        assert (peak_search.regions(p, n, found)
+                == peak_search.regions(p, out.counts, found, *kw))
+        raw, _reason = peak_search.fit_one(_x(n), n, p, found, None)
+        got, _reason = peak_search.fit_one(_x(n), out.counts, p, found, *kw)
+        if raw is None or raw.reduced_chi2 >= 2.0:
+            continue
+        a, b = raw.peaks[0], got.peaks[0]
+        pulls.append(abs(b.area * eff[int(p.channel)] - a.area) / a.area_err)
+    assert len(pulls) >= 10
+    assert np.median(pulls) < typical and max(pulls) < largest
+
+
+def test_the_caleneff_refit_and_align_choose_the_raw_windows(monkeypatch):
+    from types import SimpleNamespace
+
+    from spectrum_align import find_line
+    from spectrum_operations import scaled_floor, scaled_variance
+
+    n = _auto_spectrum("eu.spe")
+    f = 10.0
+    kw = dict(variance=scaled_variance(None, f, n), variance_floor=scaled_floor(1.0, f))
+    cal = Calibration(kind="linear", a=0.0, b=1.0)
+    strong = sorted(peak_search.reject_broad(peak_search.search(n))[0],
+                    key=lambda p: -p.prominence)[:15]
+    lines = [SimpleNamespace(energy=p.channel, intensity=1.0) for p in strong]
+    x = _x(n)
+    a = auto_calibrate.refit_source_lines(x, n, lines, cal).results
+    b = auto_calibrate.refit_source_lines(x, n * f, lines, cal, **kw).results
+    assert len(a) == len(b) >= 10
+    for one, two in zip(a, b):
+        assert (one.left_bg_region, one.right_bg_region) == (
+            two.left_bg_region, two.right_bg_region)
+    for p in strong[:8]:
+        assert find_line(n * f, kw["variance"], p.channel,
+                         variance_floor=kw["variance_floor"]).centroid == pytest.approx(
+            find_line(n, None, p.channel).centroid, abs=1e-5)
+
+
+def test_an_automatic_window_steps_over_zeroed_channels():
+    n = _sparse(bg=20.0, area=5000.0)
+    peak = max(peak_search.search(n), key=lambda p: p.prominence)
+    out = apply_efficiency(n, KEV, _Curve(0.1))
+    plain = peak_search.background_window(out.counts, peak, -1, [peak],
+                                          out.variance, out.variance_floor)
+    counts, variance, floor = out.counts.copy(), out.variance.copy(), out.variance_floor.copy()
+    middle = int(round(0.5 * (plain[0] + plain[1])))
+    for array in (counts, variance, floor):
+        array[middle] = 0.0
+    lo, hi = peak_search.background_window(counts, peak, -1, [peak], variance, floor)
+    assert hi < middle
+    floor[:middle] = 0.0
+    assert peak_search.background_window(counts, peak, -1, [peak], variance, floor) is None
+
+
+# ------------------------------------- re-review: regions in zeroed channels
+
+
+def test_fit_integration_and_previews_refuse_a_zeroed_background_region_alike():
+    cal = Calibration(kind="linear", a=0.0, b=0.1)      # 50 keV is channel 500
+    out = apply_efficiency(_sparse(bg=20.0, area=5000.0), cal, _Curve(0.1))
+    kw = dict(variance=out.variance, variance_floor=out.variance_floor)
+    x, y, zeroed, also = _x(out.counts), out.counts, (440.0, 450.0), (470.0, 490.0)
+    said = []
+    for call in (lambda: fit_peaks(x, y, zeroed, RIGHT, (502.0, 529.0), [512.0], **kw),
+                 lambda: integrate_region(x, y, zeroed, RIGHT, (502.0, 529.0), **kw),
+                 lambda: integrate_region(x, y, zeroed, also, (502.0, 529.0), **kw),
+                 lambda: integration_background(x, y, zeroed, RIGHT, **kw)):
+        with pytest.raises(FitError) as caught:
+            call()
+        said.append(str(caught.value))
+    assert len(set(said)) == 1
+    assert "(440.0, 450.0)" in said[0] and "efficiency correction" in said[0]
+    assert "50 keV" in said[0]
+    # A region with nothing in it at all is still just that.
+    with pytest.raises(FitError, match="contains no data"):
+        fit_peaks(x, y, (-50.0, -40.0), RIGHT, (502.0, 529.0), [512.0], **kw)
+    with pytest.raises(FitError, match="Fit region.*efficiency correction"):
+        integrate_region(x, y, None, None, (400.0, 450.0), **kw)
+    integrate_region(x, y, None, None, (502.0, 529.0), **kw)      # no background: allowed
+
+
+def test_a_bin_made_partly_of_zeroed_channels_is_unusable():
+    from spectrum_align import stretched_floor
+    from spectrum_operations import rebinned_floor
+
+    floor = np.array([0.0] * 6 + [4.0] * 6)
+    np.testing.assert_array_equal(rebinned_floor(floor, 4), [0.0, 0.0, 4.0])
+    np.testing.assert_array_equal(peak_search.compressed_floor(floor, 4), [0.0, 0.0, 4.0])
+    moved = stretched_floor(np.array([0.0] * 100 + [4.0] * 100), None, 1.005)
+    # Old channel 99 reaches to 99.5*1.005 = 99.9975, inside new bin 100.
+    assert np.all(moved[:101] == 0.0) and np.allclose(moved[101:], 4.0)
+
+
+def test_multiply_leaves_relative_fit_errors_alone_whatever_the_options():
+    """What the Knowledge Database says of the default weights. A left tail
+    the data does not call for is not determined, so the solver may stop at
+    a slightly different one."""
+    from spectrum_operations import scaled_floor, scaled_variance
+
+    n = _sparse(bg=20.0, area=5000.0)
+    for options in ({}, {"fit_background": True}, {"enable_left_tail": True},
+                    {"enable_step": True}):
+        raw = _fit(n, **options)
+        for f in (0.01, 10.0):
+            got = _fit(n * f, variance=scaled_variance(None, f, n),
+                       variance_floor=scaled_floor(1.0, f), **options)
+            a, b = got.peaks[0], raw.peaks[0]
+            assert a.area_err / a.area == pytest.approx(
+                b.area_err / b.area, rel=0.02 if "enable_left_tail" in options else 1e-3), options
 
 
 # ------------------------------------------------ Help

@@ -2277,7 +2277,8 @@ fitted on its own: a fit window of three widths either side that stops
 halfway to any neighbour, and two background windows of one and a half
 widths each, searched for outward from the peak on stretches that keep
 clear of every other found peak -- broad features included -- and are
-flat by a straight-line chi-squared. Only in a spectrum too crowded for
+flat by a straight-line chi-squared, weighted with the spectrum's own
+variance when it carries one. Only in a spectrum too crowded for
 any such stretch within reach does the search relax to avoiding just
 the neighbours large enough to bias the reading; a peak with no honest
 background on both sides is skipped and counted rather than fitted
@@ -3190,13 +3191,18 @@ square of the efficiency there, since one count is worth 1/efficiency. Rebin
 and Align Spectra give a new channel the average floor of the channels it is
 made from, and a sum or difference takes the larger of the two operands'
 floors, Spectrum B's multiplied by the square of its factor. Channels the
-efficiency correction set to zero hold no measurement: fits and Integration
-leave them out, and the search finds no peak in them. Without such a floor an
-empty channel would carry an unlimited weight. Because the floor scales with the spectrum, multiplying
-by a factor does not change which peaks the peak search finds. With the
-default weights it does not change the relative uncertainties of a fit
-either. With <b>Model weights</b> ticked it can, because those replace the
-weights of raw counts only; a scaled spectrum is fitted with its own
+efficiency correction set to zero hold no measurement, and neither does a
+new channel that Rebin or Align made partly from them: fits and Integration
+leave them out, the search finds no peak in them, and automatic fits take no
+background from a stretch that contains one. A background region you mark
+wholly in such channels is refused, with the reason. Without such a floor an
+empty channel would carry an unlimited weight.</p>
+<p>Because the floor scales with the spectrum, multiplying by a factor does not change which peaks the peak search finds, or where an
+automatic fit reads its background. With the default weights it does not
+change the relative uncertainties of a fit either, except that a <b>Left
+tail</b> or <b>Step</b> the data does not determine can settle at a slightly
+different value (a change of about 1% in one test).
+With <b>Model weights</b> ticked it can, because those replace the weights of raw counts only; a scaled spectrum is fitted with its own
 variance.</p>
 <p>The practical effect is that fitted uncertainties on a cut are
 <i>larger</i> than a naive &radic;N treatment would report, and the

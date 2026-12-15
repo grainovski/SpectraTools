@@ -205,6 +205,8 @@ def regridded_floor(floor, sum_into_bins):
     does not change. An array's new bin gets the MEAN floor of the
     channels that went into it, weighted by how much of each did -- not
     their sum, which would be the variance of one count in every channel.
+    A bin made even partly of a zeroed channel (floor 0) is itself 0: it
+    holds only part of its counts, so it is no measurement either.
     A bin nothing went into (past the end of a stretched spectrum) takes
     the nearest filled bin's."""
     if not np.ndim(floor):
@@ -215,7 +217,10 @@ def regridded_floor(floor, sum_into_bins):
     filled = np.flatnonzero(share > 0.0)
     if filled.size == 0:
         return np.zeros_like(total)
-    return np.interp(np.arange(total.size), filled, total[filled] / share[filled])
+    mean = total[filled] / share[filled]
+    zeroed = np.asarray(sum_into_bins((floor <= 0.0).astype(float)), dtype=float)
+    mean[zeroed[filled] > 0.0] = 0.0
+    return np.interp(np.arange(total.size), filled, mean)
 
 
 def rebinned_floor(floor, factor):

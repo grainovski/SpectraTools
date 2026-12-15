@@ -840,7 +840,7 @@ class FitModeController(HeldKeyFilter):
                         # zeroed, as fit_peaks reads it.
                         measured_x, measured_y, _variance, _floor = measured_channels(
                             x, active.data, getattr(active, "variance", None),
-                            getattr(active, "variance_floor", 1.0))
+                            getattr(active, "variance_floor", 1.0), (left, right))
                         slope, intercept = compute_background(
                             measured_x, measured_y, left, right)
                 except FitError as exc:
