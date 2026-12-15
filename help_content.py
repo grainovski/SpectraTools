@@ -288,9 +288,8 @@ spectrum, prompting you to choose one of three formats (.txt/.spe/.spk);
 <b>.n42</b> and <b>.lzs</b> are read-only and aren't offered here. A
 spectrum with fractional counts (a scaled, added or subtracted spectrum,
 or a matrix cut) is saved to .txt and .spk rounded to the nearest whole
-count, because those formats hold whole counts only (until 7.1.0 the
-fraction was cut off instead); .spe keeps the values as they are, and they
-are rounded when the file is loaded again.</p>
+count, because those formats hold whole counts only; .spe keeps the values
+as they are, and they are rounded when the file is loaded again.</p>
 
 <h3>4. Calibrating the energy axis</h3>
 <p><b>Operations &gt; Calibration...</b> (<kbd>Ctrl+L</kbd>) opens a
@@ -352,9 +351,7 @@ hold <kbd>R</kbd> and click once for a single channel, or twice for a
 region -- then scales every <i>visible</i> spectrum (at least two must
 be visible) so they all read the same value there, useful for visually
 comparing spectra taken with different live times. Multiply keeps the
-scaled counts exactly, fractions included (since 7.1.0; earlier versions
-rounded every channel to a whole count, which at a few counts per channel
-lost or added a noticeable share of the total).</p>
+scaled counts exactly, fractions included.</p>
 
 <p><b>Align Spectra to Peak</b> (<kbd>Ctrl+J</kbd>) corrects a gain drift
 between runs of one detector: it stretches every other <i>visible</i>
@@ -379,12 +376,15 @@ fewer than 2 bins left beside it, at the end of the spectrum, is refused.
 All marks are carried to the same detector channels in every spectrum.
 The result can depend on how wide you mark the region, so leave other
 lines out of it and out of the strips beside it.</p>
-<p>When several peaks are found in the window, the one nearest the
-region's centre is taken in the active spectrum, and the one nearest the
-active spectrum's fitted line in the others. If no peak is found in a
-marked region, its highest bin is used. Each spectrum is searched over at
-least &plusmn;2 of its own bins around the expected position, so a
-coarsely binned one is not given a window narrower than its bins.</p>
+<p>When several peaks are found, the active spectrum takes the one nearest
+the click, or nearest the centre of a marked region; the others take the
+one nearest the active spectrum's fitted line. If no peak is found in a
+marked region, its highest bin is used instead, unless that is the region's
+first or last bin: it is then only the flank of a neighbouring line, and
+the region is refused. The active spectrum is searched over the region
+exactly as marked. The others are searched over at least &plusmn;2 of their
+own bins around the expected position, so a coarsely binned one is not given
+a window narrower than its bins.</p>
 <p>Each spectrum is then stretched about channel 0 by the factor g =
 (line channel in the active spectrum) / (line channel in that spectrum).
 The total is kept, apart from counts pushed past the last channel; the
@@ -439,10 +439,10 @@ scaled by the factor -- added alongside the originals, which are left
 untouched. Both spectra must have the same number of channels; picking a
 mismatched pair shows an error naming both channel counts instead of
 proceeding. Subtracting can produce negative channel counts in the
-result -- this is expected, not an error. The result is not rounded
-(since 7.1.0): a background scaled by 0.4 and subtracted at one count per
-channel used to leave about 29% of it in the spectrum, because rounding
-turned most of the small scaled values into zero. Each channel's
+result -- this is expected, not an error. The result is not rounded:
+rounding would turn most small scaled values into zero, so a background
+scaled by 0.4 and subtracted at one count per channel would leave about 29%
+of it in the spectrum. Each channel's
 uncertainty is propagated as Var(A) + factor&sup2;&middot;Var(B).</p>
 
 <h3>7. Performing a fit</h3>
@@ -480,7 +480,7 @@ fitted as background, so it is not counted in the peak&rsquo;s volume.
 rather than subtracting it first -- peak uncertainties grow when it is
 on, because they then include how well the background itself is known,
 and two extra rows (Background level and Background slope) appear in the
-panel. <b>Model weights</b> (since 7.1.0, off by default) changes how the
+panel. <b>Model weights</b> (off by default) changes how the
 channels are weighted. By default each channel's error is the square root
 of its own counts, as in TV; on a weak peak that pulls the fitted area
 low by a few percent, because channels that fluctuated down get more
@@ -529,8 +529,8 @@ and useful when a peak is too irregular to fit well, or when you only
 need a total count rather than individual peak parameters.
 Background regions are optional: marking only a fit region and
 pressing <kbd>Ctrl+I</kbd> reports the raw area and centroid (plus
-FWHM and skewness) with no background subtraction; marking two
-background regions first still works exactly as before.</p>
+FWHM and skewness) with no background subtraction; mark two
+background regions first to have the background subtracted.</p>
 
 <h3>9. Saving and exporting fit results</h3>
 <p>Every fit or integration you commit (<kbd>Ctrl+F</kbd> /
@@ -635,8 +635,8 @@ and watch the fit and the residuals redraw without it. The excluded
 point is still drawn, as a hollow marker, and its residual against the
 new fit is still shown, so you can see what you rejected and change your
 mind. The residual strip is scaled to the points the fit was made
-through, so a point excluded for sitting far off the line no longer
-squashes the rest onto the zero line; it stays on the curve above, and
+through, so a point excluded for sitting far off the line does not
+squash the rest onto the zero line; it stays on the curve above, and
 may fall outside the strip's view. <b>Suggest remaining</b> ignores
 unticked points too, since suggesting is itself an energy fit and a
 suspect anchor would place every other line wrongly. <b>Finish and save
@@ -945,7 +945,7 @@ counts, so fits and integrations on them weigh each channel by its real
 uncertainty (see "Random subtraction in a sorted γγ matrix" on the
 Knowledge Database page). A <b>.mtx</b>, a CoMPASS file, a ROOT matrix and
 a JSON written by 7.0.0 carry none, and their error bars come from the
-counts as before.</p>
+counts.</p>
 <p>Decoding a full-size <b>.mtx</b> matrix takes several seconds, so a
 <b>Reading matrix...</b> progress window appears while it works; the
 application stays responsive throughout, and the panel opens by itself
@@ -969,7 +969,7 @@ spectrum (weighted automatically by region width, same convention TV uses) and
 adds it to the main window like any other loaded spectrum -- you can
 fit, calibrate, or export it exactly the same way. Negative counts can
 appear in the result and are expected, not an error. <b>Send
-Projection</b>, beside Activate Cut (since 7.4.1), adds the projection the
+Projection</b>, beside Activate Cut, adds the projection the
 dropdown shows, X or Y, to the main window as a spectrum of its own, with
 its variance when the matrix has one and its channel axis, so a rebinned
 matrix's projection keeps its binning. It is named after the matrix,
@@ -1027,8 +1027,8 @@ file holds every event -- channel, picosecond timestamp, ADC energy and a
 word of flags -- rather than histograms. The operation pairs two
 detectors, chosen in step 1: X (CH1 by default) and Y (CH0 by default),
 the same orientation as CoMPASS's own energy-energy matrices, so the
-result overlays them. Below, CH1 and CH0 stand for X and Y as chosen.
-Opening an SData file through <b>File &gt; Open...</b> or <b>File &gt; Open
+result overlays them. Below, CH1 and CH0 stand for X and Y as chosen.</p>
+<p>Opening an SData file through <b>File &gt; Open...</b> or <b>File &gt; Open
 ROOT File...</b> asks whether to sort it (it holds no histograms to open);
 <b>Yes</b> starts the operation with that file already read into step 1.
 Several SData files picked together in File &gt; Open... are offered once,
@@ -1041,69 +1041,39 @@ chosen on it, and steps 2-4 show it alone. Step 5 then sorts every file
 with exactly those settings, one file at a time, and adds their prompt
 and random matrices; pairs are formed only within a file, never between
 the end of one file and the start of the next.</p>
-<p>The operation is five dialogs in a row, titled from "Sort List-Mode γγ
-Data — Step 1 of 5: Input" to "Step 5 of 5: Sort and Save", each with
-<b>&lt; Back</b>, <b>Next &gt;</b> and <b>Cancel</b>. <b>Back</b> returns to the previous
-step with what you chose there when you last left it with Next; what you
-changed on the current step before pressing Back is not kept, except step
-5's file options, which are kept as long as the list of files is
-unchanged (a different list starts them from the defaults again). Step 3 keeps the gain match itself -- its pairs,
-ticks and order. Since 7.4.1 it also keeps the peak source and the
-re-anchor box as you left them with Next -- a calibration run stays
-loaded and selected, and its map is kept as it was (re-anchored or not)
-rather than re-anchored again, so gain shifts measured against file 1
-stay current -- and the sensitivity and the cutoff as last set. Only the
-source file starts afresh. <b>Cancel</b> (or Escape) ends the operation at
-any step.
-The main window stays usable while the steps are open (since 7.0.4): you
-can look at, zoom and fit the spectra the sort has sent, open matrices
-and use the menus, also while a progress bar is running and while the
-gain-shift review is open, which block at most the sort's own window. The
-steps do not stay on top of the main window; click one to bring it
-forward. Only one sort can be open at a time: starting another says so and
-brings the open step forward. Quitting SpectraTools asks before cancelling
-an open sort; while a sort job is still running it refuses to quit and says
-so (the job cannot be stopped half-way) -- quit again when it has finished.
-One job runs at a time (since 7.1.0): while one of these progress bars is
-up -- the sort's own, opening a matrix, a matrix panel's Rebin or
-Symmetrize -- starting another job, a new sort, or the sort's
-<b>Next</b> says <b>Another job is still running</b> and waits for you to
-try again (<b>Back</b> and <b>Cancel</b> work as usual). Before 7.1.0 the
-second job could hold the first one's window on screen, and the main
-window with it, until the second had finished.
-A dialog you open meanwhile in another window -- a file picker, a
-message, Rebin's factors -- does not hold anything back (since 7.1.1):
-when a job finishes, its progress bar goes and its result (the next step,
-the matrix panel, step 5's summary) appears even while that dialog is
-still open. Before 7.1.1 they waited until you closed it.
-Every plot of the sort can be zoomed (since 7.0.4): the singles (step 2),
-the gain-match plot, <b>Show spectra...</b> and <b>Show fit...</b> (step 3),
-the gain-shift review and the time-difference plot (step 4) each have the
-plot toolbar (Home, Back, Forward, Pan, Zoom to rectangle), and the mouse
-wheel zooms the horizontal axis about the cursor -- up zooms in, down out,
-never past the full range. A redraw (a refit, a ticked pair) keeps the
-horizontal zoom, while the vertical range is drawn in full again; Home
-returns to the full view. While Pan or Zoom is switched on, a click on
-a peak does not pick it.
-Nothing is written to disk before you press <b>Sort and Save</b> in step
-5 -- apart from gain coefficients you choose to save in step 3 -- so
-cancelling earlier leaves nothing behind; files Sort and Save has already
-written stay. If you go back to step 1 and change the file (with several,
-the first one), the excluded flags (of the values the first file holds),
-a detector or the pairing range, the file is sorted again on Next
-and the gain match has to be redone (<b>Load coefficients...</b> brings a
-saved one back). The time windows are placed afresh too, at their defaults
-for the new data, since they were set on the first file's time spectrum.
-Adding or removing a later file (not the
-first) keeps steps 2-4 as they are -- even when that file brings a Flags
-value ticked by default -- and only drops a result step 5 has already
-sorted; so does ticking or unticking a Flags value that only later files
-hold, except that the later files' gain shifts, measured on singles sorted
-with the old ticks, are forgotten too, so step 3 asks for them to be
-measured again. The Flags ticks apply to every file. The progress windows for reading,
-sorting, gain-matching the singles and writing have no Cancel button, and
-<kbd>Esc</kbd> or the window's close button does not close them either:
-each stays until its work is done.</p>
+<p><b>Before you start</b></p>
+<ul>
+<li><b>Moving between the steps.</b> The operation is five dialogs in a row,
+titled from "Sort List-Mode γγ Data — Step 1 of 5: Input" to "Step 5 of 5:
+Sort and Save", each with <b>&lt; Back</b>, <b>Next &gt;</b> and
+<b>Cancel</b>. <b>Back</b> returns to the previous step with what you chose
+there when you last left it with Next; what you changed on the current step
+before pressing Back is not kept, except the file options of step 5.
+<b>Cancel</b> (or Escape) ends the operation at any step.</li>
+<li><b>Nothing is written to disk before</b> you press <b>Sort and Save</b>
+in step 5, apart from gain coefficients you choose to save in step 3.
+Cancelling earlier leaves nothing behind; files Sort and Save has already
+written stay.</li>
+<li><b>The main window stays usable</b> while the steps are open: you can
+look at, zoom and fit the spectra the sort has sent, open matrices and use
+the menus. Progress bars and the gain-shift review block at most the sort's
+own window. The steps do not stay on top of the main window; click one to
+bring it forward. Only one sort can be open at a time: starting another says
+so and brings the open step forward.</li>
+<li><b>One job runs at a time.</b> While a progress bar is up -- the sort's
+own, opening a matrix, a matrix panel's Rebin or Symmetrize -- starting
+another job, a new sort, or the sort's <b>Next</b> says <b>Another job is
+still running</b> and waits for you to try again (<b>Back</b> and
+<b>Cancel</b> work as usual). A dialog open in another window, such as a
+file picker, holds nothing back: when a job finishes, its result appears all
+the same.</li>
+<li><b>A job cannot be stopped half-way.</b> The progress windows for
+reading, sorting, gain-matching the singles and writing have no Cancel
+button, and <kbd>Esc</kbd> or the window's close button does not close them
+either: each stays until its work is done. Quitting SpectraTools asks before
+cancelling an open sort, and refuses while a sort job is running; quit again
+when it has finished.</li>
+</ul>
 <ol>
 <li><b>Input.</b> <b>Browse&hellip;</b> picks one or more files, which
 replace the list; <b>Add files&hellip;</b> adds more after those listed.
@@ -1189,7 +1159,19 @@ essentially every other pair -- so the random windows of step 4 have
 nothing to measure and the subtraction removes nothing. A FILTERED file is
 accepted, but step 1 shows a warning saying so, and step 4 warns again
 when the random windows hold (almost) nothing. A RAW file works too,
-with the default flag exclusions selecting what UNFILTERED holds.</p></li>
+with the default flag exclusions selecting what UNFILTERED holds.</p>
+<p><b>Changing step 1 later.</b> If you go back and change the file (with
+several, the first one), the excluded flags (of the values the first file
+holds), a detector or the pairing range, the file is sorted again on Next
+and the gain match has to be redone (<b>Load coefficients...</b> brings a
+saved one back). The time windows are placed afresh too, at their defaults
+for the new data, since they were set on the first file's time spectrum.
+Adding or removing a later file (not the first) keeps steps 2-4 as they are
+-- even when that file brings a Flags value ticked by default -- and only
+drops a result step 5 has already sorted. Ticking or unticking a Flags value
+that only later files hold does the same, except that the later files' gain
+shifts, measured on singles sorted with the old ticks, are forgotten too, so
+step 3 asks for them to be measured again.</p></li>
 <li><b>Singles.</b> Both detectors' singles at full resolution, 16384
 channels (<b>Logarithmic counts</b> is on by default), and under the plot
 each channel's counts and how many fell outside 0-16383, the events
@@ -1198,10 +1180,22 @@ pairing range. Nothing is chosen here; it is the place to see that the
 file was read the way you meant. <b>Send to main window</b> adds both
 singles to the spectrum list as ordinary spectra, named after the run
 and the channel, to fit, calibrate or save as usual; the operation stays
-open.</li>
+open.
+<p><b>Zooming, here and in the later steps.</b> The singles, the gain-match
+plot, <b>Show spectra...</b> and <b>Show fit...</b> (step 3), the gain-shift
+review and the time-difference plot (step 4) each have the plot toolbar
+(Home, Back, Forward, Pan, Zoom to rectangle), and the mouse wheel zooms the
+horizontal axis about the cursor -- up zooms in, down out, never past the
+full range. A redraw (a refit, a ticked pair) keeps the horizontal zoom,
+while the vertical range is drawn in full again; Home returns to the full
+view. While Pan or Zoom is switched on, a click on a peak does not pick
+it.</p></li>
 <li><b>Gain matching.</b> CH1 (X) is put on CH0's (Y) ADC channel scale
 by a polynomial, ch0 = P(ch1), fitted to peaks both detectors see; CH0
-itself is not changed. Under <b>Peaks from</b>, <b>This run</b> uses the
+itself is not changed. "Gain matching two detectors" on the Knowledge
+Database page explains the map, how its pairs are weighted and how far it
+can be trusted.
+<p><b>Find the peaks.</b> Under <b>Peaks from</b>, <b>This run</b> uses the
 run's own singles. <b>SData file...</b> sorts another list-mode file --
 a calibration run with lines across the range, such as Eu-152 -- with
 the same excluded flags and channels, and <b>Two spectra...</b> takes
@@ -1215,38 +1209,31 @@ energy and peaks of the same energy are paired; a Na-22 file (511 and
 (default 5 sigma) is the peak search's. <b>Find and pair peaks</b>
 searches and fits both spectra and fills the table: CH1 and CH0
 centroids, the energy (with a source), both FWHMs and the residual, with
-a <b>Use</b> box per pair. A pairing that is ambiguous is refused with
-the reason, not guessed. Fits too weak to mean anything (area under five
-times its error, or under 1% of the strongest peak's) are set aside
-before the lines are identified (since 7.1.0): with narrow, germanium-like
-lines, one-channel noise spikes in the sparse high-energy tail used to
-outnumber the real peaks and get the real ones rejected.
-<p>Under <b>Fit</b>, pairs whose CH0 centroid is below the <b>Low-channel
-cutoff</b> (default 300 channels) start unticked: the threshold edge and
-noise sit there, and their position is not set by the gain. Changing the
+a <b>Use</b> box per pair. Peaks too weak to mean anything (area under five
+times its error, or under 1% of the strongest peak's) are set aside, and a
+pairing that is ambiguous is refused with the reason, not guessed.</p>
+<p><b>Choose the pairs and the order.</b> Under <b>Fit</b>, pairs whose CH0
+centroid is below the <b>Low-channel cutoff</b> (default 300 channels) start
+unticked, since the threshold edge and noise sit there. Changing the
 cutoff re-applies the default ticks. A pair the matcher itself doubted
 also starts unticked, and moving the cutoff never ticks it. <b>Order</b>
 is <b>1 (linear)</b> or <b>2 (quadratic)</b>; order 2 needs at least four
 ticked pairs and is greyed out with fewer. It starts at 2 with four or
 more ticked pairs and at 1 otherwise, but the choice is yours. Every tick
 and every change of order refits at once. A map that is not increasing
-over the whole ADC range is refused, since it would send two CH1 channels
-to one CH0 channel.</p>
-<p>The plots show each pair's residual (unticked pairs hollow), the map
-over the whole ADC range, and CH0's singles with the gain-matched CH1
-singles laid over them. The line under the table gives the polynomial,
-written ch0 = ... ch1 like the plot titles, with the channels chosen in
-step 1, its rms and reduced chi-squared, and the CH1 channels the ticked pairs
-cover. <b>Outside that range the map is extrapolated</b>: it is drawn
-dashed over a grey band, and with order 2 the straight line through the
+over the whole ADC range is refused.</p>
+<p><b>Check the map.</b> The plots show each pair's residual (unticked pairs
+hollow), the map over the whole ADC range, and CH0's singles with the
+gain-matched CH1 singles laid over them. The line under the table gives the
+polynomial, written ch0 = ... ch1 like the plot titles, with the channels
+chosen in step 1, its rms and reduced chi-squared, and the CH1 channels the
+ticked pairs cover. <b>Outside that range the map is extrapolated</b>: it is
+drawn dashed over a grey band, and with order 2 the straight line through the
 same pairs is drawn dotted beside it. When the quadratic leaves that
 straight line by more than one FWHM (the largest FWHM among the ticked pairs)
 anywhere outside the pairs, an orange warning says by how many channels
-and where. Nothing constrains the curvature out there -- a quadratic
-that takes its curvature from a low-channel feature can be hundreds of
-channels off at the top of the range while passing through every pair --
-so use order 1, or pairs that reach further, such as a calibration
-run's.</p>
+and where. Then use order 1, or pairs that reach further, such as a
+calibration run's.</p>
 <p><b>Show spectra...</b> (under Pairing) opens a large window with the
 CH1 and CH0 spectra the peaks come from, one above the other, and below
 them CH0 with the gain-matched CH1 laid over it. Every peak the search
@@ -1261,20 +1248,16 @@ and the table, the small plots and both windows follow. A click counts
 only when the window's zoom and pan buttons are off, so zooming never
 changes a tick. Both windows can stay open beside the step while you
 work, and close with it.</p>
-<p><b>Re-anchoring a calibration run's map</b> (since 7.4.1). A
-calibration run fixes the shape of the map well, but the detectors' gains
-during it need not be the data's: on a pair of LaBr3 detectors, an Eu-152
-calibration run's map put CH1's 1173 and 1332 keV lines of the Co-60 data
-33 and 35 channels below CH0's (45 and 58 at order 1). With <b>Calibration
+<p><b>Re-anchoring a calibration run's map.</b> The detectors' gains during
+a calibration run need not be the data's. With <b>Calibration
 run</b> selected, the box <b>Re-anchor the map to this run's own
 lines</b> appears under <b>Peaks from</b>, ticked by default. With it
 ticked, the peaks both detectors show in file 1's singles (this step's
-<b>Sensitivity</b> and <b>Low-channel cutoff</b>) are found, CH1's are put
-through the calibration map P, they are paired with CH0's by the same rules
-as <b>Find and pair peaks</b>, and a straight line A, ch0 = a0 + a1
-&middot; P(ch1), is fitted to the pairs. The sort, the gain-matched singles
-and saved coefficients then use A after P, an ordinary polynomial of the
-same order as P. It runs behind a progress window, and again whenever
+<b>Sensitivity</b> and <b>Low-channel cutoff</b>) are found and paired by the
+same rules as <b>Find and pair peaks</b>, and the calibration run's map is
+corrected by a straight line fitted to them. The sort, the gain-matched
+singles and saved coefficients then use the corrected map.
+It runs behind a progress window, and again whenever
 the fit changes (<b>Find and pair peaks</b>, a tick, the order, the
 low-channel cutoff), the peak source changes, the box is ticked or
 coefficients are loaded; a change of <b>Sensitivity</b> alone does not
@@ -1290,46 +1273,46 @@ overlay stay those of the calibration run's own fit; the map plot draws
 the re-anchored map beside it, dash-dotted, with the file-1 lines it was
 anchored to as open squares. Untick the box to use the calibration run's
 map unchanged. The sort log records "re-anchored to file 1: ... at
-<i>N</i> lines" with each file-1 line, and the JSON files keep A, its
-rms and the lines. With <b>This run</b> nothing is re-anchored: the map is
-already made on file 1.</p>
+<i>N</i> lines" with each file-1 line, and the JSON files keep the straight
+line, its rms and the lines. With <b>This run</b> nothing is re-anchored: the
+map is already made on file 1.</p>
 <p><b>Later files (<i>n</i>): gain shift</b> appears when step 1 has more
-than one file. The gain match is made on the first file (This run) or on a
-calibration run; a later run of the same source can see the same lines a
-few channels away, because a detector's gain drifts. With <b>Track the gain shift of files 2&ndash;<i>n</i>
-against file 1</b> ticked, <b>Measure and review...</b> sorts each later
-file's singles (once; they are kept for a second measurement), looks in
-each detector for the reference lines, pairs them by the same rules as
-<b>Find and pair peaks</b>, and fits a straight line per detector that
-puts the file onto the reference's scale. With <b>This run</b> the
-reference lines are those of the ticked pairs, where the gain match
-has them (the first file's own, unless coefficients were loaded); a
+than one file. A detector's gain drifts, so a later run can see the same
+lines a few channels away from where file 1 does. With <b>Track the gain
+shift of files 2&ndash;<i>n</i> against file 1</b> ticked, <b>Measure and
+review...</b> sorts each later file's singles (once; they are kept for a
+second measurement), looks in each detector for the reference lines, pairs
+them by the same rules as <b>Find and pair peaks</b>, and fits a straight
+line per detector that puts the file onto file 1's scale. Peaks below the
+low-channel cutoff are not used. The reference lines depend on the peak
+source, and the step's text and the review window's introduction say which
+are in use:</p>
+<ul>
+<li>With <b>This run</b>, those of the ticked pairs, where the gain match
+has them (the first file's own, unless coefficients were loaded). A
 re-anchored map loaded with <b>This run</b> selected is measured like one
-made with Calibration run, since its pairs are a calibration run's. With <b>Calibration run</b> (since 7.4.1) they are file 1's
-own lines: the peaks found in file 1's CH0 and CH1 singles with this
-step's sensitivity and low-channel cutoff, since the data need not contain
-the calibration source's lines at all (before 7.4.1 the ticked pairs
-were used here too, and later files of another source failed). Each later file is put onto file 1's scales and then the
-calibration run's gain match is applied; file 1 itself is tied to the
-data by re-anchoring, or, with the re-anchor box unticked, assumed to
-share the calibration run's detector gains, which nothing checks. The
-step's text and the review window's introduction say which reference is
-in use. Peaks below the low-channel cutoff are not used. A table then
-shows, per file, how far each line moved in CH0 and CH1 (positive: the
-line sits lower in that file than in the first), the two straight lines
-and the status, and a plot shows the shift at each line against the file
-number. Sorting and measuring run behind a progress bar, file by file,
-so the program stays responsive (since 7.1.0); an unexpected error in
-<b>Measure and review...</b>, <b>Measure all again</b> or <b>Remove
-file</b> is reported, in the review window's status line or in a message
-box, rather than ignored. Step 5 reuses the
-singles sorted here instead of reading those files for them again.
-Untick <b>Use</b> to sort a file uncorrected. A file whose lines
-cannot be found or paired is shown as failed and is sorted uncorrected;
-<b>Remove file from the sort</b> leaves it out instead. Step 5 then sorts
-each corrected file with its CH0 put through its own line, and its CH1
-through its line and then the gain match, as one map, so each CH1 value is
-dithered once rather than twice. Changing what the measurements were made
+made with Calibration run, since its pairs are a calibration run's.</li>
+<li>With <b>Calibration run</b>, file 1's own lines: the peaks found in file
+1's CH0 and CH1 singles with this step's sensitivity and low-channel cutoff,
+since the data need not contain the calibration source's lines at all. Each
+later file is put onto file 1's scales and then the calibration run's gain
+match is applied. File 1 itself is tied to the data by re-anchoring, or, with
+the re-anchor box unticked, assumed to share the calibration run's detector
+gains, which nothing checks.</li>
+</ul>
+<p>The review window's table shows, per file, how far each line moved in CH0
+and CH1 (positive: the line sits lower in that file than in the first), the
+two straight lines and the status, and a plot shows the shift at each line
+against the file number. Untick <b>Use</b> to sort a file uncorrected. A file
+whose lines cannot be found or paired is shown as failed and is sorted
+uncorrected; <b>Remove file from the sort</b> leaves it out instead. An
+unexpected error in <b>Measure and review...</b>, <b>Measure all again</b> or
+<b>Remove file</b> is reported, in the review window's status line or in a
+message box. Sorting and measuring run behind a progress bar, file by file,
+and step 5 reuses the singles sorted here instead of reading those files for
+them again. Step 5 then sorts each corrected file with both detectors put
+through their straight lines.</p>
+<p>Changing what the measurements were made
 against makes them stale, and Next asks for them again: with <b>This
 run</b>, the ticks of the gain match; with <b>Calibration run</b>, the
 sensitivity, the low-channel cutoff, or a new gain match that moves where
@@ -1342,22 +1325,19 @@ the same set-up can reuse it without finding peaks. A re-anchored map is
 saved as the sort uses it, with its anchor. Loaded with <b>Calibration
 run</b> selected, the calibration run's own map is recovered from it and,
 with the re-anchor box ticked, re-anchored to the present file 1 (unticked,
-it is used un-anchored); with <b>This run</b> it is used as it is. <b>Skip gain matching
+it is used un-anchored); with <b>This run</b> it is used as it is.</p>
+<p><b>Skip gain matching
 (CH1 keeps its own scale)</b> sorts CH1 as it is; the two axes then have
 different gains, and such a matrix must not be symmetrized as it stands.
-With a gain match, each CH1 event is placed at random inside its
-own ADC channel when the matrix is sorted (from a fixed seed, so the sort is reproducible) before
-it is mapped, which leaves no picket-fence pattern however non-integer
-the gain; events mapped outside 0-16383 are dropped and counted in step
-5.</p>
+With a gain match, events mapped outside 0-16383 are dropped and counted in
+step 5.</p>
 <p><b>Leaving step 3 with Next</b> adds two spectra to the main window at
 once, with no button to press: CH0's singles as they are,
 <b>&lt;run&gt;_CH0_singles_gain_reference.txt</b>, and CH1's singles put on
 CH0's scale with the gain match,
 <b>&lt;run&gt;_CH1_singles_gain-matched_to_CH0.txt</b>. CH1 is mapped count
-by count, each count placed at random inside its ADC channel by the same
-rule the sort uses (from a fixed seed of its own), so the second spectrum
-holds whole counts and shows no picket fence. Counts the map sends below
+by count, by the rule the sort uses, so the second spectrum
+holds whole counts. Counts the map sends below
 channel 0 or above 16383 are dropped, as in the sort, and the main
 window's status bar says how many. With gain matching skipped, CH1's
 singles go as they are, as
@@ -1372,7 +1352,13 @@ copy of them; spectra you loaded yourself, and those added with Send to
 main window, are left alone.
 They are counts, so they fit and integrate like any spectrum read from a
 file. With several files they are the first file's; step 5 adds the sums
-over all files.</p></li>
+over all files.</p>
+<p><b>Coming back to step 3.</b> The step keeps the gain match itself (its
+pairs, ticks and order), the peak source and the re-anchor box as you left
+them with Next, and the sensitivity and the cutoff as last set. A calibration
+run stays loaded and selected, and its map is kept as it was (re-anchored or
+not) rather than re-anchored again, so gain shifts measured against file 1
+stay current. Only the source file starts afresh.</p></li>
 <li><b>Time windows.</b> The spectrum of Δt = t(CH1) &minus; t(CH0) over
 the pairing range, one bin per timestamp tick -- or, when that would be
 more than 100,000 bins (a fine timestamp of 1 ps over a wide range), bins
@@ -1472,8 +1458,10 @@ total, the seed, the variance of the net -- P + <i>w</i>&sup2;R summed over
 the cells, with its square root, stored in each JSON but not in the .mtx --
 and each file written with its size. The button now
 reads <b>Finish</b>; changing an option turns it back into Sort and Save,
-to write again.</p>
-<p><b>Settings log</b> (since 7.0.4): every sort that runs to the end (even
+to write again. If you go back from this step, its file options are kept as
+long as the list of files is unchanged; a different list starts them from the
+defaults again.</p>
+<p><b>Settings log</b>: every sort that runs to the end (even
 if writing a file fails) also appends a
 plain-text record of the sort to <b><i>base</i>_sort_log.txt</b> in the
 output folder -- the date, the SpectraTools version, the input files,
@@ -1509,7 +1497,7 @@ sort of several files finishes, the singles summed over all of them go to
 the main window by themselves, as in step 3: CH0's as they are and CH1's
 gain-matched (as they are, when gain matching was skipped), named as in
 step 3 with _<i>n</i>_files_summed added, so the summed spectra are
-matched like the matrix. Since 7.4.1 they also follow the matrix's
+matched like the matrix. They also follow the matrix's
 rebin (<b>Rebin X by</b> &hellip; <b>and Y by</b>): when X and Y are rebinned by the same factor (&times;2,
 &times;4, ...), both summed spectra are rebinned by it too, every bin the
 exact sum of the channels it covers, and they carry the rebinned channel
@@ -1525,8 +1513,7 @@ sorting the same files again, in this Sort List-Mode γγ Data or a later
 one, replaces them. <b>Send summed singles</b>, offered only with several
 files, sends the same two gain-matched spectra again, by the same rebin
 rule, replacing them --
-use it to bring one back after closing it. (Before 7.0.4 it sent both
-detectors' summed singles unmatched.) The first file's own singles, raw,
+use it to bring one back after closing it. The first file's own singles, raw,
 come from step 2's Send to main window.</p>
 <p><b>Open result</b> opens S in a Matrix panel at the binning chosen
 under Files, with its variance (the panel shows <b>Variance: P +
@@ -1544,16 +1531,16 @@ compressed</b> for the &times;16 file, 8 MiB; <b>Open &times;16 on X,
 &times;32 on Y compressed</b> when its Y factor differs). Rebinned, the
 first button reads <b>Open rebinned &times;4</b> (or <b>Open rebinned
 &times;2 on X, &times;8 on Y</b>), and a result under 256 MiB -- &times;4
-on both axes is 4096 &times; 4096, 128 MiB -- opens without asking. On the development machine a full-resolution
-result open in a Matrix panel took about 2.0 GiB of memory (measured in
-7.0.0, before the variance was added: +2,090 MiB resident, peak +2,118 MiB,
-all of it returned when the panel closed; the variance now adds to that,
-and the memory check below counts it). Before opening,
+on both axes is 4096 &times; 4096, 128 MiB -- opens without asking. On the
+development machine a full-resolution result without a variance, open in a
+Matrix panel, took about 2.0 GiB of memory (+2,090 MiB resident, peak +2,118
+MiB, all of it returned when the panel closed); the variance adds to
+that. Before opening,
 the program asks the operating system how much memory is free and
 refuses, with the numbers, when that is too little; the variance is
 counted in. <b>File &gt; Open
 Matrix...</b> does the same for a full-resolution sparse JSON, whose
-loading peaked at +2.15 GiB in 7.0.0, before files carried a variance. The full-resolution matrix is one bin per
+loading peaked at +2.15 GiB without a variance. The full-resolution matrix is one bin per
 ADC channel; a rebinned or compressed one -- here, or a JSON written by
 Sort List-Mode γγ Data and opened with Open Matrix... -- reads in ADC
 channels, each axis by its own factor, so a peak sits at the same channel
@@ -1682,8 +1669,9 @@ underneath the HowTo page's step-by-step instructions.</p>
 
 <h2>Why a tailed Gaussian?</h2>
 <p>A germanium or scintillator detector doesn't record a perfectly sharp
-line at a gamma ray's true energy -- charge-collection losses and
-incomplete charge trapping skew a fraction of events to slightly lower
+line at a gamma ray's true energy: incomplete charge collection in germanium,
+and similar losses in a scintillator (light that is not collected evenly, for
+example), skew a fraction of events to a slightly lower
 apparent energy. The result is a peak that's very close to Gaussian
 near its center, but with a low-energy shoulder a pure Gaussian can't
 reproduce. SpectraTools fits this shape directly rather than ignoring
@@ -1924,7 +1912,7 @@ two marked background regions alone. Each region's counts are averaged to
 give one level, and the line is drawn through those two points -- it is
 not a least-squares fit to the background channels, which is why its
 uncertainty can be written down exactly (see "How certain is the
-background?" above).</p>
+background?" below).</p>
 <p><kbd>Ctrl+B</kbd> draws that line before you commit to anything. It
 needs both background regions marked and nothing else -- no fit region, no
 peaks -- so it is the quickest way to check that your two regions actually
@@ -2750,56 +2738,41 @@ deliberately not propagated into the correction; only the efficiency
 value is used.</p>
 
 <h2>Saving and reloading your work</h2>
-<p><b>File &rarr; Save Fits...</b> writes every fit on the active
-spectrum to a <code>.json</code> file, and <b>Load Fits...</b> brings
-them back -- so an analysis survives closing the program.</p>
-<p>Loading asks how you want them back:</p>
-<ul>
-<li><b>Yes</b> restores the saved numbers exactly as they were reported
-when the file was written.</li>
-<li><b>No</b> fits again from the saved marks using the current version of
-the program. Use this to bring an older analysis up to date -- v4.0.0
-changed how peak areas and their uncertainties are computed, so a fit
-saved before it will not agree with one made today.</li>
-<li><b>Cancel</b> loads nothing.</li>
-</ul>
-<p>Fits saved on a spectrum binned differently from the active one are
-always fitted again, because their saved numbers are per bin of the other
-binning. Their marks are placed on the same detector channels, and the
-question is only <b>OK</b> or <b>Cancel</b>.</p>
-<p>Fits saved against a different spectrum can be loaded too -- comparing
-one run's fits against another's is a normal thing to want -- and you are
-told when that is what is happening, because the marks land wherever
-those channel numbers fall in the spectrum you are looking at.</p>
-<p>Every file records the schema version it was written with, and the
-program keeps a reader for each one, so files written by older versions
-keep opening.</p>
-<p><b>File &rarr; Reload Spectrum</b> (<kbd>F5</kbd>) re-reads the active
-spectrum from disk while keeping its calibration, fits and marks -- for
-watching a measurement that is still running. If the length or the binning
-changes (the file has grown, or the spectrum had been rebinned), the fits
-and marks are cleared and you are told: they are anchored to bin numbers,
-which may then no longer point at the same thing. A spectrum the program made -- a sum or
-difference, a matrix cut, an efficiency-corrected copy, sorted singles --
-was never read from a file, so there is nothing to re-read; Reload says so
-and leaves it as it is.</p>
+<p>The steps are on the HowTo page, under "10. Saving and reloading fits" and
+"1. Loading a spectrum". This is why they work as they do.</p>
+<p><b>Restored or fitted again.</b> A fits file holds both the numbers as they
+were reported and the marks they came from. Restoring the numbers shows
+exactly what was reported. Fitting again from the marks uses the method of the
+current version: v4.0.0 changed how peak areas and their uncertainties are
+computed, so a fit saved before it will not agree with one made today.</p>
+<p><b>A spectrum binned differently.</b> The saved numbers are per bin of the
+binning they were made on, so on a spectrum binned differently they would be
+wrong. There the fits can only be made again, from marks placed on the same
+detector channels.</p>
+<p><b>Another spectrum's fits.</b> Comparing one run's fits against
+another's is a normal thing to want, so it is allowed. You are told, because
+the marks land wherever those channel numbers fall in the spectrum you are
+looking at.</p>
+<p><b>Older files.</b> Every file records the schema version it was written
+with, and the program keeps a reader for each one, so files written by older
+versions keep opening.</p>
+<p><b>Reloading.</b> Reload Spectrum is meant for watching a measurement that
+is still running, so fits and marks stay. They are anchored to bin numbers,
+though: if the length or the binning changes (the file has grown, or the
+spectrum had been rebinned), those may no longer point at the same thing,
+and the fits and marks are cleared. A spectrum the program made, such as a
+sum, a matrix cut or sorted singles, was never read from a file, so there is
+nothing to re-read.</p>
 
 <h2>Exporting results</h2>
-<p>"Export Fit..." and "Export All Fits..." write in whichever format the
-filename's extension asks for:</p>
-<ul>
-<li><code>.txt</code> -- the readable report, with the full breakdown per
-fit.</li>
-<li><code>.csv</code> -- one row per peak, for a spreadsheet. An
-uncertainty the fit could not determine is left as an empty cell rather
-than the text "n/a", so a spreadsheet still treats the column as
-numbers.</li>
-<li><code>.tex</code> -- a LaTeX <code>tabular</code>, one row per peak,
-ready to paste into a paper.</li>
-</ul>
-<p>When a calibration is active, positions and widths are exported in keV
-and the column headers say so. Areas are never converted -- they are
-counts, and counts have no energy equivalent.</p>
+<p>The HowTo page's "9. Saving and exporting fit results" gives the steps and
+the three formats (<code>.txt</code>, <code>.csv</code> and
+<code>.tex</code>). Two of the choices need a reason. In <code>.csv</code> an
+uncertainty the fit could not determine is an empty cell rather than the text
+"n/a", so a spreadsheet still treats the column as numbers. With a
+calibration active, positions and widths are exported in keV, but areas
+are not. Areas are never converted: they are counts, and counts have no
+energy equivalent.</p>
 
 <h2>Why peaks in one fit share a width</h2>
 <p>Every peak in a single fit is fitted with <i>one</i> width by
@@ -3074,20 +3047,6 @@ the same rule on any axis: summing <i>f</i> bins of width <i>w</i> gives
 bins of width <i>w</i>&middot;<i>f</i> at the mean channel of the bins
 they hold, so a peak keeps its channel.</p>
 
-<h2>Gating on more than one peak</h2>
-<p>You can mark more than one cut region. Every marked gate is summed
-into the one cut spectrum, and the channel count used to weight the
-background (<code>N<sub>cut</sub></code> above) totals across all of
-them, so the subtraction stays correct however many you use.</p>
-<p>This is what you want when a cascade has several members you trust:
-gating on two or three of them at once collects the coincidences from
-all of them, which builds statistics faster than gating on one. It is
-only worthwhile while every gate really is the same cascade -- a gate
-placed on a contaminant adds that contaminant's coincidences to the
-result along with everything else.</p>
-<p>Overlapping gates are counted once, not twice, so a channel covered
-by two of them contributes what it actually holds.</p>
-
 <h2>How the cut's background is weighted</h2>
 <p>Written out, activating a cut computes, for every channel of the
 <i>other</i> axis:</p>
@@ -3130,6 +3089,20 @@ channels twice. The rule used here comes from HDTV, TV's ROOT-based
 successor, which normalises by the channels actually summed and merges
 overlapping bands before using them.</p>
 
+<h2>Gating on more than one peak</h2>
+<p>You can mark more than one cut region. Every marked gate is summed
+into the one cut spectrum, and the channel count used to weight the
+background (<code>N<sub>cut</sub></code> above) totals across all of
+them, so the subtraction stays correct however many you use.</p>
+<p>This is what you want when a cascade has several members you trust:
+gating on two or three of them at once collects the coincidences from
+all of them, which builds statistics faster than gating on one. It is
+only worthwhile while every gate really is the same cascade -- a gate
+placed on a contaminant adds that contaminant's coincidences to the
+result along with everything else.</p>
+<p>Overlapping gates are counted once, not twice, so a channel covered
+by two of them contributes what it actually holds.</p>
+
 <h2>Why a cut's uncertainty is not &radic;N</h2>
 <p>A spectrum read from a file is a set of Poisson counts: a channel
 holding <i>N</i> counts has variance <i>N</i>, and its uncertainty is
@@ -3160,8 +3133,11 @@ channels as it shares the counts (see "Aligning spectra" below).</p>
 spectrum's own units: 1 for raw counts, and f&sup2; after Multiply or
 Normalize by f. Without such a floor an empty channel would carry an
 unlimited weight. Because the floor scales with the spectrum, multiplying
-by a factor does not change the relative uncertainties of a fit, or which
-peaks the peak search finds.</p>
+by a factor does not change which peaks the peak search finds. With the
+default weights it does not change the relative uncertainties of a fit
+either. With <b>Model weights</b> ticked it can, because those replace the
+weights of raw counts only; a scaled spectrum is fitted with its own
+variance.</p>
 <p>The practical effect is that fitted uncertainties on a cut are
 <i>larger</i> than a naive &radic;N treatment would report, and the
 reduced chi-square is more honest. If you compare a fit on a cut against
@@ -3169,6 +3145,7 @@ one on a raw spectrum with similar counts, expect the cut's error bars to
 be wider. That is the correct answer, not a defect.</p>
 
 <h2>Aligning spectra</h2>
+<!-- figure: one line in two spectra, before and after Align -->
 <p><b>The stretch.</b> A gain drift multiplies every pulse height by the
 same factor, so <b>Align Spectra to Peak</b> (HowTo, "5. Multiply, Rebin,
 Normalize, and Align") scales the channel axis by one factor about channel
@@ -3185,14 +3162,18 @@ channel does not: its counts really scatter with only <i>f</i>&sup2; of
 the old variance, and the rest is correlation with the neighbour that
 received the other part. Fits treat channels as independent, so
 on an aligned spectrum a good fit gives a reduced chi-squared of about
-<b>0.67</b> instead of 1. The value for one peak changes with how the old
-and new channels happen to overlap there, roughly between 0.4 and 1. Do
+<b>0.67</b> on average instead of 1. The value for one peak lies roughly
+between 0.4 and 1, for two reasons: how the old and new channels happen to
+overlap there, which alone gives between 0.5 and 1, and the ordinary
+statistical scatter of any chi-squared. Do
 not read it as an overfit, and do not compare it with the active
 spectrum's, which was not stretched. The fitted positions and areas, and
 their uncertainties, need no correction.</p>
-<p><b>Peaks become slightly wider.</b> Splitting a channel's counts between
-two neighbours spreads them, by 1/6 of a channel squared on average. A peak
-of width &sigma; (in channels, as fitted before aligning) grows by</p>
+<p><b>Peaks become slightly wider.</b> The stretch itself makes a peak g
+times as wide in channels, as it should. Splitting a channel's counts between
+two neighbours spreads them a little more, by 1/6 of a channel squared on
+average. So a peak of width &sigma; (in channels, as fitted before aligning)
+grows, besides being multiplied by g, by a further factor</p>
 <p style="text-align:center"><code>&radic;(1 + 1 / (6&middot;&sigma;&sup2;))</code></p>
 <p>on average: 12% at &sigma; = 0.8, 6% at 1.2, 2% at 2 and 0.5% at 4. It
 varies from peak to peak, from nothing where the channels line up to about
@@ -3219,11 +3200,118 @@ fail the width test although the line is the right one.</p>
 <p><b>Fitting a marked region.</b> With a single channel marked, the fit
 and background windows are chosen automatically, as in automatic
 calibration, and in a crowded spectrum there may be no clear background
-to read. Marking a region makes the fit use exactly that region, with the
+to read. Marking a region makes the fit use that region instead (in another
+spectrum with coarse bins, widened to at least &plusmn;2 of its bins around
+the expected position), with the
 background from the two marked background regions or, without them, from a
 strip on each side (15% of the region's width, at least 3 bins). A
 neighbouring line inside the region or the strips pulls the fit, so the
 factor can change with the width you mark.</p>
+
+<h2>Gain matching two detectors</h2>
+<!-- figure: gain match overlay and the map's extrapolation band -->
+<p>The two axes of a γγ matrix come from two detectors, each with its own gain
+and offset, so one gamma ray falls at different channels on X and Y. Comparing
+the axes, or folding the matrix onto itself, needs both on one scale. Step 3
+of Sort List-Mode γγ Data (HowTo, "16. Sorting list-mode γγ data") puts CH1
+(the X detector) on CH0's scale (the Y detector). CH0 is the reference and is
+not changed.</p>
+<p><b>The map.</b> It is a polynomial of order 1 or 2,</p>
+<p style="text-align:center"><code>ch0 = P(ch1) = p0 + p1 &middot; ch1 (+ p2 &middot; ch1&sup2;)</code></p>
+<p>fitted to pairs of peaks: the fitted centroids of the same line in the two
+singles spectra, which are taken as raw counts. p1 is the ratio of the two
+gains, p0 comes from the offsets, and p2 allows for
+responses that curve differently, as two scintillators' can. The map has to
+rise over the whole ADC range. One that turned over would send two CH1
+channels to one CH0 channel, so it is refused.</p>
+<p><b>Which peak is which.</b> A gain fitted to a wrong pairing can pass
+through its points and look entirely reasonable, so the program refuses an
+ambiguous pairing rather than guess:</p>
+<ul>
+<li><b>By position.</b> It looks for the straight line from CH1 to CH0 that
+explains the most peaks, each to within half the expected FWHM. Once four or
+more pairs are found, pairs a straight line is too stiff to reach are added
+under a quadratic through them, up to three quarters of the paired range
+beyond it.</li>
+<li><b>With a source file.</b> Each detector is identified against the
+source's energies by itself, and peaks of the same energy are paired. This is
+the way when the gain is too non-linear for one straight line to pair the
+peaks.</li>
+<li><b>With only two or three pairs,</b> as from Na-22, the pairing must
+include the two strongest peaks, and no other such pairing may explain as
+many. Two pairs fix a straight line exactly, so nothing then confirms
+them.</li>
+<li><b>With five or more pairs</b> the areas are checked too. For a line both
+detectors see, the ratio of the two areas is the ratio of their efficiencies,
+which changes smoothly with energy. A pair that stands out starts
+unticked.</li>
+</ul>
+<p>Very weak fits are set aside before any of this. In a spectrum with narrow,
+germanium-like lines, one-channel noise spikes in the sparse high-energy tail
+can outnumber the real peaks, and would get the real ones rejected for their
+width. Pairs below the low-channel cutoff start unticked because the threshold
+edge and noise sit there, and their position is not set by the gain.</p>
+<p><b>The weights.</b> Both centroids of a pair have errors, but a
+least-squares fit takes ch1 as exact. The error of ch1 is therefore carried
+over to ch0 through the slope of the map (the effective-variance method), and
+each pair gets the variance</p>
+<p style="text-align:center"><code>&sigma;&sup2; = &sigma;<sub>CH0</sub>&sup2; + (P&prime;(ch1) &middot; &sigma;<sub>CH1</sub>)&sup2;</code></p>
+<p>The slope comes from the fit itself, so the weighted fit is made three
+times, each with the slope of the one before. The reduced chi-squared uses
+the same weights. Near 1, the pairs miss the map by about their centroid
+errors; far above 1, the map has the wrong shape, a pair is wrong, or the
+centroid errors are too small. With no
+more pairs than coefficients there is none to give. The error bars on the
+residual plots are CH0's centroid errors alone.</p>
+<p><b>Order 2, and where the map can be trusted.</b> Three points fix a
+quadratic exactly, so order 2 needs at least four ticked pairs: the fewest that
+can disagree with it. The map is measured only between the lowest and the
+highest ticked pair. Nothing constrains the curvature outside them: a
+quadratic that takes its curvature from a low-channel feature can be hundreds
+of channels off at the top of the range while passing through every pair. That
+is why step 3 compares it with the straight line through the same pairs, and
+warns when the two part by more than one FWHM. Use order 1 there, or a
+calibration run with lines across the range.</p>
+<p><b>Placing each event.</b> An ADC value is a whole number that stands for
+anything within half a channel of it. Mapping the whole numbers themselves
+would leave a regular pattern, a <b>picket fence</b>: with a slope above 1
+some CH0 channels would never be filled, and below 1 some would be filled from
+two CH1 channels. So each CH1 event is first placed at random inside its own
+channel (a dither):</p>
+<p style="text-align:center"><code>ch0 = floor(P(ch1 &minus; &frac12; + u) + &frac12;),&nbsp;&nbsp;&nbsp; u random between 0 and 1</code></p>
+<p>This leaves no pattern however non-integer the gain. The random numbers
+start from a fixed seed, so the same sort gives the same matrix. The
+gain-matched singles sent to the main window are placed by the same rule, from
+a seed of their own. The overlay plots of step 3 are only drawn: there each
+channel's counts are shown at P(ch1), divided by the slope, with nothing
+random.</p>
+<p><b>Re-anchoring a calibration run's map.</b> A calibration run fixes the
+shape of the map well, but the detectors' gains during it need not be the
+data's. On a pair of LaBr3 detectors, an Eu-152 calibration run's map put
+CH1's 1173 and 1332 keV lines of the Co-60 data 33 and 35 channels below CH0's
+(45 and 58 at order 1). Re-anchoring keeps the shape and corrects the rest.
+CH1's peaks in the data's first file are put through P and paired with CH0's,
+and a straight line is fitted to the pairs:</p>
+<p style="text-align:center"><code>ch0 = a0 + a1 &middot; P(ch1)</code></p>
+<p>The result is an ordinary polynomial of the same order as P. A straight line
+has two coefficients, so at least two lines both detectors show are needed.
+The coefficient errors given for a re-anchored map in the sort log, and the
+covariance saved with its coefficients, are approximate, because they leave
+out the correlation between the straight line and P. The uncertainty of the map
+they imply is a few percent too small near the data's lines, and up to 1.7
+times too large where the map is extrapolated. The matrix does not depend on
+them.</p>
+<p><b>Gain shift between files.</b> Gains drift with temperature and rate.
+Summed without correction, a line is broadened by the drift between the files,
+and a gate set on file 1's position catches a different part of each file's
+peak. Each tracked later file therefore gets a straight line per detector, D0
+for CH0 and D1 for CH1, from its own lines to the same lines in file 1, and is
+sorted with</p>
+<p style="text-align:center"><code>CH0: D0(ch0),&nbsp;&nbsp;&nbsp; CH1: P(D1(ch1))</code></p>
+<p>A drift is a change of gain and offset, which is what a straight line
+describes. For CH1 the two maps are applied as one, so each value is dithered
+once rather than twice. CH0 of a corrected file is dithered too, from a seed of
+its own.</p>
 
 <h2>Random subtraction in a sorted γγ matrix</h2>
 <p>Two detectors fire together for two reasons: both gamma rays came

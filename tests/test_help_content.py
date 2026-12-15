@@ -723,7 +723,7 @@ def test_knowledge_database_documents_saving_and_reloading_work():
     # matters is that v4.0.0 changed the numbers.
     text = _rendered_text(build_knowledge_database_html())
     assert "Saving and reloading your work" in text
-    assert "Yes restores" in text and "No fits again" in text
+    assert "shows exactly what was reported" in text
     assert "changed how peak areas" in text
     # Schema versioning, so old files keep opening.
     assert "schema version" in text
@@ -2422,13 +2422,16 @@ def test_howto_says_how_a_text_file_is_read(tmp_path):
             load_histogram_with_notes(str(path))
 
 
-def test_both_pages_describe_load_fits_with_the_dialogs_own_buttons():
+def test_howto_describes_load_fits_with_the_dialogs_own_buttons():
     howto = _section(build_howto_html(), "10. Saving and reloading fits")
+    for said in ("Yes restores the saved numbers", "No re-runs each fit from its saved marks",
+                 "Cancel loads nothing", "you are asked OK or Cancel instead",
+                 "binned differently"):
+        assert said in howto, said
     kb = _section(build_knowledge_database_html(), "Saving and reloading your work")
+    assert '"10. Saving and reloading fits"' in kb and "binned differently" in kb
     for text in (howto, kb):
-        for said in ("Yes", "No", "Cancel", "OK", "binned differently"):
-            assert said in text, said
-        assert "Restore" not in text and "Re-run" not in text
+        assert "Restore " not in text and "Re-run" not in text
 
 
 def test_kb_tail_fraction_is_a_share_of_the_height():
@@ -2489,9 +2492,28 @@ def test_kb_explains_aligning_spectra():
         share.append((out ** 2).sum())
     assert abs(np.mean(spread) - 1 / 6) < 0.002
     assert abs(np.mean(share) - 2 / 3) < 0.004
-    for sigma, percent in ((0.8, 12), (1.2, 6), (2.0, 2)):
-        assert round(100 * ((1 + 1 / (6 * sigma ** 2)) ** 0.5 - 1)) == percent
-        assert f"{percent}%" in section
+    for sigma, percent in ((0.8, "12% at &sigma; = 0.8"), (1.2, "6% at 1.2"),
+                           (2.0, "2% at 2"), (4.0, "0.5% at 4")):
+        grown = 100 * ((1 + 1 / (6 * sigma ** 2)) ** 0.5 - 1)
+        stated = float(percent.split("%")[0])
+        assert round(grown, 0 if stated >= 1 else 1) == stated, (sigma, grown)
+        assert percent in section, percent
+    # The growth is on top of the stretch itself.
+    assert "multiplied by g" in section
+    # The overlap alone gives f^2 + (1-f)^2, between 1/2 and 1.
+    assert 0.5 <= min(share) < 0.51 and 0.99 < max(share) <= 1.0
+    assert "between 0.5 and 1" in section and "statistical scatter" in section
+    # The offset formula and its worked example: channel = o + k E in the
+    # active spectrum, o + (k / gain) E in the other; g from the marked line.
+    assert ("(g &minus; 1) &middot; o &middot; (1 &minus; E / E marked )"
+            in section), section
+    o, g, e_marked, e = 20.0, 1.01, 1000.0, 2000.0
+    k = 1.0
+    # p_ref = o + k Em; the other line sits at p_ref / g = o + k' Em.
+    k2 = ((o + k * e_marked) / g - o) / e_marked
+    off = abs(g * (o + k2 * e) - (o + k * e))
+    assert abs(off - abs((g - 1) * o * (1 - e / e_marked))) < 1e-9
+    assert round(off, 3) == 0.2 and "0.2 channels off" in section
 
 
 def test_kb_says_the_variance_floor_follows_the_scale():
@@ -2502,3 +2524,124 @@ def test_kb_says_the_variance_floor_follows_the_scale():
                        "Why a cut's uncertainty is not &radic;N")
     assert "one count in the spectrum's own units" in section
     assert "Align Spectra" in section
+
+
+# ---------------------------- Help audit 7.4.2, K1-K5 and H15 (structure)
+
+
+def test_howto_carries_no_version_history():
+    """K1: a version is named only where a file's contents depend on it
+    (JSON matrices without a variance) or a saved fit does (v4.0.0)."""
+    text = _rendered_text(build_howto_html())
+    history = re.findall(r"(?i)\b(?:since|before|until) (?:version )?v?\d\.\d", text)
+    assert len(history) <= 1, history            # "since v4.0.0 changed how ..."
+    assert set(re.findall(r"(?<![\d.])\d\.\d\.\d\b", text)) == {"4.0.0", "7.0.0", "7.0.1"}
+    assert "Earlier versions" not in text and "earlier versions" not in text
+    # Control: the pattern finds the asides this replaced.
+    assert re.search(r"(?i)\bsince (?:version )?v?\d\.\d", "(since 7.1.0)")
+
+
+def test_list_mode_section_opens_with_a_short_list():
+    """K2: what holds for every step, before step 1, as a list."""
+    html = build_howto_html()
+    start = html.index("Sorting list-mode γγ data</h3>")
+    opening = html[start:html.index("<ol>", start)]
+    assert "Before you start" in opening and opening.count("<li>") >= 4
+    assert len(_rendered_text(opening).split()) < 650
+    for block in re.split(r"</(?:p|li)>", opening):
+        assert len(_rendered_text(block).split()) <= 150, _rendered_text(block)[:80]
+    text = _rendered_text(opening)
+    for said in ("Nothing is written to disk before", "Another job is still running",
+                 "have no Cancel button"):
+        assert said in text, said
+
+
+def test_kb_above_and_below_point_the_right_way():
+    """K3: every '"<section>" above/below' on the page is on that side."""
+    html = _strip_base64_images(build_knowledge_database_html())
+    headings = [(m.start(), _rendered_text(m.group(1)).strip().lower())
+                for m in re.finditer(r"<h[234]>(.*?)</h[234]>", html, re.S)]
+    checked = 0
+    for m in re.finditer(r'"([^"<>]{5,90}(?:<[^>]+>[^"<>]*)*)"\s+(above|below)', html):
+        name = _rendered_text(m.group(1)).strip().lower().rstrip("?")
+        at = [pos for pos, title in headings if title.startswith(name)]
+        if not at:
+            continue
+        checked += 1
+        right = min(at) < m.start() if m.group(2) == "above" else max(at) > m.start()
+        assert right, (name, m.group(2))
+    assert checked >= 6, checked
+    titles = [title for _pos, title in headings]
+    assert (titles.index("how the cut's background is weighted")
+            < titles.index("gating on more than one peak"))
+
+
+def test_kb_does_not_repeat_the_howto_steps():
+    """K4: the KB gives reasons and names the HowTo section for the steps."""
+    html = build_knowledge_database_html()
+    saving = _section(html, "Saving and reloading your work")
+    export = _section(html, "Exporting results")
+    assert '"1. Loading a spectrum"' in saving
+    assert '"9. Saving and exporting fit results"' in export
+    assert "writes every fit on the active" not in saving
+    assert "ready to paste" not in export
+    howto = _rendered_text(build_howto_html())
+    assert "ready to paste into a paper" in howto and "writes every fit on the active" in howto
+
+
+def test_kb_tail_cause_covers_both_detector_kinds():
+    section = _section(build_knowledge_database_html(), "Why a tailed Gaussian?")
+    assert "charge trapping" not in section
+    assert "incomplete charge collection in germanium" in section
+    assert "scintillator" in section
+
+
+def test_kb_explains_gain_matching():
+    """H15: the why of step 3, with its numbers taken from the code."""
+    import numpy as np
+    import auto_calibrate
+    import gain_match
+
+    section = _section(build_knowledge_database_html(), "Gain matching two detectors")
+    flat = section.replace(" ", "")
+    assert gain_match.MIN_PAIRS_QUADRATIC == 4 and "at least four ticked pairs" in section
+    assert auto_calibrate.INLIER_FWHM == 0.5 and "half the expected FWHM" in section
+    assert auto_calibrate.EFFICIENCY_MIN_POINTS == 5 and "five or more pairs" in section
+    assert gain_match.EXTEND_REACH == 0.75 and "three quarters of the paired range" in section
+    assert gain_match._WEIGHT_ITERATIONS == 3 and "three times" in section
+    assert "P&prime;(ch1)&middot;&sigma;CH1" in flat
+    assert "floor(P(ch1&minus;&frac12;+u)+&frac12;)" in flat
+    assert "picket fence" in section
+    # The sort log prints the coefficient errors (listmode_output_dialog),
+    # so the page says what they are worth for a re-anchored map.
+    assert "(+/- " in open("listmode_output_dialog.py", encoding="utf-8").read()
+    assert "in the sort log" in section and "are approximate" in section
+    assert "ch0=a0+a1&middot;P(ch1)" in flat and "P(D1(ch1))" in flat
+    # The picket fence is real: rounding without the dither leaves every
+    # CH0 channel the gain skips empty; the sort's rule fills them.
+    m = gain_match.GainMatch([0.0, 1.25])
+    e = np.repeat(np.arange(100, 200), 400)
+    plain = np.bincount(np.floor(m.map(e) + 0.5).astype(int), minlength=260)[130:240]
+    dithered = np.bincount(m.apply(e, seed=1, nchan=400)[0], minlength=260)[130:240]
+    assert (plain == 0).sum() > 15 and (dithered == 0).sum() == 0
+
+    howto = _listmode_howto_text()
+    assert '"Gain matching two detectors" on the Knowledge Database page' in howto
+    for moved in ("picket", "dithered once rather than twice",
+                  "Nothing constrains the curvature"):
+        assert moved not in howto, moved
+
+
+def test_howto_align_says_which_peak_is_taken():
+    section = _section(build_howto_html(), "5. Multiply, Rebin, Normalize, and Align")
+    assert "nearest the click" in section
+    assert "first or last bin" in section
+    assert "exactly as marked" in section
+    kb = _section(build_knowledge_database_html(), "Aligning spectra")
+    assert "makes the fit use exactly that region" not in kb
+
+
+def test_kb_limits_the_scaling_claim_to_the_default_weights():
+    section = _section(build_knowledge_database_html(),
+                       "Why a cut's uncertainty is not &radic;N")
+    assert "With the default weights" in section and "Model weights" in section
