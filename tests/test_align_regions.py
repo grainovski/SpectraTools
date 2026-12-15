@@ -87,6 +87,16 @@ def test_add_stores_region_in_detector_channels_and_clears_marks(qapp):
         "Mark another, or Ctrl+J to align.")
 
 
+def test_add_refuses_a_zero_width_region(qapp):
+    main_window, _ = _window()
+    _mark(main_window, 100.0, 100.0)
+    main_window.add_alignment_region_action.trigger()
+    assert _message(main_window) == (
+        "Mark a region of more than one channel (hold R, click twice at its edges).")
+    assert main_window._alignment_regions == []
+    assert main_window.fit_controller.state.fit_region == (100.0, 100.0)
+
+
 def test_add_keeps_both_b_regions_with_the_region(qapp):
     axis = ChannelAxis(8.0, 4.0)
     main_window, active = _window(axis=axis)
@@ -345,6 +355,50 @@ def test_regions_too_close_refuse_everything(qapp):
     assert np.array_equal(other.data, before)
     assert main_window.undo_alignment_action.isEnabled() is False
     assert len(main_window._alignment_regions) == 2
+
+
+def test_multi_region_all_skipped_keeps_stored_regions_and_current_marks(qapp):
+    main_window, active, other = _pair()
+    counts = _lines(_drifted(_LINES)[:1], seed=3, sigma=3.0 / _B)
+    counts[1300:] = 0
+    lacking = _spectrum(main_window, "lacking.txt", counts)
+    main_window.spectra.remove(other)
+    main_window._plot_data()
+    before = lacking.data.copy()
+    _store(main_window, [_REGIONS[0]])
+    _mark(main_window, *_REGIONS[1])
+    main_window.align_action.trigger()
+    assert "Skipped:" in _message(main_window)
+    assert np.array_equal(lacking.data, before)
+    assert main_window.undo_alignment_action.isEnabled() is False
+    assert len(main_window._alignment_regions) == 1
+    assert main_window.fit_controller.state.fit_region == _REGIONS[1]
+
+
+def test_one_region_all_skipped_still_resets_marks(qapp):
+    main_window, active, other = _pair(lines=(500.0,), other_lines=[])
+    other.data[:] = 0
+    _mark(main_window, 470.0, 530.0)
+    main_window.align_action.trigger()
+    assert "Skipped:" in _message(main_window)
+    assert main_window.fit_controller.state.fit_region is None
+
+
+def test_current_region_overlapping_a_stored_one_refuses_at_align(qapp):
+    main_window, active, other = _pair()
+    _store(main_window, [_REGIONS[0]])
+    lo, hi = _REGIONS[0]
+    _mark(main_window, lo + 10.0, hi + 10.0)
+    data_before, active_before = other.data.copy(), active.data.copy()
+    stored = list(main_window._alignment_regions)
+    main_window.align_action.trigger()
+    assert _message(main_window) == "Align: regions 1 and 2 overlap."
+    assert np.array_equal(other.data, data_before)
+    assert np.array_equal(active.data, active_before)
+    assert main_window.undo_alignment_action.isEnabled() is False
+    assert main_window._alignment_undo == []
+    assert main_window._alignment_regions == stored
+    assert main_window.fit_controller.state.fit_region == (lo + 10.0, hi + 10.0)
 
 
 def test_active_region_unfittable_changes_nothing(qapp):

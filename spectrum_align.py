@@ -369,9 +369,9 @@ def linear_map(p_ref, err_ref, p, err):
             b_new = c1 / scale
             if not (math.isfinite(b_new) and b_new > 0):
                 raise AlignError(f"slope must be finite and positive, got {b_new!r}")
-            moved = abs(b_new - b) <= 1e-10 * abs(b_new)
+            settled = abs(b_new - b) <= 1e-10 * abs(b_new)
             b = b_new
-            if moved:
+            if settled:
                 break
         if usable:
             var = er ** 2 + b ** 2 * ex ** 2   # weights at the final b

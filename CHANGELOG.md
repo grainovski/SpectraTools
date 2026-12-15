@@ -26,7 +26,7 @@ Tests: TBD (was 3061).
   active spectrum's (weight 1 / (sigma_ref^2 + b^2 sigma^2), iterated on
   b), with the same count-conserving split of counts and variance as the
   stretch; counts can now be lost at either end. The message gives a and b
-  with their errors, for example x' = -31.08(19) + 1.03118(37)*x. With
+  with their errors, for example x' = -31.08(19) + 1.03118(37)·x. With
   three or more regions it also gives the reduced chi-squared of the line
   (n/a when a centroid has no usable error and the line is fitted
   unweighted); above 1 it enlarges the errors by its square root, below 1
@@ -53,8 +53,8 @@ Tests: TBD (was 3061).
   and errors, chi-squared, and the refusals. Figure 8 has a second row: a
   gain and offset drift aligned on one region and on two.
 - Knowledge Database: a clickable table of contents under the title,
-  built from the page's headings, with every section and subsection
-  linked and a small "Contents" link at the end of each section.
+  built from the page's headings, with every section (h2) and
+  subsection (h3) linked and a small "Contents" link at the end of each section.
 
 ## [7.4.3] - 2026-12-15
 

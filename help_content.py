@@ -98,7 +98,7 @@ def _slug(heading_html):
 
 def _with_contents(page_html):
     """Gives every <h2>/<h3> of a page a unique id and inserts a clickable,
-    nested Contents list after the first <p> (the intro) following the <h1>,
+    nested Contents list before the first <h2 (after the intro),
     plus a small back-link before each later <h2> and at the end. Built from
     the page's own headings, so a section added later appears by itself."""
     used = {"contents"}
@@ -567,8 +567,9 @@ the calibration off and on. A region that overlaps one already stored is
 not added. <b>Operations &gt; Clear Alignment Regions</b>
 (<kbd>Ctrl+Shift+K</kbd>) forgets them all. They are also cleared after an
 alignment that aligned at least one spectrum; when Align refuses, or skips
-every spectrum, they are kept, so you can change the marks and try
-again. With only one region -- one stored and none marked, or one marked
+every spectrum, they are kept, and so are the R and B marks still set, so
+you can change them and try again. (With one region only, the marks are
+cleared after a skipped alignment, as before.) With only one region -- one stored and none marked, or one marked
 and none stored -- Align stretches about channel 0 as described above. A
 single-channel R mark (one click, not a region) is not used while regions
 are stored.</p>

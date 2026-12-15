@@ -1523,7 +1523,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             where += " / " + ", ".join(f"{self.raw_to_display(p):.2f}" for p in p_ref) + " keV"
         self._finish_alignment(
             f"Aligned {_spectra_count(len(maps))} at {len(regions)} regions ({where})",
-            maps, skipped, lost_notes, notes, undo)
+            maps, skipped, lost_notes, notes, undo, keep_marks_if_none=True)
 
     @staticmethod
     def _note_alignment_loss(spectrum, name, lost, lost_notes):
@@ -1533,10 +1533,12 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         if abs(lost) > ALIGN_LOST_REPORT_FRACTION * total:
             lost_notes.append(f"{lost:.1f} counts in {name}")
 
-    def _finish_alignment(self, head, aligned, skipped, lost_notes, notes, undo):
+    def _finish_alignment(self, head, aligned, skipped, lost_notes, notes, undo,
+                          keep_marks_if_none=False):
         """Apply an alignment (both paths): replace the data, keep one level
         of undo, clear fits and marks (and the stored regions once anything
-        was aligned), and report."""
+        was aligned), and report. With keep_marks_if_none (the regions path)
+        the R/B marks stay when nothing was aligned, to retry."""
         if undo:
             # One level: a new alignment replaces whatever could be undone.
             self._alignment_undo = []
@@ -1549,7 +1551,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         if aligned:
             self._alignment_regions = []
 
-        self.fit_controller.reset_marks()
+        if aligned or not keep_marks_if_none:
+            self.fit_controller.reset_marks()
         self._plot_data(preserve_view=True)
         self._update_operations_availability()
 
@@ -1599,6 +1602,10 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         region = self._current_marked_region()
         if region is None:
             show("Mark a region (hold R, click twice) first.", 8000)
+            return
+        if region.lo == region.hi:
+            show("Mark a region of more than one channel "
+                 "(hold R, click twice at its edges).", 8000)
             return
         for n, other in enumerate(self._alignment_regions, start=1):
             if region.lo < other.hi and other.lo < region.hi:
