@@ -6,11 +6,14 @@ a generated page has zero dependencies once written to disk."""
 
 import base64
 import functools
+import html
 import os
 import shutil
 import subprocess
+import re
 import sys
 import tempfile
+import unicodedata
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
@@ -47,6 +50,10 @@ body {
 }
 h1 { border-bottom: 2px solid #ccc; padding-bottom: 0.3rem; }
 h2 { margin-top: 2.5rem; border-bottom: 1px solid #ddd; padding-bottom: 0.2rem; }
+.toc { margin: 1rem 0; }
+.toc ul { margin: 0.2rem 0; padding-left: 1.4rem; }
+.toc-title { margin-bottom: 0.2rem; }
+.toc-up { text-align: right; font-size: 0.85em; margin: 1rem 0 0; }
 table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
 th, td { border: 1px solid #ccc; padding: 0.4rem 0.7rem; text-align: left; }
 th { background: #f0f0f0; }
@@ -73,6 +80,68 @@ figcaption { font-size: 0.9em; color: #555; margin-top: 0.4rem; }
     figcaption { color: #b0b0b0; }
 }
 """
+
+
+_HEADING_RE = re.compile(r"<h([23])>(.*?)</h\1>", re.DOTALL)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _slug(heading_html):
+    """Readable ascii id from a heading's HTML: tags and entities are
+    resolved to text, accents folded, anything else non-alphanumeric
+    (the Greek in a gamma-gamma title, a radical sign) dropped."""
+    text = html.unescape(_TAG_RE.sub("", heading_html))
+    text = unicodedata.normalize("NFKD", text)
+    text = text.encode("ascii", "ignore").decode("ascii").lower()
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-") or "section"
+
+
+def _with_contents(page_html):
+    """Gives every <h2>/<h3> of a page a unique id and inserts a clickable,
+    nested Contents list after the first <p> (the intro) following the <h1>,
+    plus a small back-link before each later <h2> and at the end. Built from
+    the page's own headings, so a section added later appears by itself."""
+    used = {"contents"}
+    entries = []
+
+    def add_id(m):
+        level, inner = m.group(1), m.group(2)
+        base = _slug(inner)
+        slug, n = base, 2
+        while slug in used:
+            slug = f"{base}-{n}"
+            n += 1
+        used.add(slug)
+        entries.append((level, slug, inner))
+        return f'<h{level} id="{slug}">{inner}</h{level}>'
+
+    out = _HEADING_RE.sub(add_id, page_html)
+    items, open_li = [], False
+    for level, slug, inner in entries:
+        link = f'<a href="#{slug}">{inner}</a>'
+        if level == "2":
+            if open_li:
+                items.append("</ul></li>" if open_li == "ul" else "</li>")
+            items.append(f"<li>{link}")
+            open_li = "li"
+        else:
+            if open_li == "li":
+                items.append("<ul>")
+                open_li = "ul"
+            items.append(f"<li>{link}</li>")
+    if open_li:
+        items.append("</ul></li>" if open_li == "ul" else "</li>")
+    toc = (
+        '<div id="contents" class="toc">\n<p class="toc-title"><b>Contents</b></p>\n<ul>\n'
+        + "\n".join(items)
+        + "\n</ul>\n</div>\n"
+    )
+    up = '<p class="toc-up"><a href="#contents">&uarr; Contents</a></p>\n'
+    first = out.index("<h2 ")
+    parts = re.split(r"(?=<h2 id=)", out[first:])
+    # parts[0] is the whole of the first section's start; back-link before the rest
+    body = "".join((up if i else "") + p for i, p in enumerate(parts))
+    return out[:first] + toc + body.rstrip("\n") + "\n" + up
 
 
 def _page(title, body_html):
@@ -3632,7 +3701,7 @@ extra noise -- at most a quarter of a count squared per cell -- and the
 seed is fixed, so writing the same result twice gives the same file. The
 JSON files keep the exact values.</p>
 """
-    return _page("SpectraTools -- Knowledge Database", body)
+    return _page("SpectraTools -- Knowledge Database", _with_contents(body))
 
 
 def build_about_html():

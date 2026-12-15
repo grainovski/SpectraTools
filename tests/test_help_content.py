@@ -861,7 +861,7 @@ def test_knowledge_database_cross_reference_resolves_to_a_real_section():
     html = build_knowledge_database_html()
     headings = {
         re.sub(r"<[^>]+>", "", h).strip()
-        for h in re.findall(r"<h2>(.*?)</h2>", html, re.S)
+        for h in re.findall(r"<h2[^>]*>(.*?)</h2>", html, re.S)
     }
     assert "Why a cut&#39;s uncertainty is not &radic;N" in headings or \
            "Why a cut's uncertainty is not &radic;N" in headings, headings
@@ -893,7 +893,7 @@ def test_knowledge_database_explains_the_capped_tail_beta():
     import re
     headings = {
         re.sub(r"<[^>]+>", "", h).strip()
-        for h in re.findall(r"<h2>(.*?)</h2>", build_knowledge_database_html(), re.S)
+        for h in re.findall(r"<h2[^>]*>(.*?)</h2>", build_knowledge_database_html(), re.S)
     }
     assert any("uncertainty reads" in h for h in headings), headings
 
@@ -996,7 +996,7 @@ def test_kb_does_not_explain_the_fit_background_checkbox_twice():
     html = build_knowledge_database_html()
     import re
 
-    headings = re.findall(r"<h2>(.*?)</h2>", html, re.S)
+    headings = re.findall(r"<h2[^>]*>(.*?)</h2>", html, re.S)
     about_checkbox = [h for h in headings if "Fit background" in h or "fit background" in h]
     assert len(about_checkbox) <= 1, f"more than one section on the checkbox: {about_checkbox}"
 
@@ -1646,9 +1646,9 @@ def _birge_section():
     from help_content import build_knowledge_database_html
 
     html = build_knowledge_database_html()
-    start = html.find("<h3>The Birge ratio, and how to use it</h3>")
+    start = html.find('<h3 id="the-birge-ratio-and-how-to-use-it">')
     assert start >= 0, "the Knowledge Database has no Birge ratio section"
-    end = html.find("<h3>", start + 1)
+    end = html.find("<h3", start + 1)
     return html[start:end if end > 0 else len(html)], re
 
 
@@ -2143,8 +2143,8 @@ def _random_subtraction_kb_text():
     import html as _html
 
     page = build_knowledge_database_html()
-    start = page.index("<h2>Random subtraction in a sorted γγ matrix</h2>")
-    end = page.find("<h2>", start + 5)
+    start = page.index('<h2 id="random-subtraction-in-a-sorted-matrix">')
+    end = page.find("<h2", start + 5)
     return _html.unescape(_rendered_text(page[start:end if end > 0 else None]))
 
 
@@ -2383,8 +2383,8 @@ def test_help_explains_wide_peaks_and_the_quadratic():
 def _section(html, title):
     """The rendered text of the one section whose heading is `title`, up to
     the next heading -- by heading, so a cross-reference is never taken."""
-    parts = re.split(r"(?=<h[23]>)", html)
-    found = [part for part in parts if re.match(rf"<h[23]>{re.escape(title)}</h", part)]
+    parts = re.split(r"(?=<h[23][ >])", html)
+    found = [part for part in parts if re.match(rf"<h[23][^>]*>{re.escape(title)}</h", part)]
     assert len(found) == 1, (title, len(found))
     return _rendered_text(found[0])
 
@@ -2573,7 +2573,7 @@ def test_kb_above_and_below_point_the_right_way():
     """K3: every '"<section>" above/below' on the page is on that side."""
     html = _strip_base64_images(build_knowledge_database_html())
     headings = [(m.start(), _rendered_text(m.group(1)).strip().lower())
-                for m in re.finditer(r"<h[234]>(.*?)</h[234]>", html, re.S)]
+                for m in re.finditer(r"<h[234][^>]*>(.*?)</h[234]>", html, re.S)]
     checked = 0
     for m in re.finditer(r'"([^"<>]{5,90}(?:<[^>]+>[^"<>]*)*)"\s+(above|below)', html):
         name = _rendered_text(m.group(1)).strip().lower().rstrip("?")
@@ -2826,3 +2826,96 @@ def test_kb_aligning_spectra_explains_the_straight_line():
     assert "never a quadratic" in section
     assert "One region: gain only, no offset." in section
     assert "Bottom: run 3 has its gain 3% lower and its zero 30 channels higher" in section
+
+
+class _HeadingCollector(HTMLParser):
+    """Collects h2/h3 ids, every in-page href, all ids, and the links
+    inside the Contents block."""
+
+    def __init__(self):
+        super().__init__()
+        self.heading_ids = {"h2": [], "h3": []}
+        self.heading_missing = []
+        self.all_ids = []
+        self.hrefs = []
+        self.toc_hrefs = []
+        self.first_toc_text = None
+        self._div_depth = 0
+        self._in_toc = False
+        self._capture = False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if "id" in a:
+            self.all_ids.append(a["id"])
+        if tag in self.heading_ids:
+            if "id" in a:
+                self.heading_ids[tag].append(a["id"])
+            else:
+                self.heading_missing.append(tag)
+        if tag == "div":
+            if a.get("id") == "contents":
+                self._in_toc = True
+                self._div_depth = 0
+            if self._in_toc:
+                self._div_depth += 1
+        if tag == "a" and a.get("href", "").startswith("#"):
+            self.hrefs.append(a["href"][1:])
+            if self._in_toc:
+                self.toc_hrefs.append(a["href"][1:])
+                if self.first_toc_text is None and a["href"] != "#contents":
+                    self._capture = True
+                    self.first_toc_text = ""
+
+    def handle_endtag(self, tag):
+        if tag == "a":
+            self._capture = False
+        if tag == "div" and self._in_toc:
+            self._div_depth -= 1
+            if self._div_depth == 0:
+                self._in_toc = False
+
+    def handle_data(self, data):
+        if self._capture:
+            self.first_toc_text += data
+
+
+def _kb_headings():
+    c = _HeadingCollector()
+    c.feed(build_knowledge_database_html())
+    return c
+
+
+def test_kb_every_h2_and_h3_has_a_unique_id():
+    c = _kb_headings()
+    assert not c.heading_missing
+    assert len(c.heading_ids["h2"]) >= 30
+    assert len(c.all_ids) == len(set(c.all_ids))
+
+
+def test_kb_contents_links_every_heading_and_every_anchor_resolves():
+    c = _kb_headings()
+    headings = set(c.heading_ids["h2"]) | set(c.heading_ids["h3"])
+    assert set(c.toc_hrefs) - {"contents"} == headings
+    assert set(c.hrefs) <= set(c.all_ids)
+
+
+def test_kb_contents_starts_with_the_first_section():
+    c = _kb_headings()
+    assert c.first_toc_text == "Why a tailed Gaussian?"
+    assert c.heading_ids["h2"][0] == c.toc_hrefs[0]
+
+
+def test_slug_has_no_markup_and_ids_clash_gets_suffix():
+    slug = help_content._slug(
+        "How the background is determined, and what <kbd>Ctrl+B</kbd> shows"
+    )
+    assert slug == "how-the-background-is-determined-and-what-ctrl-b-shows"
+    assert "<" not in slug and "&" not in slug
+    out = help_content._with_contents("<h1>T</h1><p>x</p><h2>A b</h2><h2>A b</h2>")
+    assert 'id="a-b"' in out and 'id="a-b-2"' in out
+
+
+def test_howto_and_about_pages_have_no_contents_block():
+    assert 'id="contents"' not in build_howto_html()
+    assert 'id="contents"' not in build_about_html()

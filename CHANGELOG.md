@@ -52,6 +52,9 @@ Tests: TBD (was 3061).
 - Knowledge Database, "Aligning spectra": the straight line, its weights
   and errors, chi-squared, and the refusals. Figure 8 has a second row: a
   gain and offset drift aligned on one region and on two.
+- Knowledge Database: a clickable table of contents under the title,
+  built from the page's headings, with every section and subsection
+  linked and a small "Contents" link at the end of each section.
 
 ## [7.4.3] - 2026-12-15
 
