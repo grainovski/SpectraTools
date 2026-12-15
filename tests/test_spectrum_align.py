@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 
 from channel_axis import ChannelAxis
-from spectrum_align import AlignError, find_line, gain_factor, stretch
+from spectrum_align import (AlignError, affine_rebin, find_line, gain_factor,
+                            stretch)
 
 
 def test_stretch_by_one_is_identity():
@@ -131,3 +132,70 @@ def test_find_line_counts_the_other_candidates():
     pair = find_line(c, None, near=385, window=(360, 440))
     assert pair.others == 1 and abs(pair.centroid - 380) < 0.3
     assert find_line(c, None, near=385, window=(360, 400)).others == 0
+
+
+# ---- affine re-binning: x' = a + b*x -------------------------------------
+
+def _gauss(n, mu, sig, amp=1000.0):
+    x = np.arange(n, dtype=float)
+    return amp * np.exp(-0.5 * ((x - mu) / sig) ** 2)
+
+
+def _centroid(d, axis=None):
+    from channel_axis import to_channel
+    ch = to_channel(axis, np.arange(d.size, dtype=float))
+    return float(np.sum(ch * d) / np.sum(d))
+
+
+def test_affine_conserves_total_with_lost():
+    rng = np.random.default_rng(3); d = rng.poisson(50, 400).astype(float)
+    nd, nv, lost = affine_rebin(d, None, None, 37.5, 1.013)
+    assert np.isclose(nd.sum() + lost, d.sum())
+
+
+def test_affine_moves_centroid_exactly():
+    d = _gauss(2000, 800.0, 80.0)  # wide: a narrow peak's centroid is only ~1e-3 exact (bin-centre sampling)
+    nd, _, lost = affine_rebin(d, None, None, 37.5, 1.013)
+    assert abs(_centroid(nd) - (37.5 + 1.013 * 800.0)) < 1e-6
+
+
+def test_affine_counts_pushed_below_zero_are_lost():
+    d = _gauss(300, 20.0, 2.0)
+    nd, _, lost = affine_rebin(d, None, None, -60.0, 1.0)
+    assert np.isclose(lost, d.sum(), rtol=1e-6)
+    assert np.allclose(nd[:5], 0.0, atol=1e-9)
+
+
+def test_affine_variance_split_is_linear():
+    d = np.random.default_rng(5).poisson(80, 500).astype(float)
+    nd, nv, lost = affine_rebin(d, None, None, 12.3, 0.987)
+    # Poisson variance == counts, so the linear split keeps nv.sum() + var_lost == d.sum()
+    assert np.isclose(nv.sum() + lost, d.sum())
+
+
+def test_affine_with_zero_offset_equals_stretch():
+    d = np.random.default_rng(9).poisson(30, 300).astype(float)
+    v = d + 1.0
+    for g in (0.97, 1.0, 1.013, 2.3):
+        a = affine_rebin(d, v, None, 0.0, g)
+        s = stretch(d, v, None, g)
+        assert np.array_equal(a[0], s[0]) and np.array_equal(a[1], s[1]) and a[2] == s[2]
+
+
+def test_affine_on_a_coarse_axis_maps_detector_channels():
+    axis = ChannelAxis(8.006, 16.0147)
+    n = 400
+    d = _gauss(n, 150.0, 40.0)
+    c0 = _centroid(d, axis)
+    nd, _, _ = affine_rebin(d, None, axis, 40.0, 1.02)
+    assert abs(_centroid(nd, axis) - (40.0 + 1.02 * c0)) < 1e-4  # bins are 16 channels wide
+
+
+def test_affine_refuses_nonpositive_or_nan_b():
+    d = np.ones(20)
+    for b in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(AlignError):
+            affine_rebin(d, None, None, 0.0, b)
+    for a in (float("nan"), float("inf")):
+        with pytest.raises(AlignError):
+            affine_rebin(d, None, None, a, 1.0)

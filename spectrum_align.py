@@ -1,9 +1,11 @@
 """Aligning spectra to a peak: put the same line at the same place in
 several spectra of one detector whose gain has drifted between runs.
 
-A gain drift scales the whole channel axis by a factor g about channel 0,
-so aligning is a re-binning: the content that sat at channel c moves to
-g*c. `stretch` does that re-binning.
+A drift is a gain and an offset: it maps the detector channel c to
+a + b*c. Aligning is a re-binning: the content that sat at channel c moves
+to a + b*c. `affine_rebin` does that re-binning; the one-point align is
+the case a = 0 (a pure gain factor g = b about channel 0), which is what
+`stretch` is.
 
 Why a proportional split. The new bins do not line up with the old ones,
 so each old bin's content has to be shared out among the new bins it
@@ -61,33 +63,37 @@ class AlignError(ValueError):
     """The alignment cannot be done with what was given."""
 
 
-def stretch(data, variance, axis, g):
-    """Re-bin `data` as if the channel axis were scaled by `g` about
-    channel 0; returns (new_data, new_variance, lost).
+def affine_rebin(data, variance, axis, a, b):
+    """Re-bin `data` as if the detector channel c were moved to a + b*c;
+    returns (new_data, new_variance, lost).
 
-    The scaling is done on the detector CHANNEL (`axis` maps bin index to
-    channel, None being the identity), because that is what a gain drift
-    scales -- on a coarse axis with a non-zero offset, scaling the bin
-    index would not be the same thing. `variance` None means Poisson.
+    The map is made on the detector CHANNEL (`axis` maps bin index to
+    channel, None being the identity), because that is what a drift
+    changes -- on a coarse axis with a non-zero offset, mapping the bin
+    index would not be the same thing. `a` is in detector channels, `b`
+    finite and positive. `variance` None means Poisson.
 
-    `lost` is the content that the stretch pushed off either end of the
+    `lost` is the content that the map pushed off either end of the
     spectrum; it is the sum of what fell off, so it is negative if the
     spectrum had negative counts there. new_data.sum() + lost equals
     data.sum().
     """
-    g = float(g)
-    if not (math.isfinite(g) and g > 0.0):
-        raise AlignError(f"stretch factor must be finite and positive, got {g!r}")
+    a = float(a)
+    b = float(b)
+    if not math.isfinite(a):
+        raise AlignError(f"offset must be finite, got {a!r}")
+    if not (math.isfinite(b) and b > 0.0):
+        raise AlignError(f"stretch factor must be finite and positive, got {b!r}")
     data = np.asarray(data, dtype=float)
     var = poisson_variance(data) if variance is None else np.asarray(variance, dtype=float)
     if var.shape != data.shape:
         raise AlignError("variance does not match the counts")
-    if abs(g - 1.0) <= 1e-9:
+    if abs(b - 1.0) <= 1e-9 and abs(a) <= 1e-9:
         return data.copy(), var.copy(), 0.0
 
     n = data.size
     edges = np.arange(n + 1, dtype=float) - 0.5
-    new_edges = to_index(axis, g * to_channel(axis, edges))
+    new_edges = to_index(axis, a + b * to_channel(axis, edges))
     lo, hi = new_edges[:-1], new_edges[1:]
     span = hi - lo
     first = np.floor(lo + 0.5)          # first new bin each old bin reaches
@@ -95,9 +101,9 @@ def stretch(data, variance, axis, g):
     new_data = np.zeros(n)
     new_var = np.zeros(n)
     lost = 0.0
-    # An old bin spans g new bins, so it reaches at most ceil(g) + 1 of
+    # An old bin spans b new bins, so it reaches at most ceil(b) + 1 of
     # them; one more offset is slack against rounding at the edges.
-    for k in range(int(math.ceil(g)) + 2):
+    for k in range(int(math.ceil(b)) + 2):
         j = first + k
         overlap = np.clip(np.minimum(hi, j + 0.5) - np.maximum(lo, j - 0.5), 0.0, None)
         f = overlap / span
@@ -109,11 +115,22 @@ def stretch(data, variance, axis, g):
     return new_data, new_var, lost
 
 
-def stretched_floor(floor, axis, g):
-    """The variance floor of a stretched spectrum: unchanged, or for one
+def affine_floor(floor, axis, a, b):
+    """The variance floor of a re-binned spectrum: unchanged, or for one
     value per channel the mean over the old bins each new bin was made
-    from, weighted as `stretch` shares their counts."""
-    return regridded_floor(floor, lambda values: stretch(values, values, axis, g)[0])
+    from, weighted as `affine_rebin` shares their counts."""
+    return regridded_floor(floor, lambda values: affine_rebin(values, values, axis, a, b)[0])
+
+
+def stretch(data, variance, axis, g):
+    """Re-bin `data` as if the channel axis were scaled by `g` about
+    channel 0: the affine re-binning with offset a = 0."""
+    return affine_rebin(data, variance, axis, 0.0, g)
+
+
+def stretched_floor(floor, axis, g):
+    """The variance floor of a stretched spectrum (offset a = 0)."""
+    return affine_floor(floor, axis, 0.0, g)
 
 
 @dataclass(frozen=True)
