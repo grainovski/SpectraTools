@@ -62,8 +62,11 @@ class LoadedSpectrum:
         # this spectrum's own units. 1 for raw counts; f**2 after Multiply
         # or Normalize by f (spectrum_operations.scaled_floor), so the
         # floor follows the scale of the variance instead of overwriting it
-        # (audit 7.4.2, S1). Every fit path reads it as
-        # getattr(spectrum, "variance_floor", 1.0).
+        # (audit 7.4.2, S1). An efficiency-corrected copy has one value per
+        # channel instead, an array as long as `data`, since one count there
+        # is a variance of 1/eff**2. Handle it only through the functions in
+        # spectrum_operations, which take both forms. Every fit path reads
+        # it as getattr(spectrum, "variance_floor", 1.0).
         self.variance_floor = 1.0
         # What the calibration dialog was last told for this spectrum --
         # an EnergyAssignments, or None. Kept so refitting does not

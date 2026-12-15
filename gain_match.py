@@ -175,7 +175,7 @@ def _peaks_at(counts, factor, sensitivity, variance=None, variance_floor=1.0):
     """Fitted peaks of `counts` compressed by `factor`, converted back to
     full-resolution channels. `variance` (or None) is compressed with the
     counts and used by the search and the fits, floored at
-    `variance_floor`.
+    `variance_floor` (peak_search.compressed_floor).
 
     Compressed bin j holds full channels j*k ... j*k + k - 1, whose
     centre is j*k + (k - 1)/2; a centroid x in compressed channels is
@@ -185,6 +185,7 @@ def _peaks_at(counts, factor, sensitivity, variance=None, variance_floor=1.0):
     y = peak_search.compress(counts, factor)
     var = None if variance is None else peak_search.compress(
         np.asarray(variance, dtype=float), factor)
+    variance_floor = peak_search.compressed_floor(variance_floor, factor)
     found = peak_search.search(y, sensitivity, var, variance_floor)
     if not found:
         return []

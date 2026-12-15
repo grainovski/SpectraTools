@@ -173,8 +173,80 @@ def scaled_floor(floor, factor):
     channel 100 times as heavily as the raw spectrum does, and let the
     peak search read a single count as a 20-sigma peak (A5). Multiply by
     0.01 then by 100 returns the floor to 1.
+
+    The floor is one number for a spectrum in one unit throughout, or an
+    array of one value per channel when one count is worth something
+    different in every channel: an efficiency-corrected copy, whose floor
+    is the source's / eff**2 (efficiency_apply). A channel whose floor is
+    0 in such an array was zeroed by the correction and holds no
+    measurement (measured_channels leaves it out of a fit). This function
+    and the ones below take either form; a scalar stays a scalar.
     """
+    if np.ndim(floor):
+        return np.asarray(floor, dtype=float) * float(factor) ** 2
     return float(floor) * float(factor) ** 2
+
+
+def combined_floor(floor_a, floor_b, factor):
+    """The variance floor of A +/- factor*B: the larger of the two
+    operands' floors in the result's units, channel by channel. A channel
+    of the result is known no better than one count of the coarser of
+    the two, so the smaller floor would overstate a sparse one."""
+    floor = np.maximum(floor_a, scaled_floor(floor_b, factor))
+    return floor if np.ndim(floor) else float(floor)
+
+
+def regridded_floor(floor, sum_into_bins):
+    """The variance floor after the channels were summed or shared into
+    new bins. `sum_into_bins` is the operation itself (rebin, compress or
+    stretch) on one array.
+
+    One count stays one count whatever bin it falls in, so a scalar floor
+    does not change. An array's new bin gets the MEAN floor of the
+    channels that went into it, weighted by how much of each did -- not
+    their sum, which would be the variance of one count in every channel.
+    A bin nothing went into (past the end of a stretched spectrum) takes
+    the nearest filled bin's."""
+    if not np.ndim(floor):
+        return floor
+    floor = np.asarray(floor, dtype=float)
+    total = np.asarray(sum_into_bins(floor), dtype=float)
+    share = np.asarray(sum_into_bins(np.ones_like(floor)), dtype=float)
+    filled = np.flatnonzero(share > 0.0)
+    if filled.size == 0:
+        return np.zeros_like(total)
+    return np.interp(np.arange(total.size), filled, total[filled] / share[filled])
+
+
+def rebinned_floor(floor, factor):
+    """The variance floor of rebin()'s result."""
+    return regridded_floor(floor, lambda values: rebin(values, factor))
+
+
+def floor_in(floor, channels):
+    """The floor of the channels picked by `channels` (a mask or indices):
+    an array's values there, or the one scalar floor."""
+    return np.asarray(floor, dtype=float)[channels] if np.ndim(floor) else float(floor)
+
+
+def measured_channels(x, y, variance, floor):
+    """(x, y, variance, floor) without the channels an efficiency
+    correction zeroed -- those whose own floor is 0. Their counts and
+    variance are 0 because they were discarded, not because nothing was
+    counted there, and a variance of 0 floored at 0 would be an infinite
+    weight. A scalar floor, or no variance, returns everything as given.
+
+    Raises ValueError for an array that does not match the spectrum."""
+    if variance is None or not np.ndim(floor):
+        return x, y, variance, floor
+    floor = np.asarray(floor, dtype=float)
+    if floor.shape != np.shape(y):
+        raise ValueError(f"variance floor has length {floor.size}, expected "
+                         f"{np.size(y)} to match the spectrum")
+    keep = floor > 0.0
+    if keep.all():
+        return x, y, variance, floor
+    return np.asarray(x)[keep], np.asarray(y)[keep], np.asarray(variance)[keep], floor[keep]
 
 
 def rebinned_variance(variance, factor):

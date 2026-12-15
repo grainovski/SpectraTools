@@ -3,6 +3,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+import spectrum_operations
+from spectrum_operations import floor_in
+
 # scipy.special is bound on FIRST USE rather than imported here.
 #
 # Importing it costs the whole of scipy -- 13 subpackages, 323 modules,
@@ -589,6 +592,23 @@ def channel_indices(length):
     return cached
 
 
+def measured_channels(x, y, variance, variance_floor):
+    """spectrum_operations.measured_channels for a fit: the arrays without
+    the channels an efficiency correction zeroed, after checking that the
+    variance and the floor belong to this spectrum (FitError)."""
+    if variance is None:
+        return x, y, None, variance_floor
+    variance = np.asarray(variance, dtype=float)
+    if variance.shape != np.shape(y):
+        raise FitError(
+            f"variance has length {variance.size}, expected {np.size(y)} to match the spectrum"
+        )
+    try:
+        return spectrum_operations.measured_channels(x, y, variance, variance_floor)
+    except ValueError as exc:
+        raise FitError(str(exc)) from exc
+
+
 def compute_background(x, y, left_bg_region, right_bg_region):
     left_x, left_y = _region_centroid(x, y, left_bg_region)
     right_x, right_y = _region_centroid(x, y, right_bg_region)
@@ -929,10 +949,14 @@ def fit_peaks(
     `variance_floor` (default 1.0): the smallest variance a channel of a
     supplied `variance` may carry -- one count in the spectrum's OWN units
     (spectrum.variance_floor: 1 for raw counts, f**2 after Multiply or
-    Normalize by f; see spectrum_operations.scaled_floor). Ignored on
-    the counts path, where the floor is one raw count."""
+    Normalize by f; see spectrum_operations.scaled_floor), or an array of
+    one value per channel for an efficiency-corrected copy. Ignored on
+    the counts path, where the floor is one raw count. A channel whose own
+    floor is 0 was zeroed by the correction and is left out of the fit and
+    of both background regions."""
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
+    x, y, variance, variance_floor = measured_channels(x, y, variance, variance_floor)
     fixed_params = dict(fixed_params) if fixed_params else {}
 
     if not peak_positions:
@@ -985,12 +1009,7 @@ def fit_peaks(
         y_err = np.sqrt(np.maximum(y_fit, 1.0))
         weighting = "counts"
     else:
-        variance = np.asarray(variance, dtype=float)
-        if variance.shape != y.shape:
-            raise FitError(
-                f"variance has length {variance.size}, expected {y.size} to match the spectrum"
-            )
-        y_err = np.sqrt(np.maximum(variance[mask], float(variance_floor)))
+        y_err = np.sqrt(np.maximum(variance[mask], floor_in(variance_floor, mask)))
         weighting = "variance"
     # Model weights replace the COUNTS as the variance estimate, so they
     # apply where the counts are the variance: no variance supplied, or one
@@ -1002,8 +1021,6 @@ def fit_peaks(
         variance is None or _variance_is_counts(variance, y)
     )
 
-    # After the variance has been validated above, so a wrong-length array
-    # is reported as a FitError rather than mis-indexing in here.
     bg_anchors = background_anchors(x, y, left_bg_region, right_bg_region, variance)
 
     # F5: with fit_background the background stops being a fixed two-point
@@ -1564,7 +1581,8 @@ def _integration_background_line(bg_x, bg_y, bg_var, reference, variance_floor=1
     Weights are Poisson -- 1/variance -- but taken from a SMOOTH estimate
     of each channel's variance (a straight line fitted through the
     variances themselves, floored at one count in the spectrum's own
-    units -- `variance_floor`, 1 for raw counts -- as fit_peaks floors its
+    units -- `variance_floor`, 1 for raw counts, or one value per channel
+    given -- as fit_peaks floors its
     errors), never from the channel's own count: weighting a channel by
     its own fluctuation gives every downward fluctuation extra weight and
     pulls the line low (Neyman's bias, the one Model weights removes from
@@ -1589,7 +1607,7 @@ def _integration_background_line(bg_x, bg_y, bg_var, reference, variance_floor=1
         return np.array([mean, 0.0]), np.array([[mean_var, 0.0], [0.0, 0.0]]), reference
     A = np.column_stack([np.ones(m), bg_x - reference])
     variance_line, *_ = np.linalg.lstsq(A, bg_var, rcond=None)
-    weights = 1.0 / np.maximum(A @ variance_line, float(variance_floor))
+    weights = 1.0 / np.maximum(A @ variance_line, variance_floor)
     AtW = A.T * weights
     M_inv = np.linalg.inv(AtW @ A)
     c = M_inv @ (AtW @ bg_y)
@@ -1606,16 +1624,17 @@ def integration_background(x, y, left_bg_region, right_bg_region, variance=None,
     no data."""
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
+    x, y, variance, variance_floor = measured_channels(x, y, variance, variance_floor)
     bmask = np.zeros(x.shape, dtype=bool)
     for blo, bhi in (left_bg_region, right_bg_region):
         bmask |= (x >= blo) & (x <= bhi)
     if not np.any(bmask):
         raise FitError("The background regions contain no data")
     bg_var = (np.maximum(y[bmask], 0.0) if variance is None
-              else np.asarray(variance, dtype=float)[bmask])
+              else variance[bmask])
     c, _cov, reference = _integration_background_line(
         x[bmask], y[bmask], bg_var, 0.0,
-        1.0 if variance is None else variance_floor)
+        1.0 if variance is None else floor_in(variance_floor, bmask))
     return float(c[1]), float(c[0] - c[1] * reference)
 
 
@@ -1667,17 +1686,13 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
 
     `variance_floor` floors the background line's smoothed variance (its
     weights) at one count in the spectrum's own units, as fit_peaks does;
-    used only with a supplied variance.
+    used only with a supplied variance. Like there it may be one value per
+    channel, and a channel whose own floor is 0 (zeroed by an efficiency
+    correction) is left out, of the regions' channel counts included.
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
-    if variance is not None:
-        variance = np.asarray(variance, dtype=float)
-        if variance.shape != y.shape:
-            raise FitError(
-                f"variance has length {variance.size}, expected {y.size} to "
-                "match the spectrum"
-            )
+    x, y, variance, variance_floor = measured_channels(x, y, variance, variance_floor)
 
     lo, hi = fit_region
     mask = (x >= lo) & (x <= hi)
@@ -1765,7 +1780,8 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
                 reference=float(np.mean(idx)),
                 # One count in the spectrum's own units (S1, audit 7.4.2);
                 # the counts path is raw counts, floor 1.
-                variance_floor=1.0 if variance is None else variance_floor,
+                variance_floor=(1.0 if variance is None
+                                else floor_in(variance_floor, bmask)),
             )
 
     if bg_line is not None:

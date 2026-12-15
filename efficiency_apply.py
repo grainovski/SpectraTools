@@ -15,6 +15,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from spectrum_operations import poisson_variance
+
 #: Energy below which every bin is zeroed, whatever the efficiency there
 #: works out to.
 #:
@@ -42,6 +44,8 @@ ZEROED_BELOW_KEV = 50.0
 class CorrectedSpectrum:
     counts: np.ndarray
     variance: np.ndarray
+    #: One count in each channel's own units: the spectrum's variance_floor.
+    variance_floor: np.ndarray
     zeroed_nonpositive: int
     zeroed_nonfinite: int
     zeroed_low: int = 0
@@ -51,7 +55,8 @@ class CorrectedSpectrum:
         return self.zeroed_nonpositive + self.zeroed_nonfinite + self.zeroed_low
 
 
-def apply_efficiency(counts, calibration, curve, variance=None, model=None):
+def apply_efficiency(counts, calibration, curve, variance=None, model=None,
+                     variance_floor=1.0):
     """counts / eps(E(channel)), with non-usable efficiencies zeroed.
 
     A bin is corrected only where eps is **finite and > 0**, and is zeroed
@@ -64,6 +69,9 @@ def apply_efficiency(counts, calibration, curve, variance=None, model=None):
 
     Every bin below ZEROED_BELOW_KEV is zeroed as well, whatever its
     efficiency evaluates to -- see that constant for why.
+
+    `variance_floor` is the source spectrum's own (a scalar or one value
+    per channel); the result's is one value per channel, see below.
 
     Returns a CorrectedSpectrum. `counts` is never modified in place.
     """
@@ -106,13 +114,24 @@ def apply_efficiency(counts, calibration, curve, variance=None, model=None):
     # subtracted spectrum's negative bins, exactly as
     # spectrum_operations.scaled_variance does for a multiply.
     if variance is None:
-        variance = np.maximum(counts, 0.0)
+        variance = poisson_variance(counts)
     new_variance = np.zeros_like(corrected)
     np.divide(np.asarray(variance, dtype=float), eff * eff,
               out=new_variance, where=usable)
 
+    # One count in channel i is now 1/eps_i, a variance of 1/eps_i**2, so
+    # that is the least variance the channel may carry in a fit. With the
+    # source's floor of 1 instead, an empty channel of a sparse background
+    # weighed 1/eps**2 times too much: reduced chi2 1412 for 0.68 at
+    # eps 0.01, areas 4.4 sigma low, and 260 found peaks for 6. A zeroed
+    # bin's floor is 0 like its counts and variance: it holds no
+    # measurement (spectrum_operations.measured_channels).
+    new_floor = np.zeros_like(corrected)
+    np.divide(np.broadcast_to(np.asarray(variance_floor, dtype=float), counts.shape),
+              eff * eff, out=new_floor, where=usable)
+
     return CorrectedSpectrum(
-        counts=corrected, variance=new_variance,
+        counts=corrected, variance=new_variance, variance_floor=new_floor,
         zeroed_nonpositive=nonpositive, zeroed_nonfinite=nonfinite,
         zeroed_low=low,
     )

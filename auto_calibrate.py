@@ -1119,7 +1119,8 @@ class CandidateCache:
         if variance is None:
             noise = None
         else:
-            noise = cls._digest(variance) + (float(variance_floor),)
+            # A scalar floor, or one value per channel: digested alike.
+            noise = cls._digest(variance) + cls._digest(variance_floor)
         return shape, digest, noise, float(sensitivity)
 
     def get(self, counts, sensitivity=peak_search.DEFAULT_SENSITIVITY,

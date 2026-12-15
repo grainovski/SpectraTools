@@ -33,7 +33,7 @@ import numpy as np
 
 from channel_axis import to_channel, to_index
 from peak_fit import channel_indices
-from spectrum_operations import poisson_variance
+from spectrum_operations import poisson_variance, regridded_floor
 
 SEARCH_HALF_WIDTH_FWHM = 3.0     # without a window: +-3 FWHM about the mark
 # A fit that does not describe the peak it was seeded on would stretch a
@@ -107,6 +107,13 @@ def stretch(data, variance, axis, g):
         new_var += np.bincount(idx, weights=(f * var)[inside], minlength=n)
         lost += float(np.sum((f * data)[~inside]))
     return new_data, new_var, lost
+
+
+def stretched_floor(floor, axis, g):
+    """The variance floor of a stretched spectrum: unchanged, or for one
+    value per channel the mean over the old bins each new bin was made
+    from, weighted as `stretch` shares their counts."""
+    return regridded_floor(floor, lambda values: stretch(values, values, axis, g)[0])
 
 
 @dataclass(frozen=True)

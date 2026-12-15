@@ -20,6 +20,7 @@ from channel_axis import (
 )
 from peak_fit import (
     FWHM_FACTOR, FitError, IntegrationResult, channel_indices, compute_background, fit_peaks,
+    measured_channels,
     fit_result_values_by_name, hypermet_left_tail, hypermet_step, integrate_region,
     integration_background,
     parameter_names,
@@ -835,7 +836,13 @@ class FitModeController(HeldKeyFilter):
                             variance_floor=getattr(active, "variance_floor", 1.0),
                         )
                     else:
-                        slope, intercept = compute_background(x, active.data, left, right)
+                        # Without the channels an efficiency correction
+                        # zeroed, as fit_peaks reads it.
+                        measured_x, measured_y, _variance, _floor = measured_channels(
+                            x, active.data, getattr(active, "variance", None),
+                            getattr(active, "variance_floor", 1.0))
+                        slope, intercept = compute_background(
+                            measured_x, measured_y, left, right)
                 except FitError as exc:
                     state.show_background_preview = False
                     self._show_status_message(f"Background preview failed: {exc}", 5000)

@@ -51,6 +51,8 @@ and what remains is fitted individually.
 import numpy as np
 from scipy.signal import find_peaks, peak_widths, savgol_filter
 
+from spectrum_operations import floor_in, regridded_floor
+
 #: Default significance a peak must reach to be reported. Three sigma is
 #: too loose here -- a 16k-channel spectrum has enough channels that
 #: three-sigma noise fluctuations are common -- and eight is strict
@@ -213,7 +215,10 @@ def search(counts, sensitivity=DEFAULT_SENSITIVITY, variance=None, variance_floo
     it was before 7.4.3). With it, the noise under a peak is the smoothed
     variance at the peak's continuum, floored at `variance_floor` (the
     spectrum's one count in its own units), and the find_peaks prominence
-    floor is sqrt(variance_floor): one count in those units.
+    floor is sqrt(variance_floor): one count in those units. The floor
+    may be one value per channel (an efficiency-corrected copy); a peak is
+    then held against its own channel's, and a channel whose floor is 0,
+    zeroed by the correction, holds no peak.
     """
     counts = np.asarray(counts, dtype=float)
     if counts.size < _SMOOTH_WINDOW or not np.any(counts > 0):
@@ -223,14 +228,16 @@ def search(counts, sensitivity=DEFAULT_SENSITIVITY, variance=None, variance_floo
         if variance.shape != counts.shape:
             raise ValueError(f"variance has length {variance.size}, "
                              f"expected {counts.size} to match the spectrum")
-        variance_floor = float(variance_floor)
+        if np.ndim(variance_floor) and np.shape(variance_floor) != counts.shape:
+            raise ValueError(f"variance floor has length {np.size(variance_floor)}, "
+                             f"expected {counts.size} to match the spectrum")
 
     smooth = _smoothed(counts)
     # A tiny absolute floor keeps find_peaks from returning every ripple
     # in an empty region before the significance test can see them: one
     # count, in the spectrum's own units when it carries a variance.
-    floor = 1.0 if variance is None else float(np.sqrt(variance_floor))
-    indices, props = find_peaks(smooth, prominence=floor)
+    floor = 1.0 if variance is None else np.sqrt(variance_floor)
+    indices, props = find_peaks(smooth, prominence=(floor, None))
     if indices.size == 0:
         return []
 
@@ -242,8 +249,10 @@ def search(counts, sensitivity=DEFAULT_SENSITIVITY, variance=None, variance_floo
         # peak standing on nothing does not divide by zero.
         continuum = np.maximum(smooth[indices] - prominences, 1.0)
     else:
-        continuum = np.maximum(_continuum_variance(smooth, variance, props),
-                               variance_floor)
+        own_floor = floor_in(variance_floor, indices)
+        continuum = np.maximum(_continuum_variance(smooth, variance, props), own_floor)
+        if np.ndim(own_floor):
+            continuum[own_floor == 0.0] = np.inf
     significance = prominences / np.sqrt(continuum)
 
     found = []
@@ -290,6 +299,12 @@ def compress(counts, factor):
     return counts[:n].reshape(-1, k).sum(axis=1)
 
 
+def compressed_floor(variance_floor, factor):
+    """The variance floor of a spectrum summed by `compress`: unchanged,
+    or the mean of each block's for one value per channel."""
+    return regridded_floor(variance_floor, lambda values: compress(values, factor))
+
+
 def full_channel(channel, factor):
     """The full-resolution channel at the centre of compressed `channel`:
     block j holds channels j*k ... j*k + k - 1, so k*c + (k - 1)/2. The
@@ -305,8 +320,8 @@ def search_compressed(counts, factor, sensitivity=DEFAULT_SENSITIVITY,
     channel = k*c + (k-1)/2, fwhm *= k; prominence and height are divided
     by k (counts per original channel). factor 1 is `search` itself.
     `variance` (or None) is summed in the same blocks as the counts --
-    the variance of a sum of independent channels -- and the floor is
-    passed on unchanged."""
+    the variance of a sum of independent channels -- and the floor stays
+    one count (compressed_floor)."""
     k = int(factor)
     if k < 1:
         raise ValueError("compression factor must be at least 1")
@@ -315,6 +330,7 @@ def search_compressed(counts, factor, sensitivity=DEFAULT_SENSITIVITY,
     summed = compress(np.asarray(counts, dtype=float), k)
     if variance is not None:
         variance = compress(np.asarray(variance, dtype=float), k)
+        variance_floor = compressed_floor(variance_floor, k)
     return [FoundPeak(channel=full_channel(p.channel, k),
                       fwhm=p.fwhm * k,
                       prominence=p.prominence / k,
