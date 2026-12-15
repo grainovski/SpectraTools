@@ -723,13 +723,13 @@ def test_knowledge_database_documents_saving_and_reloading_work():
     # matters is that v4.0.0 changed the numbers.
     text = _rendered_text(build_knowledge_database_html())
     assert "Saving and reloading your work" in text
-    assert "Restore" in text and "Re-run" in text
+    assert "Yes restores" in text and "No fits again" in text
     assert "changed how peak areas" in text
     # Schema versioning, so old files keep opening.
     assert "schema version" in text
     # Reload, and why a length change clears the marks.
     assert "Reload Spectrum" in text
-    assert "anchored to channel numbers" in text
+    assert "anchored to bin numbers" in text
 
 
 def test_knowledge_database_documents_the_export_formats():
@@ -1165,7 +1165,9 @@ def test_knowledge_database_explains_how_lines_are_identified():
     assert "explains the most peaks wins" in text
     # The width rule the Ra-226 failure taught, and every refusal.
     assert "width expected at its channel" in text
-    assert "three times the expected width" in text
+    from auto_calibrate import WIDTH_OUTLIER_RATIO
+    assert WIDTH_OUTLIER_RATIO == 2.0 and "twice the expected width" in text
+    assert "three times the expected width" not in text
     assert "fitted area is negative" in text
     assert "fewer than four peaks" in text
     assert "more than five percent" in text
@@ -2360,3 +2362,143 @@ def test_help_explains_wide_peaks_and_the_quadratic():
     assert "152Eu_LaBr.sou" in section
     assert "leaves the rest most consistent" in section
     assert "only if the quadratic step reaches it" in section
+
+
+# ---------------------------------------- Help audit 7.4.2, H1-H13, H16, H17
+
+
+def _section(html, title):
+    """The rendered text of the one section whose heading is `title`, up to
+    the next heading -- by heading, so a cross-reference is never taken."""
+    parts = re.split(r"(?=<h[23]>)", html)
+    found = [part for part in parts if re.match(rf"<h[23]>{re.escape(title)}</h", part)]
+    assert len(found) == 1, (title, len(found))
+    return _rendered_text(found[0])
+
+
+def test_howto_stale_statements_are_gone():
+    text = _rendered_text(build_howto_html())
+    for stale in ("three checkboxes", "Restore", "Re-run",
+                  "rescales that one spectrum's calibration",
+                  "After an automatic calibration has matched",
+                  '"Independent widths"/"Left tail" options'):
+        assert stale not in text, stale
+    assert "five checkboxes" in text
+    assert "the same five options" in text
+    assert "After a calibration against a source file" in text
+    # H9, H11: named as the app names them.
+    assert "hidden spectra are not drawn" in text
+    code = open("main_window.py", encoding="utf-8").read()
+    fit_code = open("fit_mode.py", encoding="utf-8").read()
+    assert '"Load Calibration..."' in code and "Load Calibration..." in text
+    for name in ("Remove Fit", "Clear All Fits"):
+        assert f'"{name}"' in fit_code and name in text
+
+
+def test_howto_matrix_shortcuts_include_go_to_and_log_scale():
+    html = build_howto_html()
+    table = html[html.index("<h3>Matrix panel</h3>"):html.index("<h3>Help menu</h3>")]
+    panel = open("matrix_panel.py", encoding="utf-8").read()
+    for key in ("Ctrl+G", "Ctrl+Y"):
+        assert f'setShortcut("{key}")' in panel
+        assert f"<kbd>{key}</kbd>" in table
+
+
+def test_howto_says_how_a_text_file_is_read(tmp_path):
+    import pytest
+    from histogram_io import load_histogram_with_notes
+    from spe_io import ParseError
+
+    section = _section(build_howto_html(), "1. Loading a spectrum")
+    path = tmp_path / "a.txt"
+    path.write_text("#:Matrix\n\nCounts\n5\n12,\n", encoding="utf-8")
+    counts, skipped = load_histogram_with_notes(str(path))
+    assert list(counts[:3]) == [5, 12, 0] and skipped == 1 and len(counts) == 4096
+    for said in ('"#"', "status bar", '"12,"', "4096", "8192", "line number"):
+        assert said in section, said
+    for bad in ("2.5\n", "1 7\n"):
+        path.write_text("5\n" + bad, encoding="utf-8")
+        with pytest.raises(ParseError, match="line 2"):
+            load_histogram_with_notes(str(path))
+
+
+def test_both_pages_describe_load_fits_with_the_dialogs_own_buttons():
+    howto = _section(build_howto_html(), "10. Saving and reloading fits")
+    kb = _section(build_knowledge_database_html(), "Saving and reloading your work")
+    for text in (howto, kb):
+        for said in ("Yes", "No", "Cancel", "OK", "binned differently"):
+            assert said in text, said
+        assert "Restore" not in text and "Re-run" not in text
+
+
+def test_kb_tail_fraction_is_a_share_of_the_height():
+    from peak_fit import hypermet_area
+
+    text = _rendered_text(build_knowledge_database_html())
+    at = text.index("share of the peak")
+    assert "height" in text[at:at + 40]
+    assert "What fraction of the peak's area" not in text
+    assert "14% of the volume" not in text
+
+    def tail_share(sigma, beta, r):
+        core = (1 - r) * hypermet_area(1.0, sigma, 0.0, beta)
+        return 1 - core / hypermet_area(1.0, sigma, r, beta)
+
+    assert f"about {100 * tail_share(1, 1, .3):.0f}%" == "about 40%"
+    assert f"about {100 * tail_share(3, 10, .3):.0f}%" == "about 59%"
+    assert "about 40% of the volume" in text and "about 59%" in text
+
+
+def test_kb_stale_statements_are_gone():
+    text = _rendered_text(build_knowledge_database_html())
+    for stale in ("three times the expected width", "fitted together, since a doublet",
+                  "before this version", "streak of counts", "diagonal ridge",
+                  "still includes random, uncorrelated"):
+        assert stale not in text, stale
+    assert "SpectraTools before 7.4.0" in text
+    assert "Compton continuum of higher-energy" in text
+
+
+def test_kb_explains_aligning_spectra():
+    import numpy as np
+    import main_window
+    import spectrum_align as sa
+
+    section = _section(build_knowledge_database_html(), "Aligning spectra")
+    assert "0.67" in section
+    lo, hi = main_window.ALIGN_FACTOR_BAND
+    assert f"{lo:g}-{hi:g}" in section
+    lo, hi = main_window.ALIGN_WIDTH_MATCH
+    assert f"{lo:g}-{hi:g}" in section
+    assert f"{100 * sa.REGION_BG_FRACTION:.0f}%" in section
+    assert "offset" in section
+
+    # The two averages the section quotes, from the code: an old channel
+    # split f : 1-f gives a new one f^2 + (1-f)^2 of the variance it is
+    # credited with, and spreads a line by f(1-f). Averaged over one whole
+    # cycle of f (1/0.0007 channels) those are 2/3 and 1/6.
+    n, spread, share = 4001, [], []
+    data = np.zeros(n)
+    for i in range(1000, 2429):
+        data[:] = 0.0
+        data[i] = 1.0
+        out, _var, _lost = sa.stretch(data, None, None, 1.0007)
+        k = np.arange(n)
+        mean = (out * k).sum()
+        spread.append((out * (k - mean) ** 2).sum())
+        share.append((out ** 2).sum())
+    assert abs(np.mean(spread) - 1 / 6) < 0.002
+    assert abs(np.mean(share) - 2 / 3) < 0.004
+    for sigma, percent in ((0.8, 12), (1.2, 6), (2.0, 2)):
+        assert round(100 * ((1 + 1 / (6 * sigma ** 2)) ** 0.5 - 1)) == percent
+        assert f"{percent}%" in section
+
+
+def test_kb_says_the_variance_floor_follows_the_scale():
+    from spectrum_operations import scaled_floor
+
+    assert scaled_floor(1.0, 0.1) == 0.1 ** 2 and scaled_floor(1.0, 10) == 100
+    section = _section(build_knowledge_database_html(),
+                       "Why a cut's uncertainty is not &radic;N")
+    assert "one count in the spectrum's own units" in section
+    assert "Align Spectra" in section

@@ -201,6 +201,8 @@ that tool drives the left button itself.</p>
 <tr><td><kbd>Ctrl+=</kbd></td><td>Zoom in (X axis)</td></tr>
 <tr><td><kbd>Ctrl+-</kbd></td><td>Zoom out (X axis)</td></tr>
 <tr><td><kbd>Ctrl+0</kbd></td><td>Show full projection</td></tr>
+<tr><td><kbd>Ctrl+G</kbd></td><td>Go To an energy or channel</td></tr>
+<tr><td><kbd>Ctrl+Y</kbd></td><td>Toggle log-scale Y axis</td></tr>
 </table>
 
 <h3>Help menu</h3>
@@ -215,8 +217,8 @@ that tool drives the left button itself.</p>
 
 <h3>1. Loading a spectrum</h3>
 <p><b>File &gt; Open...</b> (<kbd>Ctrl+O</kbd>) opens a file picker for the
-five supported formats: <b>.txt</b> (one integer count per line, channel
-number implied by line position), <b>.spe</b>, <b>.spk</b>,
+five supported formats: <b>.txt</b> (one whole count per line, in channel
+order from channel 0; see below), <b>.spe</b>, <b>.spk</b>,
 <b>.n42</b> (ANSI/IEEE N42.42; only the raw histogram and, if present,
 the embedded energy calibration are read -- everything else in the file
 is ignored, and an N42 file's calibration is applied automatically only
@@ -229,6 +231,15 @@ appear under <b>File &gt; Recent Files</b> for one-click reopening.
 Every spectrum you open stays loaded until you close it -- opening a
 new one adds it alongside the others rather than replacing what's
 already there.</p>
+<p>In a <b>.txt</b> file, blank lines and comment lines starting with
+"#" are ignored, and a count followed by a comma or semicolon ("12,") is
+read as that count. Any other line of text, such as a column title, is
+skipped, and the status bar says how many were. A decimal number (2.5)
+or several numbers on one line (a channel-counts table, for example)
+stops the loading with a message that gives the line number: save the
+counts alone, as whole numbers, and open that file. The spectrum is
+filled up with zeros to 4096 channels, or to 8192, 16384 and so on when
+the file holds more.</p>
 <p><b>ROOT files</b> (<b>.root</b>) are opened via <b>File &gt; Open
 ROOT File...</b> (<b>File &gt; Open...</b> passes them on there too),
 because one ROOT file is not one spectrum -- it is a directory tree that
@@ -247,10 +258,11 @@ page for how this works, and for which histograms are refused and
 why.</p>
 <p><b>File &gt; Reload Spectrum</b> (<kbd>F5</kbd>) re-reads the active
 spectrum's file from disk while keeping its calibration, fits and
-marks -- useful for watching a measurement that is still counting. If
-the file has changed length, the fits and marks are cleared and the
-status bar says so: they are anchored to channel numbers, which after a
-length change may no longer point at the same thing. A spectrum made in
+marks -- useful for watching a measurement that is still counting. It
+brings back the file's own binning too, so it undoes a Rebin. If the
+length or the binning changes, the fits and marks are cleared and the
+status bar says so: they are anchored to bin numbers, which may then no
+longer point at the same thing. A spectrum made in
 the program rather than read from a file -- a sum or difference, a matrix
 cut, an efficiency-corrected copy, or singles from Sort List-Mode γγ Data
 -- has no file behind it, even though its name looks like a file name; for
@@ -261,7 +273,10 @@ nothing.</p>
 <p>Loaded spectra appear in the Spectra panel, one row each. Exactly one
 spectrum is <b>active</b> at a time (selected via its radio button) --
 every operation (Calibration, Multiply, Rebin, fitting, and so on) acts
-on whichever spectrum is currently active. To remove a spectrum from the
+on whichever spectrum is currently active. Untick the box at the start
+of a row to hide that spectrum: hidden spectra are not drawn, are left
+out of the readout under the mouse, and are ignored by Normalize and
+Align. To remove a spectrum from the
 program (the file on disk is never touched): right-click its row and
 choose <b>Remove</b>, or make it active and press <kbd>Ctrl+W</kbd>
 (<b>File &gt; Close Spectrum</b>), which always acts on the active
@@ -281,7 +296,9 @@ are rounded when the file is loaded again.</p>
 <p><b>Operations &gt; Calibration...</b> (<kbd>Ctrl+L</kbd>) opens a
 dialog to enter or load a linear (<i>E = a + b&middot;channel</i>) or
 quadratic (<i>E = a + b&middot;channel + c&middot;channel<sup>2</sup></i>)
-calibration. Once set, <kbd>Ctrl+T</kbd> (or the toolbar button) toggles
+calibration. The toolbar's <b>Load Calibration...</b> button opens the
+same dialog. Once set, <kbd>Ctrl+T</kbd> (or the toolbar's <b>Calibration
+Active</b> button) toggles
 whether it's actually applied -- with it active, the plot's X axis and
 every fit parameter that has units (position, FWHM) switch from raw
 channels to keV. Calibration is shared across every loaded spectrum.</p>
@@ -329,7 +346,7 @@ reducing the active spectrum's number of bins. The rebinned spectrum
 keeps its place on the channel scale (each new bin sits at the centre of
 the channels it sums, as in a matrix cut), so the calibration, shared by
 every loaded spectrum, is left as it is and still reads right for all of
-them. <b>Normalize
+them. The spectrum's fits and marks are cleared. <b>Normalize
 Spectra</b> (<kbd>Ctrl+N</kbd>) needs a reference point marked first --
 hold <kbd>R</kbd> and click once for a single channel, or twice for a
 region -- then scales every <i>visible</i> spectrum (at least two must
@@ -342,30 +359,36 @@ lost or added a noticeable share of the total).</p>
 <p><b>Align Spectra to Peak</b> (<kbd>Ctrl+J</kbd>) corrects a gain drift
 between runs of one detector: it stretches every other <i>visible</i>
 spectrum (at least two must be visible) so that a line you mark in the
-<i>active</i> spectrum falls at the same channel in all of them. Mark the
-line first -- hold <kbd>R</kbd> and click once for a channel, or twice for
-a region around the line. The active spectrum is the reference and never
-changes; hidden spectra are not touched. A region is the search window in
-every spectrum, and the line is fitted over the region itself: seeded on
-the peak found in it nearest the region's centre (in the active spectrum)
-or the expected position (in the others), or on its highest bin when no
-peak is found there, with the background read from the two regions marked
-with <kbd>B</kbd> when both are set (carried, like the region, to the same
-detector channels in each spectrum), else from 15% of the region's width
-(at least 3 bins) just outside each edge, which refuses a region with
-fewer than 2 bins left beside it on a side. With a single channel, the line is fitted in the active
-spectrum and the search window is &plusmn;3 FWHM around its centroid, so
-a drift of more than a few FWHM needs a region mark instead. Either way,
-each spectrum is searched over at least &plusmn;2 of its own bins around
-where the line is expected, so a coarsely binned spectrum is not given a
-window narrower than its bins. In each other spectrum the peak found
-nearest the line fitted in the active spectrum is fitted (over the region,
-when one is marked), and the
-spectrum is stretched by the factor g = (line channel in the active
-spectrum) / (line channel in that spectrum) about channel 0, the way a
-gain drift scales the channel axis. The counts are shared out among the
-new channels in proportion to the overlap, so the total is kept (apart
-from counts pushed past the last channel); the result holds non-integer counts, and the variance is propagated. Fits
+<i>active</i> spectrum falls at the same channel in all of them. The
+active spectrum is the reference and never changes; hidden spectra are
+not touched. Mark the line first, in one of two ways:</p>
+<ul>
+<li><b>A single channel</b> -- hold <kbd>R</kbd> and click once. The line
+is fitted in the active spectrum, and the others are searched within
+&plusmn;3 FWHM of its centroid. A drift of more than a few FWHM needs a
+region instead.</li>
+<li><b>A region around the line</b> -- hold <kbd>R</kbd> and click twice.
+The region is the search window in every spectrum, and the line is fitted
+over the region itself. Use this when the automatic fit of a single
+channel fails, or takes the wrong line.</li>
+</ul>
+<p>For a region, the background comes from the two regions marked with
+<kbd>B</kbd>, when both are set. Otherwise it is read just outside each
+edge, over 15% of the region's width (at least 3 bins). A region with
+fewer than 2 bins left beside it, at the end of the spectrum, is refused.
+All marks are carried to the same detector channels in every spectrum.
+The result can depend on how wide you mark the region, so leave other
+lines out of it and out of the strips beside it.</p>
+<p>When several peaks are found in the window, the one nearest the
+region's centre is taken in the active spectrum, and the one nearest the
+active spectrum's fitted line in the others. If no peak is found in a
+marked region, its highest bin is used. Each spectrum is searched over at
+least &plusmn;2 of its own bins around the expected position, so a
+coarsely binned one is not given a window narrower than its bins.</p>
+<p>Each spectrum is then stretched about channel 0 by the factor g =
+(line channel in the active spectrum) / (line channel in that spectrum).
+The total is kept, apart from counts pushed past the last channel; the
+result holds non-integer counts, and the variance is propagated. Fits
 already made on an aligned spectrum are cleared, since they described the
 old positions. The status bar reports the channel aligned to (with the
 energy when a calibration is active) and the factor for each spectrum,
@@ -377,21 +400,29 @@ the found FWHM (or under 0.5x, for found peaks wider than 10 channels)
 -- is refused: in the active spectrum nothing is aligned, in another
 spectrum that spectrum is skipped. A spectrum is also skipped when its
 fitted line is not 0.67-1.5x the width the active line implies there
-(the active FWHM / g), or when g is outside 0.8-1.25: either means a
-different line was taken. A spectrum with no usable line in the window
+(the active FWHM / g), or when g is outside 0.8-1.25: either usually
+means a different line was taken. A spectrum binned much more coarsely
+than the active one can be skipped for its width too, because its bins
+widen the line. A spectrum with no usable line in the window
 (for example no peak, no background beside it, or a failed fit) is
-skipped and named in the status bar with the reason. Counts the stretch pushes past the last channel are
+skipped and named in the status bar with the reason.</p>
+<p>Counts the stretch pushes past the last channel are
 reported only when they exceed 0.5% of that spectrum's counts (summed as
 absolute values, so a subtracted spectrum that nets to about zero is
-judged by what it holds). When two peaks were found in a search window
-the status bar says so, so you can check which was taken or mark a
+judged by what it holds). When more than one peak was found in a search
+window the status bar says so, so you can check which was taken or mark a
 region; it also points out a spectrum whose line was found more than 2
 FWHM (of the active line) from where it was expected, which is still
-aligned. Aligned spectra keep their own binning; the line now sits at the
-same detector channel in all of them, so the active spectrum's
-calibration applies. Only those binned like the active spectrum can then
-be combined with <b>Add Spectra...</b>, which refuses spectra binned
-differently.</p>
+aligned.</p>
+<p>Only the marked line is placed exactly. If the detector's channel scale
+has an offset (zero energy does not fall at channel 0), lines far from the
+marked one stay slightly off, so align on a line near the energies you
+care about. Within that limit the active spectrum's calibration applies
+to the aligned spectra. They keep their own binning, and only those
+binned like the active spectrum can be combined with <b>Add
+Spectra...</b>, which refuses spectra binned differently. "Aligning
+spectra" on the Knowledge Database page explains the stretch, and what it
+does to peak widths and to the reduced chi-squared.</p>
 <p><b>Undo Alignment</b> (<kbd>Ctrl+Shift+J</kbd>) puts back the counts,
 variance and fits of the last alignment only (one level; a new alignment
 replaces it). It does not restore a spectrum that was changed since --
@@ -439,7 +470,7 @@ from the new number. Check a row's "Fix" box to hold that parameter
 at its current Value for the next fit instead of letting the
 optimizer adjust it. Leave a row unchecked and its Value is used only
 as that parameter's starting guess -- the fit can still move it.</p>
-<p>The panel also carries three checkboxes. <b>Independent widths</b>
+<p>The panel also carries five checkboxes. <b>Independent widths</b>
 fits each peak its own width instead of one shared FWHM. <b>Left tail</b>
 adds a low-channel tail to the peak shape. <b>Step</b> adds the smoothed
 shelf that sits under every real peak, left by photons that scattered in
@@ -485,8 +516,10 @@ here, and what each fit parameter means.</p>
 marks and hides its already-committed fits (grayed out in Fit
 Results, removed from the plot, but not deleted).
 <kbd>Ctrl+Shift+C</kbd> permanently deletes the active spectrum's
-committed fits, leaving any in-progress marks alone. <kbd>Ctrl+E</kbd>
-exports the active spectrum's committed fits.</p>
+committed fits, leaving any in-progress marks alone; it is <b>Clear All
+Fits</b> in the Fit Results panel's right-click menu. To delete one fit
+only, right-click its row there and choose <b>Remove Fit</b>.
+<kbd>Ctrl+E</kbd> exports the active spectrum's committed fits.</p>
 
 <h3>8. Integration</h3>
 <p><kbd>Ctrl+I</kbd> computes gross/background/net counts across the
@@ -545,7 +578,11 @@ numbers exactly as they were reported when the file was written.
 <b>No</b> re-runs each fit from its saved marks using the current
 version of the program -- use this to bring an older analysis up to
 date, since v4.0.0 changed how peak areas and their uncertainties are
-computed. Fits saved against a different spectrum can be loaded too, and
+computed. <b>Cancel</b> loads nothing. Fits saved on a spectrum binned
+differently from the active one can only be re-run, because their saved
+numbers are per bin of the other binning: you are asked <b>OK</b> or
+<b>Cancel</b> instead, and their marks are placed on the same detector
+channels. Fits saved against a different spectrum can be loaded too, and
 you are told when that is what is happening.</p>
 
 <h3>11. Calibrating from fitted peaks</h3>
@@ -949,8 +986,9 @@ marking and <kbd>Ctrl+F</kbd>/<kbd>Ctrl+I</kbd>/<kbd>Ctrl+B</kbd>/<kbd>Ctrl+C</k
 shortcuts described in "7. Performing a fit" and "8. Integration"
 above, run by the exact same fitting engine as the main window's, just
 pointed at the projection instead of a loaded spectrum. A Fit Results
-and Fit Parameters panel pair -- including the "Independent
-widths"/"Left tail" options and their own
+and Fit Parameters panel pair -- with the same five options
+(<b>Independent widths</b>, <b>Left tail</b>, <b>Step</b>, <b>Fit
+background</b>, <b>Model weights</b>) and their own
 <kbd>Ctrl+Shift+C</kbd>/<kbd>Ctrl+E</kbd>/<kbd>Ctrl+2</kbd>/<kbd>Ctrl+3</kbd>
 shortcuts -- appears in this window too, working exactly like the main
 window's. Cut/background marks (<kbd>C</kbd>/<kbd>G</kbd>) and fit
@@ -1537,10 +1575,11 @@ it has none, and they leave that out -- see "Random subtraction in a sorted
 </ol>
 
 <h3>17. Efficiency calibration</h3>
-<p>After an automatic calibration has matched peaks to a source's lines,
-<b>Auto MC Efficiency Calibration...</b> on the Energy Calibration window
+<p>After a calibration against a source file, made automatically or with
+Calibrate from Fitted Peaks, <b>Auto MC Efficiency Calibration...</b> on the Energy Calibration window
 fits the detector's <i>relative</i> efficiency from those same peaks. It
-needs at least six of them matched to lines with a usable uncertainty; when
+needs at least six of them matched to lines with a usable uncertainty
+(points you unticked do not count); when
 it does not have that, the button is disabled and its tooltip says which
 condition failed.</p>
 <p>The fit runs as a Monte Carlo and takes about a minute, on a worker
@@ -1747,9 +1786,10 @@ turn on the Fit Parameters panel's "Independent widths" option. See
 "Sigma and FWHM" below for exactly how FWHM relates to
 &sigma;.</td></tr>
 <tr><td>amplitude</td><td>The peak's height above background.</td></tr>
-<tr><td>tail fraction (r)</td><td>What fraction of the peak's area sits
-in the tail rather than the Gaussian core. r = 0 is a pure
-Gaussian.</td></tr>
+<tr><td>tail fraction (r)</td><td>The tail's share of the peak's <i>height</i>
+at the centroid. r = 0 is a pure Gaussian. Its share of the
+<i>volume</i> is larger and grows with &beta;/&sigma; -- see "Position,
+volume, and uncertainties" below.</td></tr>
 <tr><td>tail beta (&beta;)</td><td>How far the tail extends below the
 peak position -- a larger &beta; stretches the tail further to lower
 energy. Bounded to at most 20&times;&sigma; -- see below.</td></tr>
@@ -1837,8 +1877,8 @@ the closed-form integral of the full Hypermet shape:</p>
 <code>erfcx</code> is the scaled complementary error function. Setting
 r = 0 recovers the line above exactly, so untailed fits are unaffected.
 The tail can hold a substantial share of a peak: for r = 0.3 with
-&beta; = &sigma; it is about 14% of the volume, and for a long tail
-(&beta; = 10&sigma;/3) over 40%.</p>
+&beta; = &sigma; it is about 40% of the volume, and for a long tail
+(&beta; = 10&sigma;/3) about 59%.</p>
 <p>The volume's uncertainty is propagated through the fit's full
 covariance matrix, including the <i>correlations</i> between amplitude,
 &sigma; and the tail parameters. That matters because amplitude and
@@ -2164,8 +2204,8 @@ fitted width but the width expected at its channel, read off a robust
 straight line through all the fitted widths. A fit component that has
 run away to absorb background comes back ten times too wide, and judged
 against its own width it was being matched to a line ten or twenty keV
-away; judged against the trend it is set aside once it exceeds three
-times the expected width, as is any component whose fitted area is
+away; judged against the trend it is set aside once it exceeds twice
+the expected width, as is any component whose fitted area is
 negative. The status line counts these separately from peaks that were
 simply not identified.</p>
 <p>The winner is <b>refused</b>, and the dialog opens unassigned with
@@ -2223,10 +2263,8 @@ by the square root of that variance at the continuum instead, smoothed
 the same way and floored as the fit floors it (one count in the
 spectrum's own units: f&sup2; for a spectrum scaled by f), so a scaled
 spectrum finds the peaks its counts do.
-Peaks closer than three widths are fitted together, since a
-doublet fitted as two single peaks gets both centroids wrong, and a
-group too close to the spectrum edge for a background region beside it
-is skipped rather than fitted against nothing.</p>
+A peak too close to the end of the spectrum for a background window on
+both sides is skipped rather than fitted against nothing.</p>
 
 <h3>What the dialog remembers</h3>
 <p>Assignments are stored per spectrum for the session. They are not
@@ -2717,13 +2755,18 @@ spectrum to a <code>.json</code> file, and <b>Load Fits...</b> brings
 them back -- so an analysis survives closing the program.</p>
 <p>Loading asks how you want them back:</p>
 <ul>
-<li><b>Restore</b> reproduces the saved numbers exactly as they were
-reported when the file was written.</li>
-<li><b>Re-run</b> fits again from the saved marks using the current
-version of the program. Use this to bring an older analysis up to date --
-v4.0.0 changed how peak areas and their uncertainties are computed, so a
-fit saved before it will not agree with one made today.</li>
+<li><b>Yes</b> restores the saved numbers exactly as they were reported
+when the file was written.</li>
+<li><b>No</b> fits again from the saved marks using the current version of
+the program. Use this to bring an older analysis up to date -- v4.0.0
+changed how peak areas and their uncertainties are computed, so a fit
+saved before it will not agree with one made today.</li>
+<li><b>Cancel</b> loads nothing.</li>
 </ul>
+<p>Fits saved on a spectrum binned differently from the active one are
+always fitted again, because their saved numbers are per bin of the other
+binning. Their marks are placed on the same detector channels, and the
+question is only <b>OK</b> or <b>Cancel</b>.</p>
 <p>Fits saved against a different spectrum can be loaded too -- comparing
 one run's fits against another's is a normal thing to want -- and you are
 told when that is what is happening, because the marks land wherever
@@ -2733,10 +2776,10 @@ program keeps a reader for each one, so files written by older versions
 keep opening.</p>
 <p><b>File &rarr; Reload Spectrum</b> (<kbd>F5</kbd>) re-reads the active
 spectrum from disk while keeping its calibration, fits and marks -- for
-watching a measurement that is still running. If the file has changed
-length, the fits and marks are cleared and you are told: they are
-anchored to channel numbers, which after a length change may no longer
-point at the same thing. A spectrum the program made -- a sum or
+watching a measurement that is still running. If the length or the binning
+changes (the file has grown, or the spectrum had been rebinned), the fits
+and marks are cleared and you are told: they are anchored to bin numbers,
+which may then no longer point at the same thing. A spectrum the program made -- a sum or
 difference, a matrix cut, an efficiency-corrected copy, sorted singles --
 was never read from a file, so there is nothing to re-read; Reload says so
 and leaves it as it is.</p>
@@ -2861,7 +2904,7 @@ combined accordingly. The background area's variance comes from the
 fitted line's own uncertainty (level and slope, with their correlation),
 summed over the fit region as a whole rather than channel by channel,
 since every channel's level comes from the same two numbers.</p>
-<p>TV, and SpectraTools before this version, pooled a <i>flat</i> density
+<p>TV, and SpectraTools before 7.4.0, pooled a <i>flat</i> density
 across both regions (total background counts over total background
 channels). On a sloping background that is exact only when the two
 regions are equally wide: with one region of 5 channels and the other of
@@ -2900,9 +2943,8 @@ the calibration alone.</p>
 <h2>2D matrices, projections, and cuts</h2>
 <figure>
 <img src="{matrix_src}" alt="2D matrix, cut, and projection">
-<figcaption>Figure 7. A schematic 2D coincidence matrix with a diagonal
-ridge of correlated counts (left) and its full X projection (right),
-with a cut region (orange) and background region (purple) marked on
+<figcaption>Figure 7. A schematic 2D coincidence matrix (left) and its
+full X projection (right), with a cut region (orange) and background region (purple) marked on
 the X axis of both. Activating the cut sums only the gated columns to
 build a new spectrum on the <i>other</i> axis -- not shown
 here.</figcaption>
@@ -2913,12 +2955,19 @@ detected close together in time -- typically one in each of two
 detectors watching the same source. Each coincident pair increments one
 cell of the matrix; X and Y are the two detectors' own channel axes, so
 a cell's (X, Y) position records which channel each detector saw for that
-event. A cascade of two genuinely correlated gamma rays -- the same two
-energies, detected together, over and over across many decays -- builds
-up as a streak of counts at a fixed (X, Y), the diagonal ridge shown in
-Figure 7. Uncorrelated counts, from unrelated gamma rays that merely
-arrived close together by chance, spread out across the matrix
-instead.</p>
+event.</p>
+<p>Two gamma rays of one cascade, with energies E<sub>1</sub> and
+E<sub>2</sub>, build up a <b>peak</b> in the matrix: a spot at
+(E<sub>1</sub>, E<sub>2</sub>), and another at (E<sub>2</sub>,
+E<sub>1</sub>) from the decays where each detector caught the other
+gamma ray. Often one of the two is fully absorbed and the other only
+scatters and leaves part of its energy, so a horizontal and a vertical
+<b>ridge</b> run from each spot towards low energy. A diagonal band is not
+a cascade. Along x + y = constant (in energy) it comes from one gamma ray
+that scattered from one detector into the other, sharing its energy
+between them. Unrelated gamma rays that arrived together by chance spread
+over the whole matrix, with ridges of their own at the strong
+lines.</p>
 <p>A <b>projection</b> collapses the matrix into an ordinary 1D
 spectrum by summing counts along one axis: the X projection sums each
 column over its full Y range, and the Y projection sums each row over
@@ -2934,19 +2983,21 @@ gamma-gamma coincidence spectroscopy isolates one decay cascade out of
 a whole matrix: gate on one member of the cascade, and the resulting
 spectrum comes out enriched in the other member(s), with unrelated
 gamma rays suppressed.</p>
-<p>A cut region alone still includes <b>random, uncorrelated</b>
-coincidences -- unrelated gamma rays that happened to land in that band
-anyway. Marking one or more background regions elsewhere on the same
-axis (hold <kbd>G</kbd>) and pressing "Activate Cut" subtract them
-out: the background regions' counts are pooled and scaled by the ratio
-of the cut region's width to the total background width, then
-subtracted channel by channel from the cut -- the same
-region-width-weighted convention Integration applies for its own
-background subtraction (see "How integration computes gross,
-background, and net" above). Zero background regions means no
-subtraction happens at all, and the result can legitimately go negative
-where the scaled background outweighs the gated counts -- expected, not
-an error.</p>
+<p>A cut region holds more than the line you gate on. Under that peak lies
+a continuum, mostly the Compton continuum of higher-energy gamma rays, and
+its events are in true coincidence with <i>other</i> lines, which then
+show up in the cut. To remove them, mark one or more background regions
+beside the peak on the same axis (hold <kbd>G</kbd>) and press "Activate
+Cut". The background regions' counts are pooled, scaled by the ratio of
+the cut region's width to the total background width, and subtracted
+channel by channel from the cut (see "How the cut's background is
+weighted" below). With no background region nothing is subtracted. The
+result can go negative where the scaled background outweighs the gated
+counts -- expected, not an error.</p>
+<p>Random coincidences are a separate matter. They are removed by the
+prompt and random time windows when the matrix is sorted -- see "Random
+subtraction in a sorted γγ matrix" below -- and a gate's background
+regions do not replace that.</p>
 
 <h2>Bins and channels</h2>
 <p>A <b>channel</b> is a value on the detector's own scale -- the ADC
@@ -3103,12 +3154,76 @@ along -- Multiply and Normalize scale it by the square of the factor,
 Rebin adds together the variances of the channels it merges, just as
 it adds their counts, and Apply efficiency divides the variance by the
 square of the efficiency (starting from the counts themselves when the
-spectrum has no variance yet).</p>
+spectrum has no variance yet). Align Spectra shares it out among the new
+channels as it shares the counts (see "Aligning spectra" below).</p>
+<p>A fit never lets a channel's variance fall below one count in the
+spectrum's own units: 1 for raw counts, and f&sup2; after Multiply or
+Normalize by f. Without such a floor an empty channel would carry an
+unlimited weight. Because the floor scales with the spectrum, multiplying
+by a factor does not change the relative uncertainties of a fit, or which
+peaks the peak search finds.</p>
 <p>The practical effect is that fitted uncertainties on a cut are
 <i>larger</i> than a naive &radic;N treatment would report, and the
 reduced chi-square is more honest. If you compare a fit on a cut against
 one on a raw spectrum with similar counts, expect the cut's error bars to
 be wider. That is the correct answer, not a defect.</p>
+
+<h2>Aligning spectra</h2>
+<p><b>The stretch.</b> A gain drift multiplies every pulse height by the
+same factor, so <b>Align Spectra to Peak</b> (HowTo, "5. Multiply, Rebin,
+Normalize, and Align") scales the channel axis by one factor about channel
+0: g = p<sub>ref</sub> / p, the marked line's fitted channel in the active
+spectrum over its channel in the other one. The new channels do not line
+up with the old ones, so each old channel's counts are shared among the
+new channels it overlaps, in proportion to the overlap. This keeps the
+total, apart from what moves past the last channel.</p>
+<p><b>The variance, and a low reduced chi-squared.</b> The variance is
+shared out in the same proportions: a new channel that receives a fraction
+<i>f</i> of an old one receives <i>f</i> of its variance. Sums and fitted
+areas over several channels then carry the right uncertainty. A single
+channel does not: its counts really scatter with only <i>f</i>&sup2; of
+the old variance, and the rest is correlation with the neighbour that
+received the other part. Fits treat channels as independent, so
+on an aligned spectrum a good fit gives a reduced chi-squared of about
+<b>0.67</b> instead of 1. The value for one peak changes with how the old
+and new channels happen to overlap there, roughly between 0.4 and 1. Do
+not read it as an overfit, and do not compare it with the active
+spectrum's, which was not stretched. The fitted positions and areas, and
+their uncertainties, need no correction.</p>
+<p><b>Peaks become slightly wider.</b> Splitting a channel's counts between
+two neighbours spreads them, by 1/6 of a channel squared on average. A peak
+of width &sigma; (in channels, as fitted before aligning) grows by</p>
+<p style="text-align:center"><code>&radic;(1 + 1 / (6&middot;&sigma;&sup2;))</code></p>
+<p>on average: 12% at &sigma; = 0.8, 6% at 1.2, 2% at 2 and 0.5% at 4. It
+varies from peak to peak, from nothing where the channels line up to about
+one and a half times these values. This matters only for spectra with few
+channels per peak, as from a germanium detector at about 1 keV per
+channel. Measure widths on the spectra before aligning them.</p>
+<p><b>Gain only, no offset.</b> One line fixes one number, so only the
+marked line is placed exactly. If zero energy falls at channel <i>o</i>
+rather than 0, a line of energy E ends up off by</p>
+<p style="text-align:center"><code>(g &minus; 1) &middot; <i>o</i> &middot; (1 &minus; E / E<sub>marked</sub>)</code></p>
+<p>channels. With an offset of 20 channels and g = 1.01, a line at twice
+the marked energy is 0.2 channels off. Align on a line near the energies
+you care about.</p>
+<p><b>What is refused.</b> A wrong line or a poor fit would stretch the
+whole spectrum wrongly, so the fit must describe the peak it was started
+on: its centroid within 0.5 of the found FWHM, and its width no more than 2
+times the found one (nor less than half, for found peaks wider than 10
+channels; the search's own smoothing widens narrower ones). In the other
+spectra the line must also have 0.67-1.5 times the width expected there,
+the active line's FWHM / g, and g must lie within 0.8-1.25, since a drift
+between runs is normally a few percent. A spectrum that fails is skipped
+with the reason. One binned much more coarsely than the active spectrum can
+fail the width test although the line is the right one.</p>
+<p><b>Fitting a marked region.</b> With a single channel marked, the fit
+and background windows are chosen automatically, as in automatic
+calibration, and in a crowded spectrum there may be no clear background
+to read. Marking a region makes the fit use exactly that region, with the
+background from the two marked background regions or, without them, from a
+strip on each side (15% of the region's width, at least 3 bins). A
+neighbouring line inside the region or the strips pulls the fit, so the
+factor can change with the width you mark.</p>
 
 <h2>Random subtraction in a sorted γγ matrix</h2>
 <p>Two detectors fire together for two reasons: both gamma rays came
