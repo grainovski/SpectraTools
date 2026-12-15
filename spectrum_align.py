@@ -358,6 +358,8 @@ def linear_map(p_ref, err_ref, p, err):
               and np.all(er >= 0.0) and np.all(ex >= 0.0))
     var = None
     if usable:
+        # Not converging in 20 passes is benign: the final refit below is
+        # still a valid weighted fit.
         for _ in range(20):
             var = er ** 2 + b ** 2 * ex ** 2
             if not np.all(var > 0.0):

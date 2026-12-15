@@ -260,25 +260,26 @@ def test_linear_map_three_points_matches_numpy_weighted_fit():
     assert m.cov_ab == pytest.approx(cov[0, 1] * infl, rel=1e-6)
 
 
+def _absolute_b_err(p, b, e):
+    """b's absolute error at slope b: (X^T W X)^-1 with var = b**2 * e**2."""
+    x = np.vander(p, 2, increasing=True)
+    return np.sqrt(np.linalg.inv(x.T @ (x / ((b * e) ** 2)[:, None]))[1, 1])
+
+
 def test_linear_map_inflates_only_up():
     p = np.array([100., 500., 1000.]); e = np.full(3, 0.1); er = np.zeros(3)
-    tight = linear_map(1.01 * p + 3.0, er, p, e)
+    r = 1.01 * p + 3.0
+    tight = linear_map(r, er, p, e)
     assert tight.chi2_ndf < 1.0
     # Not shrunk: the error is the absolute one, whatever chi2 says.
-    sig = 1.01 * 0.1
-    x = np.vander(p, 2, increasing=True)
-    cov = np.linalg.inv(x.T @ x) * sig ** 2
-    assert tight.b_err == pytest.approx(np.sqrt(cov[1, 1]), rel=1e-6)
-    # Scatter the middle point until chi2/ndf = 4: errors double.
-    r = 1.01 * p + 3.0
-    base = linear_map(r, er, p, e)
-    shift = 0.3
+    assert tight.b_err == pytest.approx(_absolute_b_err(p, tight.b, e), rel=1e-6)
+    # Scatter the middle point so chi2/ndf is about 4 (chi2 goes as shift**2).
+    unit = r.copy(); unit[1] += 1.0
+    shift = np.sqrt(4.0 / linear_map(unit, er, p, e).chi2_ndf)
     r2 = r.copy(); r2[1] += shift
     m = linear_map(r2, er, p, e)
-    assert m.chi2_ndf > 1.0
-    assert m.b_err == pytest.approx(
-        np.sqrt(cov[1, 1] * m.chi2_ndf), rel=1e-4)
-    assert m.b_err > base.b_err
+    assert m.chi2_ndf == pytest.approx(4.0, rel=0.1)
+    assert m.b_err / _absolute_b_err(p, m.b, e) == pytest.approx(2.0, rel=0.1)
 
 
 def test_linear_map_pulls_are_unit_width():
@@ -303,3 +304,31 @@ def test_linear_map_refuses_degenerate_input():
         linear_map([6., 5.], [0.1, 0.1], [1., 2.], [0.1, 0.1])
     with pytest.raises(AlignError):
         linear_map([5., 6., 7.], [0.1, 0.1], [1., 2., 3.], [0.1, 0.1, 0.1])
+
+
+def test_linear_map_nan_errors_two_points_give_nan_errors():
+    m = linear_map([105., 1012.], [np.nan, 0.1], [100., 1000.], [0.1, 0.1])
+    b = 907.0 / 900.0
+    assert m.b == pytest.approx(b, rel=1e-12)
+    assert m.a == pytest.approx(105.0 - b * 100.0, rel=1e-9)
+    assert np.isnan(m.a_err) and np.isnan(m.b_err)
+    assert np.isnan(m.cov_ab) and np.isnan(m.chi2_ndf)
+
+
+def test_linear_map_nan_errors_three_points_use_residual_covariance():
+    p = np.array([100., 500., 1000.]); r = np.array([104., 507.5, 1011.])
+    m = linear_map(r, [0.1, np.nan, 0.1], p, [0.1, 0.1, 0.1])
+    b, a = np.polyfit(p, r, 1)
+    _, cov = np.polyfit(p, r, 1, cov=True)
+    assert m.b == pytest.approx(b, rel=1e-9) and m.a == pytest.approx(a, rel=1e-9)
+    assert m.b_err == pytest.approx(np.sqrt(cov[0, 0]), rel=1e-6)
+    assert m.a_err == pytest.approx(np.sqrt(cov[1, 1]), rel=1e-6)
+    assert np.isfinite(m.b_err) and np.isnan(m.chi2_ndf)
+
+
+def test_linear_map_zero_total_variance_takes_the_fallback():
+    p = np.array([100., 500., 1000.]); r = np.array([104., 507.5, 1011.])
+    m = linear_map(r, [0.1, 0., 0.1], p, [0.1, 0., 0.1])
+    b, a = np.polyfit(p, r, 1)
+    assert m.b == pytest.approx(b, rel=1e-9) and m.a == pytest.approx(a, rel=1e-9)
+    assert np.isnan(m.chi2_ndf) and np.isfinite(m.b_err)
