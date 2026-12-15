@@ -13,7 +13,7 @@ import fit_persist
 import gain_match
 import peak_search
 from calibration import Calibration
-from channel_axis import ChannelAxis, axis_of, compose
+from channel_axis import ChannelAxis, axis_of
 from efficiency_apply import apply_efficiency
 from main_window import MainWindow
 from peak_fit import FitError, fit_peaks, integrate_region, integration_background
