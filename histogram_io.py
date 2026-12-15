@@ -34,12 +34,13 @@ def load_histogram_with_notes(path: str):
     holds more than one number (a channel-counts or energy-area table),
     is refused with its line number: skipping it, as the reader did
     before 7.4.3, silently shifted every later channel or left the
-    spectrum empty.
+    spectrum empty. A UTF-8 byte-order mark at the start (Windows Notepad
+    and spreadsheets write one) is not part of the first line.
     """
     values = []
     skipped = 0
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             for n, line in enumerate(f, 1):
                 stripped = line.strip()
                 if not stripped or stripped.startswith("#"):
