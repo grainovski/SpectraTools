@@ -8,7 +8,7 @@ import pytest
 
 from channel_axis import ChannelAxis
 from spectrum_align import (AlignError, affine_rebin, find_line, gain_factor,
-                            stretch)
+                            linear_map, stretch)
 
 
 def test_stretch_by_one_is_identity():
@@ -224,3 +224,82 @@ def test_affine_refuses_nonpositive_or_nan_b():
     for a in (float("nan"), float("inf")):
         with pytest.raises(AlignError):
             affine_rebin(d, None, None, a, 1.0)
+
+
+def test_linear_map_two_points_is_exact():
+    m = linear_map([105., 1012.], [0.1, 0.1], [100., 1000.], [0.1, 0.1])
+    b = 907.0 / 900.0
+    assert m.b == pytest.approx(b, rel=1e-12)
+    assert m.a == pytest.approx(105.0 - b * 100.0, rel=1e-9)
+    assert np.isnan(m.chi2_ndf)
+
+
+def test_linear_map_two_point_errors_by_hand():
+    e1, e2 = 0.1, 0.2
+    m = linear_map([105., 1012.], [0., 0.], [100., 1000.], [e1, e2])
+    b = 907.0 / 900.0
+    assert m.b_err == pytest.approx(b * np.hypot(e1, e2) / 900.0, rel=1e-9)
+    # a = r1 - b*p1: da/dp1 = -b*p2/dp, da/dp2 = b*p1/dp.
+    a_err = b / 900.0 * np.hypot(1000.0 * e1, 100.0 * e2)
+    assert m.a_err == pytest.approx(a_err, rel=1e-9)
+
+
+def test_linear_map_three_points_matches_numpy_weighted_fit():
+    p = np.array([100., 500., 1000.]); r = np.array([104., 507.5, 1011.])
+    er = np.array([0.05, 0.1, 0.05]); e = np.array([0.1, 0.2, 0.1])
+    m = linear_map(r, er, p, e)
+    sigma = np.sqrt(er ** 2 + m.b ** 2 * e ** 2)
+    b, a = np.polyfit(p, r, 1, w=1.0 / sigma)
+    assert m.b == pytest.approx(b, rel=1e-8) and m.a == pytest.approx(a, rel=1e-8)
+    _, cov = np.polyfit(p, r, 1, w=1.0 / sigma, cov="unscaled")
+    chi2_ndf = np.sum(((r - a - b * p) / sigma) ** 2)
+    assert m.chi2_ndf == pytest.approx(chi2_ndf, rel=1e-6)
+    infl = max(1.0, chi2_ndf)
+    assert m.b_err == pytest.approx(np.sqrt(cov[0, 0] * infl), rel=1e-6)
+    assert m.a_err == pytest.approx(np.sqrt(cov[1, 1] * infl), rel=1e-6)
+    assert m.cov_ab == pytest.approx(cov[0, 1] * infl, rel=1e-6)
+
+
+def test_linear_map_inflates_only_up():
+    p = np.array([100., 500., 1000.]); e = np.full(3, 0.1); er = np.zeros(3)
+    tight = linear_map(1.01 * p + 3.0, er, p, e)
+    assert tight.chi2_ndf < 1.0
+    # Not shrunk: the error is the absolute one, whatever chi2 says.
+    sig = 1.01 * 0.1
+    x = np.vander(p, 2, increasing=True)
+    cov = np.linalg.inv(x.T @ x) * sig ** 2
+    assert tight.b_err == pytest.approx(np.sqrt(cov[1, 1]), rel=1e-6)
+    # Scatter the middle point until chi2/ndf = 4: errors double.
+    r = 1.01 * p + 3.0
+    base = linear_map(r, er, p, e)
+    shift = 0.3
+    r2 = r.copy(); r2[1] += shift
+    m = linear_map(r2, er, p, e)
+    assert m.chi2_ndf > 1.0
+    assert m.b_err == pytest.approx(
+        np.sqrt(cov[1, 1] * m.chi2_ndf), rel=1e-4)
+    assert m.b_err > base.b_err
+
+
+def test_linear_map_pulls_are_unit_width():
+    rng = np.random.default_rng(744)
+    p0 = np.array([200., 900., 1800.]); b_true, a_true = 1.004, 2.5
+    sig = 0.15
+    pulls = []
+    for _ in range(2000):
+        p = p0 + rng.normal(0.0, sig, 3)
+        r = a_true + b_true * p0 + rng.normal(0.0, 0.05, 3)
+        m = linear_map(r, np.full(3, 0.05), p, np.full(3, sig))
+        pulls.append((m.b - b_true) / m.b_err)
+    assert 0.9 < np.std(pulls) < 1.1
+
+
+def test_linear_map_refuses_degenerate_input():
+    with pytest.raises(AlignError):
+        linear_map([5.], [0.1], [5.], [0.1])
+    with pytest.raises(AlignError):
+        linear_map([5., 6.], [0.1, 0.1], [7., 7.], [0.1, 0.1])
+    with pytest.raises(AlignError):
+        linear_map([6., 5.], [0.1, 0.1], [1., 2.], [0.1, 0.1])
+    with pytest.raises(AlignError):
+        linear_map([5., 6., 7.], [0.1, 0.1], [1., 2., 3.], [0.1, 0.1, 0.1])

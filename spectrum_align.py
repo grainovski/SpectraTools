@@ -293,3 +293,104 @@ def gain_factor_with_error(p_ref, err_ref, p, err):
     g = gain_factor(p_ref, p)
     g_err = g * math.hypot(float(err_ref) / p_ref, float(err) / p)
     return g, g_err
+
+
+@dataclass(frozen=True)
+class LinearMap:
+    """x_ref = a + b*x with its errors; chi2_ndf is nan at two points."""
+    a: float
+    b: float
+    a_err: float
+    b_err: float
+    cov_ab: float
+    chi2_ndf: float
+
+
+def _line_fit(t, y, var):
+    """(intercept, slope, covariance) of y = c0 + c1*t with variances
+    `var` (None: unweighted, covariance unscaled)."""
+    design = np.vander(t, 2, increasing=True)
+    w = np.ones_like(t) if var is None else 1.0 / var
+    gram = design.T @ (design * w[:, None])
+    cov = np.linalg.inv(gram)
+    coef = cov @ (design.T @ (w * y))
+    return coef[0], coef[1], cov
+
+
+def linear_map(p_ref, err_ref, p, err):
+    """The straight-line map x_ref = a + b*x taking channels `p` onto the
+    reference's `p_ref`, fitted to n >= 2 pairs of line positions.
+
+    Each pair's variance is err_ref**2 + b**2 * err**2 (both positions are
+    uncertain); b is iterated from an unweighted start until it settles.
+    The covariance is the absolute (X^T W X)^-1, multiplied by
+    max(1, chi2/ndf) when n > 2 -- inflate-only, as
+    calibration._absolute_covariance; at n == 2 there is no chi2 and the
+    absolute covariance stands. Solved in scaled channels for conditioning.
+    A nan or negative error, or a pair with no variance at all, falls back
+    to the unweighted fit with the residual-scaled covariance (nan errors
+    at n == 2, chi2_ndf nan). Always linear, never quadratic."""
+    try:
+        xr = np.asarray(p_ref, dtype=float).ravel()
+        er = np.asarray(err_ref, dtype=float).ravel()
+        x = np.asarray(p, dtype=float).ravel()
+        ex = np.asarray(err, dtype=float).ravel()
+    except (TypeError, ValueError):
+        raise AlignError("line positions must be numbers")
+    n = x.size
+    if not (xr.size == er.size == x.size == ex.size):
+        raise AlignError("position and error lists differ in length")
+    if n < 2:
+        raise AlignError("a straight-line map needs at least two lines")
+    if not (np.all(np.isfinite(x)) and np.all(np.isfinite(xr))):
+        raise AlignError("line positions must be finite")
+    if np.ptp(x) == 0.0:
+        raise AlignError("lines must be at different channels")
+
+    scale = float(np.max(np.abs(x))) or 1.0
+    t = x / scale
+    c0, c1, _ = _line_fit(t, xr, None)
+    b = c1 / scale
+    if not (math.isfinite(b) and b > 0):
+        raise AlignError(f"slope must be finite and positive, got {b!r}")
+
+    usable = (np.all(np.isfinite(er)) and np.all(np.isfinite(ex))
+              and np.all(er >= 0.0) and np.all(ex >= 0.0))
+    var = None
+    if usable:
+        for _ in range(20):
+            var = er ** 2 + b ** 2 * ex ** 2
+            if not np.all(var > 0.0):
+                usable = False
+                break
+            c0, c1, cov = _line_fit(t, xr, var)
+            b_new = c1 / scale
+            if not (math.isfinite(b_new) and b_new > 0):
+                raise AlignError(f"slope must be finite and positive, got {b_new!r}")
+            moved = abs(b_new - b) <= 1e-10 * abs(b_new)
+            b = b_new
+            if moved:
+                break
+        if usable:
+            var = er ** 2 + b ** 2 * ex ** 2   # weights at the final b
+            c0, c1, cov = _line_fit(t, xr, var)
+            b = c1 / scale
+    a = float(c0)
+    resid = xr - (c0 + c1 * t)
+    if usable:
+        if n > 2:
+            chi2_ndf = float(np.sum(resid ** 2 / var) / (n - 2))
+            cov = cov * max(1.0, chi2_ndf)
+        else:
+            chi2_ndf = math.nan
+    else:
+        chi2_ndf = math.nan
+        if n > 2:
+            _, _, cov = _line_fit(t, xr, None)
+            cov = cov * float(np.sum(resid ** 2) / (n - 2))
+        else:
+            cov = np.full((2, 2), math.nan)
+    a_err = math.sqrt(cov[0, 0]) if cov[0, 0] >= 0 else math.nan
+    b_err = math.sqrt(cov[1, 1]) / scale if cov[1, 1] >= 0 else math.nan
+    return LinearMap(a=a, b=float(b), a_err=a_err, b_err=b_err,
+                     cov_ab=float(cov[0, 1] / scale), chi2_ndf=chi2_ndf)
