@@ -195,7 +195,8 @@ def _aligned_line_checks(name, factor, lines):
     "region k". With a label, `found` is where the fitted map puts the
     line (a + b*p) and the far-line note is about its residual from that
     straight line, not about the raw distance: a real offset moves every
-    line, and only a line off the line through the others is suspect.
+    line, and only a line off the straight line fitted through all the
+    regions is suspect.
 
     Raises AlignError with the reason (after "region k: " when labelled)
     when the factor is outside ALIGN_FACTOR_BAND or a line's width is not
@@ -225,7 +226,7 @@ def _aligned_line_checks(name, factor, lines):
         if distance > ALIGN_FAR_LINE_FWHM * ref_fwhm:
             if label:
                 notes.append(f"{name}: {label} is {distance:.1f} channels off the "
-                             "straight line through the others, check it.")
+                             "straight line through all regions, check it.")
             else:
                 notes.append(f"{where}: line found {distance:.1f} channels from the "
                              "expected position, check it or mark a region.")
@@ -923,8 +924,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         self.align_action = QAction("Align Spectra to Peak", self)
         self.align_action.setShortcut("Ctrl+J")
         self.align_action.setToolTip(
-            "Stretch every other visible spectrum so the marked line sits "
-            "where it is in the active spectrum (gain drift)")
+            "Align every other visible spectrum to the active one: stretch to "
+            "one marked line, or map gain and offset (a + b·x) through two or "
+            "more regions (Ctrl+K)")
         self.align_action.setEnabled(False)
         self.align_action.triggered.connect(self._align_spectra)
         self.operations_menu.addAction(self.align_action)

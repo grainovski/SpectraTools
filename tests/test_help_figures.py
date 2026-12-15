@@ -191,7 +191,6 @@ def test_align_example_is_aligned_by_the_apps_own_functions():
         assert abs(after - ref) < 0.5
 
 
-
 def test_align_regions_example_is_aligned_by_the_apps_own_functions():
     """Figure 8's bottom row: a gain and offset drift that one region
     cannot correct (line 2 ends up far off) and two regions do."""
@@ -217,6 +216,7 @@ def test_align_regions_example_is_aligned_by_the_apps_own_functions():
     for at in ex["p_ref"]:
         after = find_line(ex["mapped"], ex["mapped_variance"], at).centroid
         assert abs(after - at) < 0.5
+
 
 def _drawn(monkeypatch, make):
     """The Figure a figure function draws, before it becomes a PNG."""

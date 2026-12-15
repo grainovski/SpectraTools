@@ -2806,8 +2806,8 @@ def test_howto_align_quotes_the_status_bar_as_the_code_writes_it():
             ("are too close to fix a gain and an offset.",
              '"a gain and an offset."'),
             ("could not be fitted in the active spectrum", "could not be fitted in the active "),
-            ("channels off the straight line through the others, check it",
-             '"straight line through the others, check it."'),
+            ("channels off the straight line through all regions, check it",
+             '"straight line through all regions, check it."'),
             ("&chi;&sup2;/&nu; 0.84", "χ²/ν {m.chi2_ndf:.2f}"),
             ("at 2 regions (channels", "at {len(regions)} regions ({where})")):
         assert quoted in section, quoted

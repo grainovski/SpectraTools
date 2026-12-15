@@ -35,12 +35,12 @@ Tests: TBD (was 3061).
 - **What is refused.** A spectrum is aligned only if every region's line
   is found in it and passes the one-line checks, with b in place of g
   (width 0.67-1.5x the active FWHM / b, b within 0.8-1.25); otherwise it
-  is skipped and named with the region. Align aligns nothing when two
-  regions overlap, when a region's line cannot be fitted in the active
-  spectrum, or when two lines in the active spectrum are closer than 5
-  times the larger FWHM. The stored regions are cleared after an alignment
-  that aligned a spectrum and kept otherwise. Undo Alignment reverses the
-  map as it does a stretch.
+  is skipped and named with the reason (and the region, when one region's
+  line failed). Align aligns nothing when two regions overlap, when a
+  region's line cannot be fitted in the active spectrum, or when two lines
+  in the active spectrum are closer than 5 times the larger FWHM. The
+  stored regions are cleared after an alignment that aligned a spectrum and
+  kept otherwise. Undo Alignment reverses the map as it does a stretch.
 - One region (an R region alone, or one stored region and no R mark)
   aligns exactly as in 7.4.3: a stretch about channel 0.
 

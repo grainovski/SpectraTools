@@ -461,7 +461,7 @@ def test_three_regions_note_names_the_non_linear_one(qapp):
     message = _message(main_window)
     assert message.startswith("Aligned 1 spectrum at 3 regions"), message
     assert re.search(r"other\.txt: region 2 is [\d.]+ channels off the straight "
-                     r"line through the others, check it\.", message), message
+                     r"line through all regions, check it\.", message), message
     assert "region 1 is" not in message and "region 3 is" not in message
 
 

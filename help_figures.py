@@ -723,7 +723,8 @@ def align_figure():
              f"Regions 1, 2: x' = {m.a:.1f} + {m.b:.4f}·x")):
         for n, (lo, hi) in enumerate(two["regions"], start=1):
             ax.axvspan(lo, hi, color="0.85", zorder=0)
-            ax.text(0.5 * (lo + hi), 1.0, str(n), ha="center", va="top",
+            # Left of the band's middle, off the dotted line at its line.
+            ax.text(lo + 0.25 * (hi - lo), 1.0, str(n), ha="center", va="top",
                     fontweight="bold", transform=ax.get_xaxis_transform())
         for at in two["p_ref"]:
             ax.axvline(at, color="black", linestyle=":", linewidth=1.0)

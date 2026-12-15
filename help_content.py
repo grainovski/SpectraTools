@@ -489,7 +489,7 @@ Mark another, or Ctrl+J to align."</li>
 spread them across the range you care about.</li>
 <li>Press <kbd>Ctrl+J</kbd>. The last region need not be stored first: an
 R region still marked when you press <kbd>Ctrl+J</kbd> is used as one
-more region, with its B regions.</li>
+more region, with its B regions when both are marked.</li>
 </ol>
 <p>The regions are kept in detector channels, so each one covers the same
 channels in every spectrum, whatever its binning. They stay when you switch
@@ -500,7 +500,9 @@ not added. <b>Operations &gt; Clear Alignment Regions</b>
 alignment that aligned at least one spectrum; when Align refuses, or skips
 every spectrum, they are kept, so you can change the marks and try
 again. With only one region -- one stored and none marked, or one marked
-and none stored -- Align stretches about channel 0 as described above.</p>
+and none stored -- Align stretches about channel 0 as described above. A
+single-channel R mark (one click, not a region) is not used while regions
+are stored.</p>
 <p>In every spectrum each region is the search and fit region of its line,
 as for a single marked region above: the background comes from the region's
 own B regions when both were marked, otherwise from the strips just
@@ -517,13 +519,14 @@ position has no usable error and the straight line is fitted unweighted. A
 large &chi;&sup2;/&nu; means a wrong line was taken or the gain is not
 linear. The status bar also names any line that lies more than 2 FWHM
 (of the active line) from where the straight line puts it ("region 2 is
-6.3 channels off the straight line through the others, check it"). That
+6.3 channels off the straight line through all regions, check it"). That
 spectrum is still aligned. With two regions this cannot happen: two points
 always lie on a straight line.</p>
 <p>A spectrum is aligned only if <b>every</b> region's line is found in it
 and passes the same tests as a single line (with b in place of g: width
 0.67-1.5x the active FWHM / b, b within 0.8-1.25). Otherwise it is
-skipped and named with the region and the reason, for example "Skipped:
+skipped and named with the reason (and the region, when one region's line
+failed), for example "Skipped:
 run4.txt (region 2: no peak in the search window)". Align refuses
 outright, and aligns nothing, when two regions overlap ("Align: regions 1
 and 2 overlap."), when a region's line cannot be fitted in the active
@@ -3296,20 +3299,20 @@ be wider. That is the correct answer, not a defect.</p>
 <img src="{align_src}" alt="Two drifted spectra before and after Align">
 <figcaption>Figure 8. Two runs of one detector (simulated), the second with its
 gain 3% lower. The dotted line is the marked line's channel in run 1, the active
-spectrum. Left: both lines of run 2 sit too low, the higher one by more
-channels. Right: after Align, one factor g has put both in place. The counts are
+spectrum. Top left: both lines of run 2 sit too low, the higher one by more
+channels. Top right: after Align, one factor g has put both in place. The counts are
 only shared out anew, not scaled, so run 2 still shows the fewer counts it
 had. Bottom: run 3 has its gain 3% lower and its zero 30 channels higher,
-so both lines sit too high (left). Aligned on region 1 alone, line 2 lands
-far too low (middle); aligned on regions 1 and 2, the straight line
-x' = a + b&middot;x puts both in place (right). The dotted lines are the
+so both lines sit too high (bottom left). Aligned on region 1 alone, line 2
+lands far too low (bottom middle); aligned on regions 1 and 2, the straight
+line x' = a + b&middot;x puts both in place (bottom right). The dotted lines are the
 active spectrum's lines; the grey bands are the two alignment
 regions.</figcaption>
 </figure>
-<p><b>The stretch.</b> A gain drift multiplies every pulse height by the
-same factor, so <b>Align Spectra to Peak</b> (HowTo, "5. Multiply, Rebin,
-Normalize, and Align") scales the channel axis by one factor about channel
-0: g = p<sub>ref</sub> / p, the marked line's fitted channel in the active
+<p><b>The stretch.</b> With one region (or one marked line), <b>Align
+Spectra to Peak</b> (HowTo, "5. Multiply, Rebin, Normalize, and Align")
+corrects a gain drift, which multiplies every pulse height by the same
+factor, so it scales the channel axis by one factor about channel 0: g = p<sub>ref</sub> / p, the marked line's fitted channel in the active
 spectrum over its channel in the other one. The new channels do not line
 up with the old ones, so each old channel's counts are shared among the
 new channels it overlaps, in proportion to the overlap. This keeps the
