@@ -4,6 +4,59 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [7.4.5] - unreleased
+
+Align Spectra to Peak on four or more regions now maps each spectrum by a
+weighted quadratic x' = a + b*x + c*x^2, so a gain that is not linear is
+corrected too. Two or three regions give the 7.4.4 straight line and one
+region the stretch, with results unchanged. The How-to page has a
+clickable Contents list.
+
+### Changed
+
+- **Four or more regions: the quadratic map.** With four or more
+  alignment regions every other visible spectrum is re-binned by
+  x' = a + b*x + c*x^2 in detector channels, fitted by weighted least
+  squares to its lines and the active spectrum's (weight
+  1 / (sigma_ref^2 + (b + 2c*x)^2 sigma^2), iterated until a, b and c
+  settle), with the same count-conserving split of counts and variance as
+  the straight line; counts pushed off either end are reported as before.
+  The message gives a, b and c with their errors and the reduced
+  chi-squared with n - 3 degrees of freedom, for example
+  x' = -19.96(13) + 1.02991(33)·x + -0.00000396(16)·x², χ²/ν 0.98
+  (n/a when a centroid has no usable error and the quadratic is fitted
+  unweighted); above 1 it enlarges the errors by its square root, below 1
+  it never shrinks them. A line more than 2 FWHM from the fitted quadratic
+  is pointed out as "... channels off the quadratic through all regions,
+  check it." (the spectrum is still aligned).
+- **A quadratic that turns back is refused.** If the slope b + 2c*x is
+  zero or negative anywhere in a spectrum's channel range, that spectrum
+  is skipped and named with the reason ("... turns back (is not strictly
+  increasing) within channels ..."); the others are aligned. The width
+  and 0.8-1.25 gain checks use the local slope b + 2c*x at the mean of
+  the spectrum's line positions in place of b. Undo Alignment puts back
+  the saved spectra as for the other maps.
+- The Align Spectra to Peak tooltip names the three maps: the stretch
+  (one line), a + b·x (two or three regions), a + b·x + c·x² (four or
+  more).
+
+### Help
+
+- How to, section 5: when the quadratic is used, an example of its
+  status line, that the curve is fixed only between the outermost regions
+  and can bend beyond them, the turns-back skip with an example reason,
+  the local-slope checks, Undo; step 4 of the region procedure says what a
+  third and a fourth region add. The sentences saying the map is always a
+  straight line are rewritten.
+- Knowledge Database, "Aligning spectra": the quadratic, its weights,
+  errors (strongly correlated; not to be combined in quadrature) and
+  chi-squared with regions - 3 degrees of freedom; how fast its error
+  grows beyond the outermost regions in a worked example; when a parabola
+  turns back and why a real non-linearity does not.
+- How to: a clickable Contents list after the shortcut tables, linking
+  the shortcut sections and the 17 step-by-step guides, with a "Contents"
+  back-link after each guide.
+
 ## [7.4.4] - 2026-12-16
 
 Align Spectra to Peak can now align on two or more regions, correcting a

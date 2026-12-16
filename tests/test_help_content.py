@@ -2784,7 +2784,7 @@ def test_howto_align_section_gives_the_several_region_procedure():
     assert main_window.ALIGN_MIN_REGION_SEPARATION_FWHM == 5.0
     assert "closer than 5 times the larger FWHM" in section
     assert main_window.ALIGN_FAR_LINE_FWHM == 2.0
-    assert "more than 2 FWHM (of the active line) from where the straight line" in section
+    assert "more than 2 FWHM (of the active line) from where the fitted map" in section
     lo, hi = main_window.ALIGN_WIDTH_MATCH
     assert f"width {lo:g}-{hi:g}x the active FWHM / b" in section
     lo, hi = main_window.ALIGN_FACTOR_BAND
@@ -2809,8 +2809,6 @@ def test_howto_align_quotes_the_status_bar_as_the_code_writes_it():
             ("are too close to fix a gain and an offset.",
              '"a gain and an offset."'),
             ("could not be fitted in the active spectrum", "could not be fitted in the active "),
-            ("channels off the straight line through all regions, check it",
-             '"straight line through all regions, check it."'),
             ("&chi;&sup2;/&nu; 0.84", "χ²/ν {m.chi2_ndf:.2f}"),
             ("at 2 regions (channels", "at {len(regions)} regions ({where})")):
         assert quoted in section, quoted
@@ -2818,17 +2816,146 @@ def test_howto_align_quotes_the_status_bar_as_the_code_writes_it():
     assert '", χ²/ν n/a"' in source
     assert '"n/a"' in section
 
+    # The far-line note, both wordings, written by the code itself: the
+    # straight line with two or three regions, the quadratic from four.
+    assert 'shape="quadratic" if quadratic else "straight line"' in source
+    assert "quadratic = len(regions) >= ALIGN_QUADRATIC_MIN_REGIONS" in source
+    for shape in ("straight line", "quadratic"):
+        (note,) = main_window._aligned_line_checks(
+            "run3.txt", 1.0, [("region 2", 2.0, 2.0, 106.3, 100.0, 0)], shape=shape)
+        quoted = note.split("run3.txt: ", 1)[1].rstrip(".")
+        assert quoted == f"region 2 is 6.3 channels off the {shape} through all regions, check it"
+        assert quoted in section, quoted
+
 
 def test_kb_aligning_spectra_explains_the_straight_line():
     section = _section(build_knowledge_database_html(), "Aligning spectra")
-    assert "The straight line, with two or more regions." in section
+    assert "The straight line, with two or three regions." in section
     assert "x' = a + b&middot;x" in section
     assert "the stretch is the case a = 0, b = g" in section
     assert "1 / (&sigma; ref,i &sup2; + b&sup2; &middot; &sigma; i &sup2;)" in section
     assert "&radic;(&chi;&sup2;/&nu;)" in section and "never makes them smaller" in section
-    assert "never a quadratic" in section
+    assert "never a quadratic" not in section
     assert "One region: gain only, no offset." in section
     assert "Bottom: run 3 has its gain 3% lower and its zero 30 channels higher" in section
+
+
+# ------------------------------------- 7.4.5: the quadratic from four regions
+
+
+def _as_entities(text):
+    """A status-bar string as the Help's HTML source writes it."""
+    for char, entity in (("·", "&middot;"), ("²", "&sup2;"), ("χ", "&chi;"),
+                         ("ν", "&nu;")):
+        text = text.replace(char, entity)
+    return text
+
+
+def _align_sections():
+    return (_section(build_howto_html(), "5. Multiply, Rebin, Normalize, and Align"),
+            _section(build_knowledge_database_html(), "Aligning spectra"))
+
+
+def test_help_says_four_regions_give_a_quadratic_that_can_turn_back():
+    import main_window
+    import spectrum_align as sa
+
+    assert main_window.ALIGN_QUADRATIC_MIN_REGIONS == 4
+    # The skip reason the Help quotes is the one poly_rebin raises.
+    try:
+        sa.poly_rebin([1.0] * 4096, None, None, (-20.0, 1.03, -1.5e-4))
+    except sa.AlignError as exc:
+        reason = str(exc)
+    else:
+        raise AssertionError("a map that turns back was not refused")
+    assert "turns back (is not strictly increasing) within channels" in reason
+    howto, kb = _align_sections()
+    assert f"Skipped: run4.txt ({reason})" in howto
+    # The KB's size of a curvature that turns back a 4096-channel map
+    # with b = 1: slope 1 + 2c*4095.5 = 0.
+    c = 1.0 / (2 * 4095.5)
+    assert round(c, 5) == 1.2e-4 and round(c * 4095.5 ** 2, -3) == 2000
+    assert "1.2&middot;10 &minus;4" in kb and "about 2000 channels" in kb
+    for section in (howto, kb):
+        assert "four or more" in section
+        assert "x' = a + b&middot;x + c&middot;x&sup2;" in section
+        assert "turns back" in section
+        assert "b + 2c&middot;x" in section
+        assert "outermost regions" in section
+        assert "Undo Alignment" in section
+        # Two or three regions still give the straight line.
+        assert "two or three regions" in section
+        assert "always a straight line" not in section
+        assert "never a quadratic" not in section
+        assert "The map is always" not in section
+        for sentence in re.split(r"(?<=[.:;])\s", section):
+            if "always" in sentence and "straight line" in sentence:
+                assert "two points" in sentence, sentence
+
+
+def test_howto_quotes_a_quadratic_status_as_the_code_computes_it():
+    """The example map is a real quadratic_map result, formatted with the
+    status bar's own _with_error, so its digits are what Ctrl+J prints."""
+    import inspect
+    import main_window
+    import spectrum_align as sa
+
+    source = inspect.getsource(main_window.MainWindow._align_to_regions)
+    assert 'text = f"{name} x\' = {_with_error(m.a, m.a_err)} + {_with_error(m.b, m.b_err)}·x"' in source
+    assert 'text += f" + {_with_error(m.c, m.c_err)}·x²"' in source
+    assert "gain = m.b + 2.0 * m.c * (sum(found) / len(found))" in source
+    found = [250.0, 700.0, 1300.0, 1900.0]
+    p_ref = [237.29, 698.98, 1312.29, 1922.53]
+    err = [0.05, 0.06, 0.07, 0.08]
+    m = sa.quadratic_map(p_ref, err, found, err)
+    w = main_window._with_error
+    status = (f"run3.txt x' = {w(m.a, m.a_err)} + {w(m.b, m.b_err)}·x"
+              f" + {w(m.c, m.c_err)}·x², χ²/ν {m.chi2_ndf:.2f}")
+    assert status == "run3.txt x' = -19.96(13) + 1.02991(33)·x + -0.00000396(16)·x², χ²/ν 0.98"
+    howto, kb = _align_sections()
+    assert _as_entities(status) in howto
+    assert "250, 700, 1300 and 1900" in howto
+
+    # The KB's numbers for the same fit: the error of x' between and
+    # beyond the outermost regions, from the covariance, and the b-c
+    # correlation.
+    import numpy as np
+    cov = np.array(m.cov)
+
+    def err_at(x):
+        v = np.array([1.0, x, x * x])
+        return float(np.sqrt(v @ cov @ v))
+    errs_inside = [err_at(x) for x in np.linspace(250.0, 1900.0, 34)]
+    assert round(min(errs_inside), 2) == 0.05 and round(max(errs_inside), 2) == 0.11
+    assert round(err_at(3000.0), 1) == 0.6 and round(err_at(4000.0), 1) == 1.4
+    corr_bc = cov[1, 2] / np.sqrt(cov[1, 1] * cov[2, 2])
+    assert round(corr_bc, 2) == -0.97
+    for quoted in ("0.05-0.11 channels", "0.6 channels at channel 3000",
+                   "1.4 at 4000", "&minus;0.97", "&nu; = regions &minus; 3"):
+        assert quoted in kb, quoted
+
+
+def test_installer_and_install_guide_name_7_4_5():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "packaging", "windows", "installer.iss"),
+              encoding="utf-8") as fh:
+        assert '#define AppVersion "7.4.5"' in fh.read()
+    with open(os.path.join(root, "packaging", "windows", "INSTALL.md"),
+              encoding="utf-8") as fh:
+        guide = fh.read()
+    assert guide.count("SpectraTools-v7.4.5-Setup.exe") == 3
+    assert "v7.4.4" not in guide
+
+
+def test_changelog_has_a_7_4_5_section_above_7_4_4():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8") as fh:
+        log = fh.read()
+    assert "## [7.4.5] - unreleased" in log
+    new = log.split("## [7.4.5] - unreleased", 1)[1].split("## [7.4.4]", 1)[0]
+    assert log.index("## [7.4.5]") < log.index("## [7.4.4]")
+    assert "four or more regions" in new and "turns back" in new
+    assert "Contents" in new
 
 
 class _HeadingCollector(HTMLParser):

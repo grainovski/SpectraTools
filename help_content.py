@@ -467,8 +467,12 @@ active spectrum is the reference and never changes; hidden spectra are
 not touched. Aligned on <b>one line</b>, it corrects a gain drift: each
 spectrum is stretched about channel 0, and only that line is placed
 exactly. Aligned on <b>two or more regions</b>, it corrects a gain and an
-offset together with a straight line x' = a + b&middot;x, and every
-region's line is placed (see "Aligning on two or more regions" below).</p>
+offset together: with two or three regions by the straight line
+x' = a + b&middot;x, with four or more by the quadratic
+x' = a + b&middot;x + c&middot;x&sup2;, which also takes up a gain that is
+not linear. Every region's line is then brought to its channel in the
+active spectrum, to within the scatter of the fit (see "Aligning on two
+or more regions" below).</p>
 <p>For one line, mark it first, in one of two ways:</p>
 <ul>
 <li><b>A single channel</b> -- hold <kbd>R</kbd> and click once. The line
@@ -534,9 +538,9 @@ offset too. Within that limit the active spectrum's calibration applies
 to the aligned spectra. They keep their own binning, and only those
 binned like the active spectrum can be combined with <b>Add
 Spectra...</b>, which refuses spectra binned differently. "Aligning
-spectra" on the Knowledge Database page explains the stretch and the
-straight line, and what they do to peak widths and to the reduced
-chi-squared.</p>
+spectra" on the Knowledge Database page explains the stretch, the
+straight line and the quadratic, and what they do to peak widths and to
+the reduced chi-squared.</p>
 <p><b>Undo Alignment</b> (<kbd>Ctrl+Shift+J</kbd>) puts back the counts,
 variance and fits of the last alignment only, on one line or on several
 regions (one level; a new alignment
@@ -551,9 +555,10 @@ shifted zero or a different threshold, so that a stretch matching one end
 of the spectrum leaves the other end off -- align on a line near each end.
 Each line gets its own region, stored with <b>Operations &gt; Add
 Alignment Region</b> (<kbd>Ctrl+K</kbd>). Align then re-bins every other
-visible spectrum by the straight line x' = a + b&middot;x that takes the
-lines found in it (at channels x) to where they are in the active
-spectrum (x').</p>
+visible spectrum by the map that takes the lines found in it (at detector
+channels x) to where they are in the active spectrum (x'): with two or
+three regions the straight line x' = a + b&middot;x, with four or more
+the quadratic x' = a + b&middot;x + c&middot;x&sup2;.</p>
 <ol>
 <li>Show the runs to be aligned and hide the others. Make the reference run
 the active spectrum: the spectrum active when you press <kbd>Ctrl+J</kbd>
@@ -567,7 +572,10 @@ and B marks are cleared so the next region can be marked. The status bar
 reads, for example, "Alignment region 1 added (channels 260.0-340.0).
 Mark another, or Ctrl+J to align."</li>
 <li>Repeat steps 2 and 3 for every further line. Two regions fix a and b;
-spread them across the range you care about.</li>
+a third gives the straight line a &chi;&sup2;/&nu;; a fourth switches to
+the quadratic. Spread them across the range you care about, with the
+outermost regions near its two ends: the quadratic is fixed by the lines
+only between the outermost regions.</li>
 <li>Press <kbd>Ctrl+J</kbd>. The last region need not be stored first: an
 R region still marked when you press <kbd>Ctrl+J</kbd> is used as one
 more region, with its B regions when both are marked.</li>
@@ -588,25 +596,53 @@ are stored.</p>
 <p>In every spectrum each region is the search and fit region of its line,
 as for a single marked region above: the background comes from the region's
 own B regions when both were marked, otherwise from the strips just
-outside it. For each other spectrum a and b are fitted by weighted least
-squares to the pairs of line positions, so a well-measured line counts for
-more than a poorly measured one. The status bar names the channels aligned
-to (and the energies when a calibration is active) and gives each
-spectrum's map with its errors, for example "Aligned 1 spectrum at 2
-regions (channels 299.96, 699.98): run3.txt x' = -31.08(19) +
-1.03118(37)&middot;x". With three or more regions it adds the reduced
-chi-squared of the straight line, "&chi;&sup2;/&nu; 0.84", and the errors are
-enlarged when &chi;&sup2;/&nu; is above 1; it reads "n/a" when a line's
-position has no usable error and the straight line is fitted unweighted. A
-large &chi;&sup2;/&nu; means a wrong line was taken or the gain is not
-linear. The status bar also names any line that lies more than 2 FWHM
-(of the active line) from where the straight line puts it ("region 2 is
-6.3 channels off the straight line through all regions, check it"). That
-spectrum is still aligned. With two regions this cannot happen: two points
-always lie on a straight line.</p>
+outside it. For each other spectrum a and b (and c, with four or more
+regions) are fitted by weighted least squares to the pairs of line
+positions, so a well-measured line counts for more than a poorly measured
+one. The status bar names the channels aligned to (and the energies when a
+calibration is active) and gives each spectrum's map with its errors, for
+example "Aligned 1 spectrum at 2 regions (channels 299.96, 699.98):
+run3.txt x' = -31.08(19) + 1.03118(37)&middot;x". With three or more
+regions it adds the reduced chi-squared of the map, "&chi;&sup2;/&nu;
+0.84", and the errors are enlarged when &chi;&sup2;/&nu; is above 1; it
+reads "n/a" when a line's position has no usable error and the map is
+fitted unweighted. With three regions a large &chi;&sup2;/&nu; means a
+wrong line was taken or the gain is not linear; with four or more, a wrong
+line or a non-linearity that a quadratic does not describe. The status bar
+also names any line that lies more than 2 FWHM (of the active line) from
+where the fitted map puts it: "region 2 is 6.3 channels off the straight
+line through all regions, check it" with two or three regions, "region 2
+is 6.3 channels off the quadratic through all regions, check it" with four
+or more. That spectrum is still aligned. With two regions this cannot
+happen: two points always lie on a straight line.</p>
+<p><b>Four or more regions: the quadratic.</b> From four regions on, the
+map is x' = a + b&middot;x + c&middot;x&sup2;, in detector channels. Four
+is the minimum because three points always lie on a parabola, which would
+leave no &chi;&sup2;/&nu; to judge it by; with four, &nu; = 1. For lines at
+channels 250, 700, 1300 and 1900 of the other spectrum the status bar
+reads, for example, "run3.txt x' = -19.96(13) + 1.02991(33)&middot;x +
+-0.00000396(16)&middot;x&sup2;, &chi;&sup2;/&nu; 0.98". Here b is the slope
+at channel 0, outside the lines; the gain at channel x is the local slope
+b + 2c&middot;x. The quadratic is fixed by the lines only between the
+outermost regions. Below the lowest and above the highest it is an
+extrapolation: the c&middot;x&sup2; term and its error grow with the
+square of the channel, so the map can bend away from the true one there.
+Place the outermost regions near the two ends of the range you analyse.
+If the slope b + 2c&middot;x is zero or negative anywhere from the lower
+edge of the spectrum's first channel to the upper edge of its last (the
+slope is linear in x, so both ends are checked), the map turns back
+inside the spectrum, and two channels would be sent to the same place.
+That spectrum is skipped and named with the reason, for example
+"Skipped: run4.txt (the map -20 + 1.03*x + -0.00015*x^2 turns back (is not
+strictly increasing) within channels -0.5..4095.5)". This test is made
+before the width and gain tests below. A real non-linearity is far too small to turn the map
+back, so usually one region took a wrong line, or the regions cover only a
+small part of the spectrum. The other spectra are aligned.</p>
 <p>A spectrum is aligned only if <b>every</b> region's line is found in it
 and passes the same tests as a single line (with b in place of g: width
-0.67-1.5x the active FWHM / b, b within 0.8-1.25). Otherwise it is
+0.67-1.5x the active FWHM / b, b within 0.8-1.25). With the quadratic, b
+there is replaced by the local slope b + 2c&middot;x at x = the mean of
+that spectrum's line positions. A spectrum that fails is
 skipped and named with the reason (and the region, when one region's line
 failed), for example "Skipped:
 run4.txt (region 2: no peak in the search window)". Align refuses
@@ -618,7 +654,9 @@ spectrum ("Align: region 2 could not be fitted in the active spectrum
 gain and an offset."): two nearly coincident points do not determine a
 gain and an offset. Counts, variance, cleared fits and the report of lost
 counts are as for one line. <b>Undo Alignment</b> reverses the straight
-line as it does a stretch; it does not bring back the stored regions.</p>
+line or the quadratic as it does a stretch, by putting back each aligned
+spectrum's saved counts, variance and fits; it does not bring back the
+stored regions.</p>
 
 <h3>6. Add and Subtract Spectra</h3>
 <p><b>Add Spectra...</b> (<kbd>Ctrl+A</kbd>) and <b>Subtract
@@ -3402,7 +3440,7 @@ spectrum over its channel in the other one. The new channels do not line
 up with the old ones, so each old channel's counts are shared among the
 new channels it overlaps, in proportion to the overlap. This keeps the
 total, apart from what moves past the last channel.</p>
-<p><b>The straight line, with two or more regions.</b> When the runs
+<p><b>The straight line, with two or three regions.</b> When the runs
 differ by an offset too, the content of channel x moves to
 x' = a + b&middot;x instead; the stretch is the case a = 0, b = g. The
 re-binning is the same: each old channel's edges are mapped by the
@@ -3422,8 +3460,51 @@ shown, and when it is above 1 the errors are multiplied by
 &radic;(&chi;&sup2;/&nu;), as in calibration; a value below 1 never makes
 them smaller. If a centroid has no usable error, the straight line is
 fitted unweighted, its errors are taken from the scatter about it (none
-with two regions), and &chi;&sup2;/&nu; reads n/a. The map is always a
-straight line, never a quadratic.</p>
+with two regions), and &chi;&sup2;/&nu; reads n/a. With two or three
+regions the map is this straight line.</p>
+<p><b>The quadratic, with four or more regions.</b> From four regions on
+the content of channel x moves to x' = a + b&middot;x + c&middot;x&sup2;,
+in detector channels, and takes up a gain that is not linear. Four is the
+minimum because three points always lie on a parabola: &nu; would be 0
+and there would be no &chi;&sup2; to judge the curve by. The re-binning
+is the same as for the straight line: each old channel's edges are mapped
+by the quadratic, and its counts and variance are shared among the new
+channels it overlaps, in proportion. The fit is the same too, with the
+local slope in the weight of pair i,</p>
+<p style="text-align:center"><code>1 / (&sigma;<sub>ref,i</sub>&sup2; + (b + 2c&middot;x<sub>i</sub>)&sup2; &middot; &sigma;<sub>i</sub>&sup2;)</code></p>
+<p>with x<sub>i</sub> = p<sub>i</sub>. It starts unweighted and is repeated
+until a, b and c settle (at most 20 passes), then fitted once more at the
+final weights. The errors of a, b and c come from the covariance; with
+&nu; = regions &minus; 3 they are multiplied by &radic;(&chi;&sup2;/&nu;)
+when &chi;&sup2;/&nu; is above 1, never made smaller. Without a usable
+centroid error the quadratic is fitted unweighted, its errors come from
+the scatter about it, and &chi;&sup2;/&nu; reads n/a. The status bar gives
+each coefficient's own error only. They are strongly correlated, since
+b is the slope at channel 0, outside the lines, and the gain at channel x
+is b + 2c&middot;x: for lines at 250, 700, 1300 and 1900 (HowTo, "5.
+Multiply, Rebin, Normalize, and Align") the correlation of b and c is
+&minus;0.97. Do not combine the three errors in quadrature.</p>
+<p><b>The quadratic is pinned only between the outermost regions.</b> In
+that example the error of x' is 0.05-0.11 channels between channels 250
+and 1900, but 0.6 channels at channel 3000 and 1.4 at 4000: beyond the
+outermost regions the curve is an extrapolation, and the c&middot;x&sup2;
+term and its error grow with the square of the channel. A curvature fitted
+to lines at one end of the spectrum can bend the map at the other end by
+much more than its errors suggest if the gain there is not quadratic. Put
+the outermost regions near the ends of the range you analyse. A parabola
+also turns back: its slope b + 2c&middot;x passes through zero at
+x = &minus;b / (2c). If the slope is zero or negative at either edge of
+the spectrum's channel range (from the lower edge of its first channel to
+the upper edge of its last; the slope is linear, so the edges decide),
+two channels would be sent to the same place, and that spectrum is skipped
+with the reason "... turns back (is not strictly increasing) within
+channels ...". For b near 1 in a 4096-channel spectrum, that takes
+|c| of at least about 1.2&middot;10<sup>&minus;4</sup>, a quadratic term of
+about 2000 channels at the end of the spectrum, which no real ADC
+non-linearity comes near: a spectrum skipped for it usually had a wrong
+line taken in one region. <b>Undo Alignment</b> puts back each aligned
+spectrum's saved counts, variance and fits, whichever of the stretch, the
+straight line or the quadratic was used.</p>
 <p><b>The variance, and a low reduced chi-squared.</b> The variance is
 shared out in the same proportions: a new channel that receives a fraction
 <i>f</i> of an old one receives <i>f</i> of its variance. Sums and fitted
@@ -3440,7 +3521,9 @@ not read it as an overfit, and do not compare it with the active
 spectrum's, which was not stretched. The fitted positions and areas, and
 their uncertainties, need no correction.</p>
 <p><b>Peaks become slightly wider.</b> The stretch itself makes a peak g
-times as wide in channels (b times, with two or more regions), as it should. Splitting a channel's counts between
+times as wide in channels (b times with the straight line, and with the
+quadratic the local slope b + 2c&middot;x times at the peak's channel x),
+as it should. Splitting a channel's counts between
 two neighbours spreads them a little more, by 1/6 of a channel squared on
 average. So a peak of width &sigma; (in channels, as fitted before aligning)
 grows, besides being multiplied by g, by a further factor</p>
@@ -3458,10 +3541,11 @@ rather than 0, a line of energy E ends up off by</p>
 the marked energy is 0.2 channels off. Align on a line near the energies
 you care about, or on two or more regions: the straight line corrects the
 offset as well, and lines between the regions are placed to within the
-errors of a and b, provided the gain is linear.</p>
+errors of a and b, provided the gain is linear. When it is not, four or
+more regions let the quadratic take up the curvature.</p>
 <p><b>The error shown with g</b> is statistical only: it combines the fit
 errors of the two centroids, and for lines narrower than about one bin
-(FWHM) it can be too small. The same holds for the errors of a and b,
+(FWHM) it can be too small. The same holds for the errors of a, b and c,
 except that with three or more regions a &chi;&sup2;/&nu; above 1 enlarges
 them.</p>
 <p><b>What is refused.</b> A wrong line or a poor fit would stretch the
@@ -3475,13 +3559,16 @@ between runs is normally a few percent. A spectrum that fails is skipped
 with the reason. One binned much more coarsely than the active spectrum can
 fail the width test although the line is the right one. With two or more
 regions the same tests are made on every region's line, with b in place of
-g, and a spectrum is aligned only if all of them pass. Regions that
+g (with the quadratic, its local slope b + 2c&middot;x at x = the mean of
+that spectrum's line positions), and a spectrum is aligned only if all of
+them pass; with the quadratic, a map that turns back inside the spectrum
+skips the spectrum before these tests are made. Regions that
 overlap, and regions whose lines in the active spectrum lie closer than 5
 times the larger FWHM, are refused outright: two nearly coincident points
 fix a gain but not an offset. With three or more regions, a line more than
-2 FWHM (of the active line) from where the fitted straight line puts it is
-pointed out, since it may be a different line; the spectrum is still
-aligned.</p>
+2 FWHM (of the active line) from where the fitted map (the straight line,
+or the quadratic from four regions) puts it is pointed out, since it may
+be a different line; the spectrum is still aligned.</p>
 <p><b>Fitting a marked region.</b> With a single channel marked, the fit
 and background windows are chosen automatically, as in automatic
 calibration, and in a crowded spectrum there may be no clear background
