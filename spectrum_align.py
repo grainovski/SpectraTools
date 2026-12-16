@@ -64,37 +64,56 @@ class AlignError(ValueError):
     """The alignment cannot be done with what was given."""
 
 
-def affine_rebin(data, variance, axis, a, b):
-    """Re-bin `data` as if the detector channel c were moved to a + b*c;
+def poly_rebin(data, variance, axis, coeffs):
+    """Re-bin `data` as if the detector channel x were moved to
+    a + b*x (`coeffs` = (a, b)) or a + b*x + c*x**2 (`coeffs` = (a, b, c));
     returns (new_data, new_variance, lost).
 
     The map is made on the detector CHANNEL (`axis` maps bin index to
     channel, None being the identity), because that is what a drift
     changes -- on a coarse axis with a non-zero offset, mapping the bin
-    index would not be the same thing. `a` is in detector channels, `b`
-    finite and positive. `variance` None means Poisson.
+    index would not be the same thing. The coefficients are in detector
+    channels and finite. The map must be strictly increasing over the
+    whole channel range of the spectrum, [to_channel(axis, -0.5),
+    to_channel(axis, n - 0.5)]; otherwise AlignError ("turns back").
+    `variance` None means Poisson.
 
     `lost` is the content that the map pushed off either end of the
     spectrum; it is the sum of what fell off, so it is negative if the
     spectrum had negative counts there. new_data.sum() + lost equals
     data.sum().
     """
-    a = float(a)
-    b = float(b)
-    if not math.isfinite(a):
-        raise AlignError(f"offset must be finite, got {a!r}")
-    if not (math.isfinite(b) and b > 0.0):
-        raise AlignError(f"stretch factor must be finite and positive, got {b!r}")
+    coeffs = tuple(float(v) for v in coeffs)
+    if len(coeffs) not in (2, 3):
+        raise AlignError(f"expected 2 or 3 map coefficients, got {len(coeffs)}")
+    if not all(math.isfinite(v) for v in coeffs):
+        if not math.isfinite(coeffs[0]):
+            raise AlignError(f"offset must be finite, got {coeffs[0]!r}")
+        raise AlignError(f"map coefficients must be finite, got {coeffs!r}")
+    a, b = coeffs[0], coeffs[1]
+    c = coeffs[2] if len(coeffs) == 3 else 0.0
     data = np.asarray(data, dtype=float)
+    n = data.size
+    if c == 0.0:
+        if not b > 0.0:
+            raise AlignError(f"stretch factor must be finite and positive, got {b!r}")
+    else:
+        x_lo = float(to_channel(axis, -0.5))
+        x_hi = float(to_channel(axis, n - 0.5))
+        if not (b + 2.0 * c * x_lo > 0.0 and b + 2.0 * c * x_hi > 0.0):
+            raise AlignError(
+                f"the map {a:g} + {b:g}*x + {c:g}*x^2 turns back (is not strictly "
+                f"increasing) within channels {x_lo:g}..{x_hi:g}")
     var = poisson_variance(data) if variance is None else np.asarray(variance, dtype=float)
     if var.shape != data.shape:
         raise AlignError("variance does not match the counts")
-    if abs(b - 1.0) <= 1e-9 and abs(a) <= 1e-9:
+    if c == 0.0 and abs(b - 1.0) <= 1e-9 and abs(a) <= 1e-9:
         return data.copy(), var.copy(), 0.0
 
-    n = data.size
     edges = np.arange(n + 1, dtype=float) - 0.5
-    new_edges = to_index(axis, a + b * to_channel(axis, edges))
+    x = to_channel(axis, edges)
+    mapped = a + b * x if c == 0.0 else a + b * x + c * x * x
+    new_edges = to_index(axis, mapped)
     lo, hi = new_edges[:-1], new_edges[1:]
     span = hi - lo
     first = np.floor(lo + 0.5)          # first new bin each old bin reaches
@@ -102,9 +121,10 @@ def affine_rebin(data, variance, axis, a, b):
     new_data = np.zeros(n)
     new_var = np.zeros(n)
     lost = 0.0
-    # An old bin spans b new bins, so it reaches at most ceil(b) + 1 of
-    # them; one more offset is slack against rounding at the edges.
-    for k in range(int(math.ceil(b)) + 2):
+    # An old bin spans at most max(span) new bins, so it reaches at most
+    # ceil(max span) + 1 of them; one more offset is slack against
+    # rounding at the edges.
+    for k in range(int(math.ceil(float(np.max(span)))) + 2 if n else 0):
         j = first + k
         overlap = np.clip(np.minimum(hi, j + 0.5) - np.maximum(lo, j - 0.5), 0.0, None)
         f = overlap / span
@@ -116,11 +136,22 @@ def affine_rebin(data, variance, axis, a, b):
     return new_data, new_var, lost
 
 
-def affine_floor(floor, axis, a, b):
+def poly_floor(floor, axis, coeffs):
     """The variance floor of a re-binned spectrum: unchanged, or for one
     value per channel the mean over the old bins each new bin was made
-    from, weighted as `affine_rebin` shares their counts."""
-    return regridded_floor(floor, lambda values: affine_rebin(values, values, axis, a, b)[0])
+    from, weighted as `poly_rebin` shares their counts."""
+    return regridded_floor(floor, lambda values: poly_rebin(values, values, axis, coeffs)[0])
+
+
+def affine_rebin(data, variance, axis, a, b):
+    """The straight-line map a + b*c of the detector channel: `poly_rebin`
+    with (a, b), bit for bit what 7.4.4 did."""
+    return poly_rebin(data, variance, axis, (a, b))
+
+
+def affine_floor(floor, axis, a, b):
+    """The variance floor of a re-binned spectrum, see `poly_floor`."""
+    return poly_floor(floor, axis, (a, b))
 
 
 def stretch(data, variance, axis, g):

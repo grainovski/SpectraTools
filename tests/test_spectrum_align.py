@@ -332,3 +332,75 @@ def test_linear_map_zero_total_variance_takes_the_fallback():
     b, a = np.polyfit(p, r, 1)
     assert m.b == pytest.approx(b, rel=1e-9) and m.a == pytest.approx(a, rel=1e-9)
     assert np.isnan(m.chi2_ndf) and np.isfinite(m.b_err)
+
+
+# ---- 7.4.5: re-binning by an increasing polynomial channel map ----
+
+def _line_data(n, centres, sig=4.0, amp=2000.0, bg=5.0):
+    x = np.arange(n, dtype=float)
+    d = np.full(n, bg)
+    for c in centres:
+        d += amp * np.exp(-0.5 * ((x - c) / sig) ** 2)
+    return d
+
+
+def test_poly_rebin_linear_equals_affine_bit_for_bit():
+    from spectrum_align import poly_rebin
+    rng = np.random.default_rng(3)
+    data = rng.poisson(50, 1000).astype(float)
+    for a, b in ((0.0, 1.0), (7.3, 1.0), (0.0, 0.9931), (12.5, 1.0137)):
+        exp = affine_rebin(data, None, None, a, b)
+        got = poly_rebin(data, None, None, (a, b))
+        assert np.array_equal(got[0], exp[0]) and np.array_equal(got[1], exp[1]) and got[2] == exp[2]
+
+
+def test_poly_rebin_quadratic_conserves_counts_and_moves_lines():
+    from spectrum_align import poly_rebin
+    data = _line_data(2000, (300.0, 1500.0))
+    a, b, c = 5.0, 0.99, 4e-6
+    new, _, lost = poly_rebin(data, None, None, (a, b, c))
+    assert new.sum() + lost == pytest.approx(data.sum(), rel=1e-12)
+    x = np.arange(2000, dtype=float)
+    for p in (300.0, 1500.0):
+        q = a + b * p + c * p ** 2
+        m = (x > q - 25) & (x < q + 25)
+        cen = np.sum(x[m] * (new[m] - 5.0)) / np.sum(new[m] - 5.0)
+        assert abs(cen - q) < 0.05
+
+
+def test_poly_rebin_quadratic_on_a_coarse_axis_maps_detector_channels():
+    from spectrum_align import poly_rebin
+    from channel_axis import to_channel
+    axis = ChannelAxis(1.0, 2.0)
+    n = 1000
+    data = _line_data(n, (200.0, 700.0), sig=6.0)
+    a, b, c = 3.0, 0.995, 2e-6
+    new, _, lost = poly_rebin(data, None, axis, (a, b, c))
+    assert new.sum() + lost == pytest.approx(data.sum(), rel=1e-12)
+    ch = to_channel(axis, np.arange(n, dtype=float))
+    for p in (200.0, 700.0):
+        p_ch = float(to_channel(axis, p))
+        q = a + b * p_ch + c * p_ch ** 2
+        m = np.abs(ch - q) < 40
+        cen = np.sum(ch[m] * (new[m] - 5.0)) / np.sum(new[m] - 5.0)
+        assert abs(cen - q) < 0.1
+
+
+def test_poly_rebin_refuses_a_map_that_turns_back():
+    from spectrum_align import poly_rebin
+    with pytest.raises(AlignError, match="turns back"):
+        poly_rebin(np.ones(2000), None, None, (0.0, 1.0, -4e-4))   # vertex at 1250 < 1999.5
+
+
+def test_poly_rebin_variance_split_linearly_and_floor_regridded():
+    from spectrum_align import poly_rebin, poly_floor
+    d = np.random.default_rng(5).poisson(80, 500).astype(float)
+    v = 2.5 * d + 3.0
+    co = (12.3, 0.987, 3e-6)
+    nd, nv, lost = poly_rebin(d, v, None, co)
+    _, _, var_lost = poly_rebin(v, v, None, co)
+    assert np.isclose(nv.sum() + var_lost, v.sum())
+    assert not np.allclose(nv, nd)
+    fl = poly_floor(np.full(500, 3.0), None, co)
+    assert np.allclose(fl[5:-5], 3.0)
+    assert poly_floor(2.0, None, co) == 2.0
