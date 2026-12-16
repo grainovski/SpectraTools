@@ -680,7 +680,7 @@ def test_four_regions_far_line_note_uses_the_quadratic_residual(qapp):
     main_window.align_action.trigger()
     message = _message(main_window)
     assert message.startswith("Aligned 1 spectrum at 4 regions"), message
-    assert "off the straight line" not in message
+    assert "channels off the" not in message
     assert "channels from the expected position" not in message
 
     lines = list(_quad_drifted(_QUAD_LINES))
@@ -690,7 +690,9 @@ def test_four_regions_far_line_note_uses_the_quadratic_residual(qapp):
     main_window.align_action.trigger()
     message = _message(main_window)
     assert message.startswith("Aligned 1 spectrum at 4 regions"), message
-    assert re.search(r"other\.txt: region 3 is [\d.]+ channels off", message), message
+    assert re.search(r"other\.txt: region 3 is [\d.]+ channels off the quadratic "
+                     r"through all regions, check it\.", message), message
+    assert "straight line" not in message
 
 
 def test_undo_after_quadratic_align_restores_everything(qapp):

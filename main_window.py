@@ -189,9 +189,9 @@ ALIGN_MIN_REGION_SEPARATION_FWHM = 5.0
 ALIGN_QUADRATIC_MIN_REGIONS = 4
 
 
-def _aligned_line_checks(name, factor, lines):
+def _aligned_line_checks(name, factor, lines, shape="straight line"):
     """The checks a spectrum passes before it is aligned, the same for the
-    one-region stretch and the straight-line map.
+    one-region stretch, the straight-line map and the quadratic.
 
     `factor` is the gain: g of the stretch, b of the map x' = a + b*x, or
     the local slope b + 2*c*x of the quadratic in the middle of the lines.
@@ -200,10 +200,11 @@ def _aligned_line_checks(name, factor, lines):
     where it was found and where the active line is, and how many other
     peaks find_line chose it from; `label` is "" with one region, else
     "region k". With a label, `found` is where the fitted map puts the
-    line (a + b*p) and the far-line note is about its residual from that
-    straight line, not about the raw distance: a real offset moves every
-    line, and only a line off the straight line fitted through all the
-    regions is suspect.
+    line (a + b*p, or a + b*p + c*p**2 for the quadratic) and the far-line
+    note is about its residual from that map, not about the raw distance: a
+    real offset moves every line, and only a line off the `shape` fitted
+    through all the regions is suspect. `shape` names the map in the note:
+    "straight line" (the default) or "quadratic".
 
     Raises AlignError with the reason (after "region k: " when labelled)
     when the factor is outside ALIGN_FACTOR_BAND or a line's width is not
@@ -211,7 +212,7 @@ def _aligned_line_checks(name, factor, lines):
     gain drift scales widths as it scales positions). Otherwise returns
     the notes the user should look at: two lines to choose from, or a line
     more than ALIGN_FAR_LINE_FWHM active FWHM from the active line (one
-    region) or off the straight line (several).
+    region) or off the fitted `shape` (several).
     """
     if not ALIGN_FACTOR_BAND[0] <= factor <= ALIGN_FACTOR_BAND[1]:
         raise AlignError(
@@ -233,7 +234,7 @@ def _aligned_line_checks(name, factor, lines):
         if distance > ALIGN_FAR_LINE_FWHM * ref_fwhm:
             if label:
                 notes.append(f"{name}: {label} is {distance:.1f} channels off the "
-                             "straight line through all regions, check it.")
+                             f"{shape} through all regions, check it.")
             else:
                 notes.append(f"{where}: line found {distance:.1f} channels from the "
                              "expected position, check it or mark a region.")
@@ -1523,7 +1524,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                     # regions: two points always lie on a straight line.
                     (f"region {k}", width_to_channel(axis, line.fwhm), ref[2],
                      sum(co * p ** i for i, co in enumerate(coeffs)), ref[0], line.others)
-                    for k, (line, p, ref) in enumerate(zip(lines, found, refs), start=1)])
+                    for k, (line, p, ref) in enumerate(zip(lines, found, refs), start=1)],
+                    shape="quadratic" if quadratic else "straight line")
                 if not quadratic:
                     new_data, new_variance, lost = affine_rebin(
                         s.data, s.variance, axis, m.a, m.b)
