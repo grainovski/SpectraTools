@@ -235,6 +235,44 @@ def test_group_fit_failure_falls_back_to_valley_then_old_windows(monkeypatch):
     assert set(_refit(counts, peaks).steps) == {1}
 
 
+def test_a_fit_settle_drops_is_fitted_again_further_down_the_chain(monkeypatch):
+    """The per-step check judges against the found widths (the fitted
+    trend only exists once every line is fitted). A step-1 fit that passes
+    it but that _settle, against the fitted-width trend, drops as a
+    runaway must fall through to a later step, not take the line with it."""
+    peaks = [(TARGET, 100000.0)]
+    counts = _spectrum(peaks, 1)
+    original = peak_fit.fit_peaks
+    tampered = []
+
+    def first_group_fit_too_wide(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if kwargs.get("fit_background") and list(args[5]) == [TARGET] and not tampered:
+            result.peaks[0].fwhm *= 2.2         # 2.2 fitted widths: a runaway
+            tampered.append(result)
+        return result
+
+    monkeypatch.setattr(peak_fit, "fit_peaks", first_group_fit_too_wide)
+    refit = _refit(counts, peaks)
+    monkeypatch.setattr(peak_fit, "fit_peaks", original)
+
+    # The scenario: the tampered fit passes the per-step check (found
+    # widths) but not _settle's (fitted widths).
+    assert len(tampered) == 1
+    found, trend = _found(counts)
+    seed = _nearest(found, TARGET)
+    assert not auto_calibrate._ran_away(tampered[0].peaks[0], seed, trend[seed.channel])
+    _kept, dropped, _dup = auto_calibrate._settle(
+        [(_nearest(found, c), r) for r, (c, _e) in zip(refit.results, refit.pairs)
+         if _e != TARGET] + [(seed, tampered[0])])
+    assert dropped == 1
+
+    result, step = _fit_of(refit, TARGET)
+    assert step > 1 and result is not tampered[0]
+    assert refit.runaway == 0 and refit.skipped == 0 and refit.failed == 0
+    assert result.peaks[0].area == pytest.approx(100000.0, rel=0.03)
+
+
 # --- the sanity gate ----------------------------------------------------------
 
 

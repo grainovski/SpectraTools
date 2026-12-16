@@ -912,7 +912,7 @@ class AutoFitOutcome:
         self.duplicate = duplicate
 
 
-def _settle(fitted):
+def _settle(fitted, runaways=None):
     """(FitResults worth keeping, runaways dropped, duplicates dropped).
 
     A single-peak fit is free to walk out of the window it was seeded in,
@@ -933,6 +933,10 @@ def _settle(fitted):
     the one with the smaller area goes. This is the same guard the refit
     pass applies, for the same reason and against the same trend through
     the FITTED widths rather than each peak's own width.
+
+    `runaways`, when a list, receives the (seed, result) pairs dropped as
+    runaways (refit_source_lines tries such a line again further down its
+    chain of backgrounds).
     """
     if not fitted:
         return [], 0, 0
@@ -941,11 +945,10 @@ def _settle(fitted):
     sound, runaway = [], 0
     for (seed, result), expected in zip(fitted, widths):
         one = result.peaks[0]
-        if (not math.isfinite(float(expected)) or not math.isfinite(one.fwhm)
-                or not math.isfinite(one.position) or not (one.area > 0.0)
-                or one.fwhm > WIDTH_OUTLIER_RATIO * expected
-                or abs(one.position - seed.channel) > REFIT_MAX_SHIFT_FWHM * expected):
+        if _ran_away(one, seed, expected):
             runaway += 1
+            if runaways is not None:
+                runaways.append((seed, result))
             continue
         sound.append((result, one, float(expected)))
 
@@ -1297,9 +1300,10 @@ def _unticked(lines, excluded):
 
 def _ran_away(peak, seed, expected):
     """Whether a fitted `peak` converged on something other than the found
-    peak `seed` it was seeded on: by _settle's rule (not finite, no
-    positive area, wider than WIDTH_OUTLIER_RATIO of `expected`, or moved
-    by more than REFIT_MAX_SHIFT_FWHM of it)."""
+    peak `seed` it was seeded on: not finite, no positive area, wider
+    than WIDTH_OUTLIER_RATIO of `expected`, or moved by more than
+    REFIT_MAX_SHIFT_FWHM of it. The one rule, used by _settle and by the
+    refit's per-step check."""
     expected = float(expected)
     return (not math.isfinite(expected) or not math.isfinite(peak.fwhm)
             or not math.isfinite(peak.position) or not (peak.area > 0.0)
@@ -1398,7 +1402,10 @@ def refit_source_lines(x, counts, lines, calibration,
     A fit in steps 1-3 whose line, or any of its neighbours, ran away
     (_ran_away, against the found-width trend) counts as that step
     failing. When even `regions` finds no background the line is
-    skipped, and when every fit raises it failed.
+    skipped, and when every fit raises it failed. A step 1-3 fit that
+    passes that check but that _settle, against the trend through the
+    fitted widths, then drops as a runaway is fitted again from the next
+    step of its chain (at most three rounds).
 
     After all lines are fitted, a fit is flagged (`suspicious`) when its
     line's fitted FWHM is more than WIDTH_TREND_TOLERANCE off the trend
@@ -1504,7 +1511,52 @@ def refit_source_lines(x, counts, lines, calibration,
             fitted.context = True
         return result, free
 
-    fitted, beside_a_fit, how = [], set(), {}
+    def chain(peak, after=0):
+        """The first fit of `peak` down the chain of backgrounds, starting
+        after step `after`: (result, step, target width free, indices of
+        the unclaimed lines fitted beside it), or "skipped" / "failed"."""
+        group = peak_search.group_regions(peak, counts, found, variance, variance_floor)
+        if group is not None:
+            beside = beside_in(group.fit_region)
+            for step, with_lines in [(1, beside)] + ([(2, [])] if beside else []):
+                if step > after:
+                    done = local_fit(group, with_lines)
+                    if done is not None:
+                        return done + (step, {i for i, _o, _c in with_lines})
+        if after < 3:
+            valley = peak_search.valley_regions(peak, counts, found, variance, variance_floor)
+            if valley is not None:
+                beside = beside_in(valley.fit_region)
+                for with_lines in ([beside] if beside else []) + [[]]:
+                    done = local_fit(valley, with_lines)
+                    if done is not None:
+                        return done + (3, {i for i, _o, _c in with_lines})
+        # The last resort is the refit as it was before 7.4.6, exactly.
+        region = peak_search.regions(peak, counts, found, variance, variance_floor)
+        if region is None:
+            return "skipped"
+        bg_left, bg_right, fit_region, positions = region
+        beside = beside_in(fit_region)
+        if beside:
+            first = len(positions)
+            try:
+                return (fit_peaks(
+                    x, counts, bg_left, bg_right, fit_region,
+                    list(positions) + [channel for _i, _o, channel in beside],
+                    variance=variance, variance_floor=variance_floor,
+                    fixed_params={f"pos_{first + j}": channel
+                                  for j, (_i, _o, channel) in enumerate(beside)},
+                ), True, 4, {i for i, _o, _c in beside})
+            except (FitError, ValueError, RuntimeError):
+                pass
+        try:
+            return (fit_peaks(x, counts, bg_left, bg_right, fit_region, positions,
+                              variance=variance, variance_floor=variance_floor),
+                    True, 4, set())
+        except (FitError, ValueError, RuntimeError):
+            return "failed"
+
+    fitted, how = [], {}
     for k in sorted(claims):
         candidates = claims[k]
         line = max(candidates, key=lambda l: l.intensity)
@@ -1512,61 +1564,13 @@ def refit_source_lines(x, counts, lines, calibration,
         if line.energy in unticked:
             outcome.excluded += 1
             continue
-        peak = photopeaks[k]
-        result = None
-        group = peak_search.group_regions(peak, counts, found, variance, variance_floor)
-        if group is not None:
-            beside = beside_in(group.fit_region)
-            attempts = [(1, beside)] + ([(2, [])] if beside else [])
-            for step, with_lines in attempts:
-                done = local_fit(group, with_lines)
-                if done is not None:
-                    result, free = done
-                    beside_a_fit.update(i for i, _o, _c in with_lines)
-                    break
-        if result is None:
-            valley = peak_search.valley_regions(peak, counts, found, variance, variance_floor)
-            if valley is not None:
-                beside = beside_in(valley.fit_region)
-                for with_lines in ([beside] if beside else []) + [[]]:
-                    done = local_fit(valley, with_lines)
-                    if done is not None:
-                        (result, free), step = done, 3
-                        beside_a_fit.update(i for i, _o, _c in with_lines)
-                        break
-        if result is None:
-            # The last resort is the refit as it was before 7.4.6, exactly.
-            region = peak_search.regions(peak, counts, found, variance, variance_floor)
-            if region is None:
-                outcome.skipped += 1
-                continue
-            bg_left, bg_right, fit_region, positions = region
-            beside = beside_in(fit_region)
-            if beside:
-                first = len(positions)
-                try:
-                    result = fit_peaks(
-                        x, counts, bg_left, bg_right, fit_region,
-                        list(positions) + [channel for _i, _o, channel in beside],
-                        variance=variance, variance_floor=variance_floor,
-                        fixed_params={f"pos_{first + j}": channel
-                                      for j, (_i, _o, channel) in enumerate(beside)},
-                    )
-                    beside_a_fit.update(i for i, _o, _c in beside)
-                except (FitError, ValueError, RuntimeError):
-                    result = None
-            if result is None:
-                try:
-                    result = fit_peaks(x, counts, bg_left, bg_right, fit_region, positions,
-                                       variance=variance, variance_floor=variance_floor)
-                except (FitError, ValueError, RuntimeError):
-                    outcome.failed += 1
-                    continue
-            step, free = 4, True
-        how[id(result)] = (step, free)
-        fitted.append((peak, result, line))
-    outcome.alongside = len(beside_a_fit)
-    outcome.invisible = len(unclaimed) - outcome.alongside
+        done = chain(photopeaks[k])
+        if isinstance(done, str):
+            setattr(outcome, done, getattr(outcome, done) + 1)
+            continue
+        result, free, step, used = done
+        how[id(result)] = (step, free, used)
+        fitted.append((photopeaks[k], result, line))
 
     # The same judgement the identification pass applies before it trusts
     # a fit, applied here before a fit is EXPORTED -- and against the same
@@ -1576,6 +1580,35 @@ def refit_source_lines(x, counts, lines, calibration,
     # spectrum came out 5.03 channels where the fits say 2.83. Nothing
     # wrong had reached an export, but this is the more consequential of
     # the two paths and had the weaker gate.
+    #
+    # The per-step check in local_fit can only use the found widths (the
+    # fitted trend exists once every line is fitted), so a local fit may
+    # pass it and still be a runaway here. Such a line is fitted again
+    # from the next step of its chain, and everything settled again; at
+    # most three rounds, since each moves a line at least one step on. A
+    # line whose chain has nothing further keeps its runaway fit, which
+    # is then dropped and counted as before.
+    for _round in range(3):
+        runaways = []
+        _settle([(seed, result) for seed, result, _l in fitted], runaways)
+        dropped = {id(result) for _seed, result in runaways if how[id(result)][0] < 4}
+        retried = False
+        for index, (seed, result, line) in enumerate(fitted):
+            if id(result) not in dropped:
+                continue
+            done = chain(seed, after=how[id(result)][0])
+            if isinstance(done, str):
+                continue
+            again, free, step, used = done
+            how[id(again)] = (step, free, used)
+            fitted[index] = (seed, again, line)
+            retried = True
+        if not retried:
+            break
+    beside_a_fit = set().union(*(how[id(result)][2] for _s, result, _l in fitted))
+    outcome.alongside = len(beside_a_fit)
+    outcome.invisible = len(unclaimed) - outcome.alongside
+
     kept, runaway, _duplicate = _settle([(seed, result) for seed, result, _l in fitted])
     outcome.runaway += runaway
     by_id = {id(result): line for _seed, result, line in fitted}
