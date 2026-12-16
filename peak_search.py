@@ -48,6 +48,8 @@ features are now rejected before anything is fitted (see reject_broad),
 and what remains is fitted individually.
 """
 
+from dataclasses import dataclass
+
 import numpy as np
 from scipy.signal import find_peaks, peak_widths, savgol_filter
 
@@ -147,6 +149,35 @@ BROAD_CLEARANCE_FWHM = 3.0
 #: window's own Poisson noise; refusing to fit the peak at all would lose
 #: far more than admitting it.
 WEAK_NEIGHBOUR_FRACTION = 0.05
+
+#: Local background for the refit of a claimed line (group_regions, 7.4.6):
+#: each window is BG_WINDOW_FWHM wide with its inner edge this many found
+#: widths beyond the outermost peak of the group on that side, so it spans
+#: 2.5-4.0 widths. `regions` instead searches outward for a window clear
+#: of EVERY neighbour, and on a LaBr3 Eu-152 spectrum that put the
+#: windows of 867, 964 and 1408 keV 150-250 keV away, where a straight
+#: line does not follow the curved continuum under the peak (areas +9 %,
+#: -11 %, -14 %). Here a neighbour near the window is fitted with the line
+#: instead of being avoided, so the window can stay this close. The width
+#: is the found one, read off a smoothed copy and wider than the fitted
+#: width (1.5-2x on HPGe), so 2.5 found widths is well clear of the peak's
+#: own tail; any farther and a curved continuum is misjudged again.
+LOCAL_BG_INNER_FWHM = 2.5
+
+#: At most this many neighbours, both sides together, are fitted with a
+#: line in one group. Each one adds three free parameters and its own
+#: chance to run away; more than three means a crowded stretch where a
+#: comb of peaks would chain the window far from the target, and the
+#: valley windows (valley_regions) read the background closer.
+MAX_GROUP_NEIGHBOURS = 3
+
+#: Width of a valley window, in found widths of the target: one width
+#: centred on the lowest point between two peaks (valley_regions, the
+#: fallback when no group can be built). Narrower than BG_WINDOW_FWHM
+#: because a valley between close peaks is short and a wider window would
+#: climb both flanks; it only has to fix the floating line's level there,
+#: not its slope, which the two valleys together give.
+VALLEY_WINDOW_FWHM = 1.0
 
 #: A window whose flatness score is below this is taken as soon as it is
 #: found, so backgrounds are read as near the peak as an honest reading
@@ -557,12 +588,163 @@ def regions(peak, counts, found, variance=None, variance_floor=1.0):
     background region read from almost nothing reports a slope fitted to
     almost nothing, and the peak's area inherits it. `variance` and
     `variance_floor` are the spectrum's own (see flatness).
+
+    Kept as it is in 7.4.6, on purpose, when the refit of claimed lines
+    moved to group_regions: its callers (fit_one: auto-calibration's
+    identification pass, gain matching, Align) use centroids and widths,
+    not areas; the identification fits are replaced by the refit before
+    anything is exported; and the HPGe calibration, gain-match and Align
+    tests rest on these windows.
     """
     left = background_window(counts, peak, -1, found, variance, variance_floor)
     right = background_window(counts, peak, +1, found, variance, variance_floor)
     if left is None or right is None:
         return None
     return left, right, fit_window(peak, found), [peak.channel]
+
+
+# ------------------------------------------------- local regions (refit)
+
+
+@dataclass
+class LocalRegions:
+    """Markers for fitting a line together with its neighbours against a
+    floating background read beside them (group_regions, valley_regions).
+
+    `bg_left` and `bg_right` are (lo, hi) in channels; `fit_region` runs
+    from the left window's outer edge to the right window's outer edge;
+    `group` holds the found peaks to fit, the target first and then its
+    neighbours by channel; `kind` is "group" or "valley"."""
+
+    bg_left: tuple
+    bg_right: tuple
+    fit_region: tuple
+    group: list
+    kind: str
+
+
+def _counting_neighbours(peak, found):
+    """The found peaks a local background must reckon with: photopeaks
+    (not broad) at least WEAK_NEIGHBOUR_FRACTION as prominent as `peak`.
+    A broad feature is a smooth bump the floating background absorbs; a
+    weaker peak perturbs a window by less than its own Poisson noise."""
+    return [other for other in found
+            if other is not peak and other.channel != peak.channel
+            and not other.broad
+            and other.prominence >= WEAK_NEIGHBOUR_FRACTION * peak.prominence]
+
+
+def _side_window(centre, fwhm, side):
+    """(lo, hi) of the group-style window on one side (side -1 or +1) of
+    a peak at `centre` with found width `fwhm`: LOCAL_BG_INNER_FWHM to
+    LOCAL_BG_INNER_FWHM + BG_WINDOW_FWHM widths out."""
+    inner = centre + side * LOCAL_BG_INNER_FWHM * fwhm
+    outer = centre + side * (LOCAL_BG_INNER_FWHM + BG_WINDOW_FWHM) * fwhm
+    return (min(inner, outer), max(inner, outer))
+
+
+def _window_usable(window, n, variance, variance_floor):
+    """Whether a window lies inside the spectrum, channels 0 to n - 1,
+    and holds no channel an efficiency correction zeroed."""
+    lo, hi = window
+    return (lo >= 0 and hi <= n - 1
+            and not _holds_zeroed(variance, variance_floor, lo, hi))
+
+
+def group_regions(peak, counts, found, variance=None, variance_floor=1.0):
+    """LocalRegions for fitting `peak` with the neighbours whose tails
+    reach its background windows, or None.
+
+    Grown outward one side at a time. The window on a side spans
+    LOCAL_BG_INNER_FWHM to LOCAL_BG_INNER_FWHM + BG_WINDOW_FWHM found
+    widths of the outermost group peak on that side beyond its centre. A
+    counting neighbour (see _counting_neighbours) whose keep-away zone
+    (_keep_away) overlaps the window, or lies between it and the group,
+    joins the group, and the window moves out beyond it. Broad features
+    neither block a window nor join. With no neighbour in reach the group
+    is `peak` alone, with the same windows: one method for every line.
+
+    None when more than MAX_GROUP_NEIGHBOURS would join (both sides
+    together), or a window leaves the spectrum or holds a zeroed channel;
+    the caller then tries valley_regions. `found` is the FULL found list.
+    """
+    counts = np.asarray(counts)
+    counting = _counting_neighbours(peak, found)
+    joined = []
+    windows = {}
+    for side in (-1, +1):
+        outer = peak
+        beyond = sorted((other for other in counting
+                         if side * (other.channel - peak.channel) > 0),
+                        key=lambda other: side * (other.channel - peak.channel))
+        while True:
+            window = _side_window(outer.channel, outer.fwhm, side)
+            far_edge = window[0] if side < 0 else window[1]
+            ahead = [other for other in beyond
+                     if side * (other.channel - outer.channel) > 0]
+            # A zone overlapping the window or lying between it and the
+            # group is one whose near edge falls short of the window's
+            # far edge.
+            if not any(side * (far_edge - _keep_away(peak, other)[1 if side < 0 else 0]) >= 0
+                       for other in ahead):
+                break
+            # The nearest peak ahead joins first, even if only one farther
+            # out reaches: it lies inside the fit region either way.
+            joined.append(ahead[0])
+            if len(joined) > MAX_GROUP_NEIGHBOURS:
+                return None
+            outer = ahead[0]
+        windows[side] = window
+    n = counts.size
+    if not all(_window_usable(w, n, variance, variance_floor) for w in windows.values()):
+        return None
+    bg_left, bg_right = windows[-1], windows[+1]
+    group = [peak] + sorted(joined, key=lambda other: other.channel)
+    return LocalRegions(bg_left, bg_right, (bg_left[0], bg_right[1]), group, "group")
+
+
+def valley_regions(peak, counts, found, variance=None, variance_floor=1.0):
+    """LocalRegions with each window in the valley next to `peak`, for
+    when group_regions gives none; or None.
+
+    On each side the window is VALLEY_WINDOW_FWHM found widths of `peak`
+    wide, centred on the lowest point of the smoothed counts (_smoothed)
+    strictly between `peak` and its nearest counting neighbour on that
+    side. With no counting neighbour on a side, that side takes the
+    group-style window of a group of one (LOCAL_BG_INNER_FWHM out). The
+    group is `peak` alone: a neighbour beyond a valley has its centre
+    outside the fit region, so no data there could fix it, and its tail
+    at the valley is left to the floating background.
+
+    None when a side has neither a valley nor room for the plain window
+    (no channel between the two peaks, or the window leaves the spectrum
+    or holds a zeroed channel).
+    """
+    counts = np.asarray(counts, dtype=float)
+    n = counts.size
+    smooth = _smoothed(counts)
+    counting = _counting_neighbours(peak, found)
+    half = 0.5 * VALLEY_WINDOW_FWHM * peak.fwhm
+    windows = {}
+    for side in (-1, +1):
+        beyond = [other for other in counting
+                  if side * (other.channel - peak.channel) > 0]
+        if not beyond:
+            window = _side_window(peak.channel, peak.fwhm, side)
+        else:
+            nearest = min(beyond, key=lambda other: abs(other.channel - peak.channel))
+            a, b = sorted((peak.channel, nearest.channel))
+            first, last = int(np.floor(a)) + 1, int(np.ceil(b)) - 1
+            first, last = max(first, 0), min(last, n - 1)
+            if first > last:
+                return None
+            lowest = first + int(np.argmin(smooth[first:last + 1]))
+            window = (lowest - half, lowest + half)
+        if not _window_usable(window, n, variance, variance_floor):
+            return None
+        windows[side] = window
+    bg_left, bg_right = windows[-1], windows[+1]
+    return LocalRegions(bg_left, bg_right, (bg_left[0], bg_right[1]), [peak], "valley")
 
 
 # ------------------------------------------------------------ fitting one peak
@@ -594,7 +776,12 @@ def fit_one(x, y, peak, found, variance, variance_floor=1.0):
     windows read from flat, peak-free stretches beside it (see regions).
     reason is None for a fit, "skipped" when no background could be read
     on both sides, "failed" when the fit raised. Shared by
-    auto-calibration, gain matching and Align (7.4.3, audit C2)."""
+    auto-calibration, gain matching and Align (7.4.3, audit C2).
+
+    Keeps `regions`' windows in 7.4.6, on purpose: these callers use the
+    centroid and width, not the area, and the areas that are exported
+    come from the refit (group_regions), which replaces these fits first.
+    See regions."""
     markers = regions(peak, y, found, variance, variance_floor)
     if markers is None:
         return None, "skipped"
