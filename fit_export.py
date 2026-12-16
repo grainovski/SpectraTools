@@ -61,6 +61,12 @@ def _peak_record(peak, calibration):
         record["position_err_keV"] = calibration.energy_error(peak.position, peak.position_err)
         record["fwhm_keV"] = abs(calibration.derivative(peak.position)) * peak.fwhm
         record["fwhm_err_keV"] = abs(calibration.derivative(peak.position)) * peak.fwhm_err
+    # A neighbour fitted only so the line beside it is not biased by it
+    # (the automatic refit's group, 7.4.6) is logged with its fit but is
+    # not a result of its own. Present only when true, as in fit_persist,
+    # so a record of an ordinary fit reads exactly as before.
+    if getattr(peak, "context", False):
+        record["context"] = True
     return record
 
 
@@ -293,7 +299,8 @@ def fit_result_to_text_report(result, spectrum_path, fit_number=1, calibration=N
     lines.append(f"Region net area (background subtracted):     {_format_err(result.net_area, result.net_area_err)}")
     lines.append("")
     for i, peak in enumerate(result.peaks):
-        lines.append(f"  Peak {i + 1}:")
+        lines.append(f"  Peak {i + 1} (context: fitted beside the line, not a result):"
+                     if getattr(peak, "context", False) else f"  Peak {i + 1}:")
         lines.append(f"    Position:  {_format_dual(peak.position, peak.position_err, calibration, is_width=False)}")
         lines.append(f"    FWHM:      {_format_dual(peak.fwhm, peak.fwhm_err, calibration, is_width=True, reference_position=peak.position)}")
         lines.append(f"    Amplitude: {_format_err(peak.amplitude, peak.amplitude_err)}")
@@ -383,10 +390,15 @@ def write_text_report(path, results, spectrum_path, calibration=None):
 # their gross/background/net breakdown is a different shape entirely and
 # forcing it into these columns would produce rows whose numbers mean
 # something other than the header says.
+#
+# The trailing "context" column is "yes" for a neighbour the automatic
+# refit fitted only so the line beside it is not biased by it (7.4.6):
+# it is in the fit, but it is not a measurement of its own. Last, so the
+# columns before it keep their places.
 
 _TABLE_COLUMNS = (
     "fit", "peak", "position", "position_err", "fwhm", "fwhm_err",
-    "area", "area_err", "full_area", "full_area_err", "reduced_chi2",
+    "area", "area_err", "full_area", "full_area_err", "reduced_chi2", "context",
 )
 
 
@@ -426,7 +438,7 @@ def _table_rows(results, calibration=None):
             rows.append([
                 fit_number, index, position, position_err, fwhm, fwhm_err,
                 peak.area, peak.area_err, peak.full_area, peak.full_area_err,
-                result.reduced_chi2,
+                result.reduced_chi2, "yes" if getattr(peak, "context", False) else "",
             ])
     return header, rows
 
@@ -461,7 +473,7 @@ def write_csv(path, results, spectrum_path, calibration=None):
             # rounding an area of 1234.5 to "1234" on the way out would
             # lose real precision the fit actually determined.
             writer.writerow([
-                value if isinstance(value, int) else _number(value, digits=8)
+                value if isinstance(value, (int, str)) else _number(value, digits=8)
                 for value in row
             ])
 
@@ -512,13 +524,20 @@ def write_latex(path, results, spectrum_path, calibration=None):
                 "Net area & Full area \\\\\n    \\hline\n")
         for row in rows:
             (fit_number, index, position, position_err, fwhm, fwhm_err,
-             area, area_err, full_area, full_area_err, _chi2) = row
+             area, area_err, full_area, full_area_err, _chi2, context) = row
+            # A context peak (see _TABLE_COLUMNS) is marked with a dagger,
+            # explained in the caption.
+            mark = "$^\\dagger$" if context else ""
             f.write(
-                f"    {fit_number} & {index} & "
+                f"    {fit_number} & {index}{mark} & "
                 f"{_latex_cell(position, position_err)} & "
                 f"{_latex_cell(fwhm, fwhm_err)} & "
                 f"{_latex_cell(area, area_err, digits=6)} & "
                 f"{_latex_cell(full_area, full_area_err, digits=6)} \\\\\n"
             )
         f.write("    \\hline\n  \\end{tabular}\n")
-        f.write("  \\caption{Fit results.}\n  \\label{tab:fits}\n\\end{table}\n")
+        caption = "Fit results."
+        if any(row[-1] for row in rows):
+            caption += (" $^\\dagger$Fitted only so that its counts are not"
+                        " counted as the line beside it; not a result of its own.")
+        f.write(f"  \\caption{{{caption}}}\n  \\label{{tab:fits}}\n\\end{{table}}\n")

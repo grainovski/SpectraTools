@@ -135,11 +135,13 @@ def test_refit_covers_the_visible_source_lines(eu152):
         channel_indices(len(counts)), counts, lines, cal)
 
     assert len(refit.results) >= 32
-    # The line is always peaks[0]. Anything after it is a listed line with
-    # no found peak of its own, fitted beside it and pinned exactly where
-    # the calibration puts that line -- one per `alongside`, and never
-    # anything else.
-    extra = [peak for result in refit.results for peak in result.peaks[1:]]
+    # The line is always peaks[0]. After it come the found neighbours it
+    # was fitted with (7.4.6), marked context and never exported, and
+    # then any listed line with no found peak of its own, fitted beside it
+    # and pinned exactly where the calibration puts that line -- one per
+    # `alongside`, and never anything else.
+    extra = [peak for result in refit.results for peak in result.peaks[1:]
+             if not peak.context]
     assert len(extra) == refit.alongside
     pinned = [cal.invert(line.energy) for line in lines]
     for peak in extra:

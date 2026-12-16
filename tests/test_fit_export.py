@@ -381,3 +381,59 @@ def test_text_report_fwhm_keV_uses_derivative_at_position_for_quadratic():
     correct_slope = abs(cal.derivative(100.0))  # NOT cal.derivative(7.0)
     correct_fwhm_keV = correct_slope * 7.0
     assert f"{correct_fwhm_keV:.6g}" in report
+
+
+# --- 7.4.6: a context peak is marked in what is written ----------------------
+
+
+def _with_context_neighbour():
+    """A fit whose second peak is a neighbour the automatic refit fitted
+    only for the line's sake (PeakResult.context)."""
+    from dataclasses import replace
+
+    result = _make_result()
+    neighbour = replace(result.peaks[0], position=130.0, area=4000.0, context=True)
+    result.peaks = [result.peaks[0], neighbour]
+    return result
+
+
+def test_json_record_marks_a_context_peak_and_only_it():
+    record = fit_result_to_json_record(_with_context_neighbour(), "eu.spe")
+    assert record["peaks"][1]["context"] is True
+    # Absent, not false, on an ordinary peak: its record reads as before.
+    assert "context" not in record["peaks"][0]
+
+
+def test_table_export_marks_a_context_peak_in_its_own_column(tmp_path):
+    import csv
+
+    from fit_export import write_csv, write_latex
+
+    path = tmp_path / "fits.csv"
+    write_csv(path, [(1, _with_context_neighbour())], "eu.spe")
+    with open(path, encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    header, line, neighbour = rows[1], rows[2], rows[3]
+    assert header[-1] == "context"
+    assert line[header.index("context")] == ""
+    assert neighbour[header.index("context")] == "yes"
+    # The columns before it keep their places and their numbers.
+    assert header[:11] == ["fit", "peak", "position", "position_err", "fwhm", "fwhm_err",
+                           "area", "area_err", "full_area", "full_area_err", "reduced_chi2"]
+    assert float(neighbour[header.index("area")]) == 4000.0
+
+    tex = tmp_path / "fits.tex"
+    write_latex(tex, [(1, _with_context_neighbour())], "eu.spe")
+    text = tex.read_text(encoding="utf-8")
+    assert "1 & 2$^\\dagger$ &" in text and "1 & 1 &" in text
+    assert "not a result of its own" in text
+
+    plain = tmp_path / "plain.tex"
+    write_latex(plain, [(1, _make_result())], "eu.spe")
+    assert "dagger" not in plain.read_text(encoding="utf-8")
+
+
+def test_text_report_names_a_context_peak():
+    report = fit_result_to_text_report(_with_context_neighbour(), "eu.spe")
+    assert "  Peak 1:" in report
+    assert "  Peak 2 (context: fitted beside the line, not a result):" in report

@@ -158,6 +158,37 @@ MAX_OFFSET = 500.0
 #: would export a wrong area under this line's intensity.
 REFIT_SEARCH_FWHM = 0.5
 
+#: A weak line fitted with a stronger neighbour borrows that neighbour's
+#: width (refit_source_lines, 7.4.6) -- but only from a neighbour whose
+#: FOUND width is within this fraction of the found-width trend at its
+#: channel. A neighbour wider than that is not one line: on a LaBr3
+#: Eu-152 spectrum the "1464 keV" peak is the unresolved La-138 1436 +
+#: 1468 keV structure, about 1.3 times the trend, and tying 1408 keV to
+#: it widened 1408 keV to 28 keV. A quarter: the found widths of single
+#: lines scatter about the trend by up to about a tenth, a doublet that
+#: matters is wider by a third or more.
+TIE_WIDTH_TOLERANCE = 0.25
+
+#: A refitted line is flagged as having a suspicious background when its
+#: fitted FWHM is more than this fraction off the trend through the
+#: fitted widths of the lines whose width was free, or when its reduced
+#: chi-squared is above SUSPICIOUS_CHI2. Flagged fits are still exported
+#: and listed in the summary: the user unticks a point if they disagree.
+#: Twenty, not a few: at 4 M counts the LaBr3 line shape alone gives a
+#: reduced chi-squared of 30-130 on a right area (122, 344, 1408 keV of
+#: the Eu-152 fixture), and a hard cut would drop the lowest efficiency
+#: point.
+WIDTH_TREND_TOLERANCE = 0.10
+SUSPICIOUS_CHI2 = 20.0
+
+#: A refit whose background was read from valley windows or, as the last
+#: resort, from `peak_search.regions`' searched windows is flagged unless
+#: each window's outer edge lies within this many fitted FWHM of the
+#: outermost fitted peak on its side (_windows_near): neither search has
+#: a distance limit of its own short of 25 widths, and a window that far
+#: out reads a continuum the straight line under the peak does not follow.
+NEAR_WINDOW_FWHM = 5.0
+
 #: How near an unticked energy has to be to a source line to be taken as
 #: that line, in keV.
 #:
@@ -1210,14 +1241,25 @@ class RefitOutcome:
     measurement of that line, and `excluded` when the user unticked it
     in the calibration dialog. `compression` is the factor the peaks
     were searched at (1 when none; see find_candidates).
+
+    `steps` holds, for each of `results`, which background its fit used
+    (refit_source_lines): 1 the local group, with the pinned lines beside
+    it if any, 2 the group without them after that failed, 3 valley
+    windows, 4 the old searched
+    windows of `peak_search.regions`. `suspicious` are the energies (keV)
+    of exported lines whose fit was flagged (off the width trend, a
+    reduced chi-squared above SUSPICIOUS_CHI2, or windows from step 3 or
+    4 far from the peaks); they are exported all the same.
     """
 
     __slots__ = ("results", "pairs", "outside", "invisible", "alongside",
-                 "blended", "skipped", "failed", "runaway", "excluded", "compression")
+                 "blended", "skipped", "failed", "runaway", "excluded", "compression",
+                 "steps", "suspicious")
 
     def __init__(self):
         self.compression = 1
         self.results, self.pairs = [], []
+        self.steps, self.suspicious = [], []
         self.outside = self.invisible = self.alongside = self.blended = 0
         self.skipped = self.failed = self.runaway = self.excluded = 0
 
@@ -1234,6 +1276,10 @@ class RefitOutcome:
                             (self.excluded, "left unticked in the calibration")):
             if count:
                 parts.append(f"{count} {what}")
+        if self.suspicious:
+            energies = ", ".join(f"{energy:.1f}" for energy in self.suspicious)
+            parts.append(f"{_plural(len(self.suspicious), 'fit')} with a suspicious "
+                         f"background ({energies} keV)")
         return "; ".join(parts) + "."
 
 
@@ -1249,22 +1295,120 @@ def _unticked(lines, excluded):
     return chosen
 
 
+def _ran_away(peak, seed, expected):
+    """Whether a fitted `peak` converged on something other than the found
+    peak `seed` it was seeded on: by _settle's rule (not finite, no
+    positive area, wider than WIDTH_OUTLIER_RATIO of `expected`, or moved
+    by more than REFIT_MAX_SHIFT_FWHM of it)."""
+    expected = float(expected)
+    return (not math.isfinite(expected) or not math.isfinite(peak.fwhm)
+            or not math.isfinite(peak.position) or not (peak.area > 0.0)
+            or peak.fwhm > WIDTH_OUTLIER_RATIO * expected
+            or abs(peak.position - seed.channel) > REFIT_MAX_SHIFT_FWHM * expected)
+
+
+def _windows_near(result, limit=NEAR_WINDOW_FWHM):
+    """Whether each background window's outer edge lies within `limit`
+    fitted FWHM of the outermost peak of `result` on that side -- the
+    peak beyond which the window sits. False when that peak's position or
+    width is not finite."""
+    peaks = [peak for peak in result.peaks if math.isfinite(peak.position)]
+    if not peaks:
+        return False
+    left = min(peaks, key=lambda peak: peak.position)
+    right = max(peaks, key=lambda peak: peak.position)
+    if not (math.isfinite(left.fwhm) and math.isfinite(right.fwhm)):
+        return False
+    return (left.position - result.left_bg_region[0] <= limit * left.fwhm
+            and result.right_bg_region[1] - right.position <= limit * right.fwhm)
+
+
+def _width_ties(group, n_beside, expected_of):
+    """(width_ties for fit_peaks, whether the target's width is free) for
+    fitting `group` (target first, then its neighbours) followed by
+    `n_beside` pinned lines.
+
+    Neighbours' widths are free: they are nuisance parameters, and one of
+    them may be an unresolved doublet. The target's width is tied to the
+    strongest group peak (by found prominence) whose found width is
+    within TIE_WIDTH_TOLERANCE of the found-width trend at its channel,
+    when that peak is stronger than the target, scaled by the ratio of
+    their expected widths: a weak line borrows its width from a strong
+    neighbour along the resolution trend. Otherwise it is free. A pinned
+    line's width is the target's (ratio 1): tied to the target, or to
+    the target's own source with the target's ratio, since fit_peaks
+    does not chain ties."""
+    target = group[0]
+    admissible = [i for i in range(1, len(group))
+                  if abs(group[i].fwhm - expected_of(group[i]))
+                  <= TIE_WIDTH_TOLERANCE * expected_of(group[i])]
+    source = max(admissible, key=lambda i: group[i].prominence, default=None)
+    if source is not None and not group[source].prominence > target.prominence:
+        source = None
+    first = len(group)
+    if source is None:
+        return {first + j: (0, 1.0) for j in range(n_beside)}, True
+    ratio = expected_of(target) / expected_of(group[source])
+    ties = {0: (source, ratio)}
+    ties.update({first + j: (source, ratio) for j in range(n_beside)})
+    return ties, False
+
+
 def refit_source_lines(x, counts, lines, calibration,
                        sensitivity=peak_search.DEFAULT_SENSITIVITY, variance=None,
                        excluded=(), candidates=None, variance_floor=1.0):
-    """Fit, individually, every source line that is visibly present.
+    """Fit every source line that is visibly present, with its
+    neighbours, against a background read beside them.
 
     The calibration says where each line should be; a found photopeak
-    within REFIT_SEARCH_FWHM of that is fitted on its own with its own
-    markers, seeded at the found centroid rather than the predicted one.
-    Lines the calibration puts outside the spectrum, lines with nothing
-    above the noise where they should be, and lines that land on a peak
-    already claimed by a stronger line are counted, not exported -- an
-    area fitted where there is no peak is a number, not a measurement,
-    and it would sit on the efficiency curve as if it were one.
+    within REFIT_SEARCH_FWHM of that is fitted, seeded at the found
+    centroid rather than the predicted one. Lines the calibration puts
+    outside the spectrum, lines with nothing above the noise where they
+    should be, and lines that land on a peak already claimed by a
+    stronger line are counted, not exported -- an area fitted where there
+    is no peak is a number, not a measurement, and it would sit on the
+    efficiency curve as if it were one.
 
-    Not exported is not the same as not there, though, and two kinds of
-    neighbour used to hand their counts to the line being fitted:
+    The background (7.4.6). A line is fitted together with the found
+    neighbours whose tails reach its background windows
+    (`peak_search.group_regions`): each window is BG_WINDOW_FWHM wide,
+    LOCAL_BG_INNER_FWHM found widths beyond the outermost peak of the
+    group on its side, and the background is a straight line floating in
+    the fit (fit_peaks' fit_background) over the region spanning both
+    windows. An isolated line is a group of one, with the same windows.
+    Until 7.4.6 the windows were searched outward for a stretch clear of
+    every found peak (`peak_search.regions`) and the line through them
+    was fixed: on a LaBr3 Eu-152 spectrum that read the background of
+    867, 964 and 1408 keV 150-250 keV away and got their areas +9 %,
+    -11 % and -14 % wrong. Each neighbour's width is free; the line's own
+    width is free when it is the strongest peak of its group and
+    otherwise borrowed from the strongest neighbour on the width trend
+    (_width_ties). Neighbours are marked `context` on their PeakResult:
+    they are drawn and logged with the fit, never exported. The first of
+    these that gives a fit wins (`steps` on the outcome says which):
+
+    1. the group, with the listed lines beside it (below) if any;
+    2. the group without them, when there were some and 1 failed;
+    3. valley windows (`peak_search.valley_regions`), the line alone
+       (with the lines beside it, then without), when no group can be
+       built or its fits fail;
+    4. the old searched windows with the fixed line, as before 7.4.6 --
+       so no line fitted then is skipped or failed now.
+
+    A fit in steps 1-3 whose line, or any of its neighbours, ran away
+    (_ran_away, against the found-width trend) counts as that step
+    failing. When even `regions` finds no background the line is
+    skipped, and when every fit raises it failed.
+
+    After all lines are fitted, a fit is flagged (`suspicious`) when its
+    line's fitted FWHM is more than WIDTH_TREND_TOLERANCE off the trend
+    through the fitted widths of the lines whose width was free, its
+    reduced chi-squared is above SUSPICIOUS_CHI2, or it came from step 3
+    or 4 with a window farther than NEAR_WINDOW_FWHM fitted widths out
+    (_windows_near). Flagged fits are exported all the same.
+
+    Two kinds of neighbour with no found peak of their own used to hand
+    their counts to the line being fitted:
 
     - A weaker line close enough to land on the SAME found peak is part
       of that peak, unresolved, and its counts are in the fitted area.
@@ -1272,14 +1416,13 @@ def refit_source_lines(x, counts, lines, calibration,
       the efficiency points are made, by caleneff_export.share_blended_areas
       -- the one place that does it for the hand-assigned route as well.
     - A listed line with no found peak of its own but inside this line's
-      fit window is added to the fit as a second peak, its position held
-      where the calibration puts it and its width tied to the line's.
-      It is modelled only so that its counts are not counted as the
-      line's; it is not exported. On a real Eu-152 spectrum the 566.44
-      keV line put 18% on top of 563.99 keV this way, and on a real
-      Ra-226 one the Bi-214 line at 386.77 keV put 80% on top of 388.89
-      keV. Should that fit not converge, the single-peak fit stands,
-      which is what this did before.
+      fit region is added to the fit as a further peak, its position held
+      where the calibration puts it and its width the line's. It is
+      modelled only so that its counts are not counted as the line's; it
+      is not exported (nor marked context: blend sharing relies on it
+      sitting on its line). On a real Eu-152 spectrum the 566.44 keV line
+      put 18% on top of 563.99 keV this way, and on a real Ra-226 one the
+      Bi-214 line at 386.77 keV put 80% on top of 388.89 keV.
 
     `excluded` are the energies the user unticked in the calibration
     dialog. They are not fitted and not exported: the reason a point is
@@ -1308,6 +1451,12 @@ def refit_source_lines(x, counts, lines, calibration,
     photopeaks.sort(key=lambda p: p.channel)
     centres = np.array([p.channel for p in photopeaks])
     widths = expected_widths(centres, [p.fwhm for p in photopeaks])
+    trend_of = {id(p): float(w) for p, w in zip(photopeaks, widths)}
+
+    def expected_of(peak):
+        if id(peak) in trend_of:
+            return trend_of[id(peak)]
+        return float(np.interp(peak.channel, centres, widths))
 
     claims = {}
     unclaimed = []
@@ -1326,7 +1475,36 @@ def refit_source_lines(x, counts, lines, calibration,
             continue
         claims.setdefault(k, []).append(line)
 
-    fitted, beside_a_fit = [], set()
+    def beside_in(fit_region):
+        return [(i, other, channel) for i, (other, channel) in enumerate(unclaimed)
+                if fit_region[0] <= channel <= fit_region[1]]
+
+    def local_fit(local, beside):
+        """The fit of `local`'s group plus the pinned `beside` lines, with
+        a floating background; (result, target width free), or None when
+        it raised or a group peak ran away."""
+        group = local.group
+        first = len(group)
+        ties, free = _width_ties(group, len(beside), expected_of)
+        try:
+            result = fit_peaks(
+                x, counts, local.bg_left, local.bg_right, local.fit_region,
+                [p.channel for p in group] + [channel for _i, _o, channel in beside],
+                link_widths=False, fit_background=True, width_ties=ties or None,
+                fixed_params={f"pos_{first + j}": channel
+                              for j, (_i, _o, channel) in enumerate(beside)} or None,
+                variance=variance, variance_floor=variance_floor,
+            )
+        except (FitError, ValueError, RuntimeError):
+            return None
+        if any(_ran_away(fitted, seed, expected_of(seed))
+               for fitted, seed in zip(result.peaks, group)):
+            return None
+        for fitted in result.peaks[1:first]:
+            fitted.context = True
+        return result, free
+
+    fitted, beside_a_fit, how = [], set(), {}
     for k in sorted(claims):
         candidates = claims[k]
         line = max(candidates, key=lambda l: l.intensity)
@@ -1334,36 +1512,59 @@ def refit_source_lines(x, counts, lines, calibration,
         if line.energy in unticked:
             outcome.excluded += 1
             continue
-        region = peak_search.regions(photopeaks[k], counts, found,
-                                     variance, variance_floor)
-        if region is None:
-            outcome.skipped += 1
-            continue
-        bg_left, bg_right, fit_region, positions = region
-        beside = [(i, other, channel) for i, (other, channel) in enumerate(unclaimed)
-                  if fit_region[0] <= channel <= fit_region[1]]
+        peak = photopeaks[k]
         result = None
-        if beside:
-            first = len(positions)
-            try:
-                result = fit_peaks(
-                    x, counts, bg_left, bg_right, fit_region,
-                    list(positions) + [channel for _i, _o, channel in beside],
-                    variance=variance, variance_floor=variance_floor,
-                    fixed_params={f"pos_{first + j}": channel
-                                  for j, (_i, _o, channel) in enumerate(beside)},
-                )
-                beside_a_fit.update(i for i, _o, _c in beside)
-            except (FitError, ValueError, RuntimeError):
-                result = None
+        group = peak_search.group_regions(peak, counts, found, variance, variance_floor)
+        if group is not None:
+            beside = beside_in(group.fit_region)
+            attempts = [(1, beside)] + ([(2, [])] if beside else [])
+            for step, with_lines in attempts:
+                done = local_fit(group, with_lines)
+                if done is not None:
+                    result, free = done
+                    beside_a_fit.update(i for i, _o, _c in with_lines)
+                    break
         if result is None:
-            try:
-                result = fit_peaks(x, counts, bg_left, bg_right, fit_region, positions,
-                                   variance=variance, variance_floor=variance_floor)
-            except (FitError, ValueError, RuntimeError):
-                outcome.failed += 1
+            valley = peak_search.valley_regions(peak, counts, found, variance, variance_floor)
+            if valley is not None:
+                beside = beside_in(valley.fit_region)
+                for with_lines in ([beside] if beside else []) + [[]]:
+                    done = local_fit(valley, with_lines)
+                    if done is not None:
+                        (result, free), step = done, 3
+                        beside_a_fit.update(i for i, _o, _c in with_lines)
+                        break
+        if result is None:
+            # The last resort is the refit as it was before 7.4.6, exactly.
+            region = peak_search.regions(peak, counts, found, variance, variance_floor)
+            if region is None:
+                outcome.skipped += 1
                 continue
-        fitted.append((photopeaks[k], result, line))
+            bg_left, bg_right, fit_region, positions = region
+            beside = beside_in(fit_region)
+            if beside:
+                first = len(positions)
+                try:
+                    result = fit_peaks(
+                        x, counts, bg_left, bg_right, fit_region,
+                        list(positions) + [channel for _i, _o, channel in beside],
+                        variance=variance, variance_floor=variance_floor,
+                        fixed_params={f"pos_{first + j}": channel
+                                      for j, (_i, _o, channel) in enumerate(beside)},
+                    )
+                    beside_a_fit.update(i for i, _o, _c in beside)
+                except (FitError, ValueError, RuntimeError):
+                    result = None
+            if result is None:
+                try:
+                    result = fit_peaks(x, counts, bg_left, bg_right, fit_region, positions,
+                                       variance=variance, variance_floor=variance_floor)
+                except (FitError, ValueError, RuntimeError):
+                    outcome.failed += 1
+                    continue
+            step, free = 4, True
+        how[id(result)] = (step, free)
+        fitted.append((peak, result, line))
     outcome.alongside = len(beside_a_fit)
     outcome.invisible = len(unclaimed) - outcome.alongside
 
@@ -1378,7 +1579,27 @@ def refit_source_lines(x, counts, lines, calibration,
     kept, runaway, _duplicate = _settle([(seed, result) for seed, result, _l in fitted])
     outcome.runaway += runaway
     by_id = {id(result): line for _seed, result, line in fitted}
-    for result in kept:
+
+    # The sanity gate: the trend through the widths the fits measured
+    # freely (a borrowed width cannot vouch for itself), every line judged
+    # against it. Fits whose width was not free carry NaN and are left
+    # out of the trend but still get a value from it.
+    free_width = [r.peaks[0].fwhm if how[id(r)][1] else np.nan for r in kept]
+    trend = expected_widths([r.peaks[0].position for r in kept] * 2,
+                            free_width + [np.nan] * len(kept))[len(kept):]
+    for result, expected in zip(kept, trend):
+        step = how[id(result)][0]
+        one = result.peaks[0]
+        flagged = (
+            (math.isfinite(float(expected))
+             and abs(one.fwhm - expected) > WIDTH_TREND_TOLERANCE * expected)
+            or (result.reduced_chi2 is not None and result.reduced_chi2 > SUSPICIOUS_CHI2)
+            or (step >= 3 and not _windows_near(result))
+        )
+        energy = by_id[id(result)].energy
         outcome.results.append(result)
-        outcome.pairs.append((result.peaks[0].position, by_id[id(result)].energy))
+        outcome.pairs.append((one.position, energy))
+        outcome.steps.append(step)
+        if flagged:
+            outcome.suspicious.append(energy)
     return outcome
