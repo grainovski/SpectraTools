@@ -688,6 +688,9 @@ def test_help_says_what_the_program_does():
     import help_content
 
     howto = _plain(help_content.build_howto_html())
+    # The clickable Contents list repeats every guide title before the guides
+    # themselves; slice from the "Step-by-step guides" heading, not the list.
+    howto = howto[howto.rindex("Step-by-step guides"):]
     kb = _plain(help_content.build_knowledge_database_html())
     saving = howto[howto.index("3. Saving a spectrum"):howto.index("4. Calibrating the energy")]
     rebin = howto[howto.index("5. Multiply, Rebin"):howto.index("6. Add and Subtract")]
