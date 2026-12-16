@@ -2955,8 +2955,8 @@ def test_changelog_has_a_7_4_5_section_above_7_4_4():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8") as fh:
         log = fh.read()
-    assert "## [7.4.5] - unreleased" in log
-    new = log.split("## [7.4.5] - unreleased", 1)[1].split("## [7.4.4]", 1)[0]
+    assert "## [7.4.5] - " in log
+    new = log.split("## [7.4.5] - ", 1)[1].split("## [7.4.4]", 1)[0]
     assert log.index("## [7.4.5]") < log.index("## [7.4.4]")
     assert "four or more regions" in new and "turns back" in new
     assert "Contents" in new

@@ -4,13 +4,14 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
-## [7.4.5] - unreleased
+## [7.4.5] - 2026-12-16
 
 Align Spectra to Peak on four or more regions now maps each spectrum by a
 weighted quadratic x' = a + b*x + c*x^2, so a gain that is not linear is
 corrected too. Two or three regions give the 7.4.4 straight line and one
 region the stretch, with results unchanged. The How-to page has a
 clickable Contents list.
+Tests: 3147 (was 3121).
 
 ### Changed
 
