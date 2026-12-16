@@ -2846,7 +2846,7 @@ def test_kb_aligning_spectra_explains_the_straight_line():
 def _as_entities(text):
     """A status-bar string as the Help's HTML source writes it."""
     for char, entity in (("·", "&middot;"), ("²", "&sup2;"), ("χ", "&chi;"),
-                         ("ν", "&nu;")):
+                         ("ν", "&nu;"), ("−", "&minus;")):
         text = text.replace(char, entity)
     return text
 
@@ -2902,7 +2902,7 @@ def test_howto_quotes_a_quadratic_status_as_the_code_computes_it():
 
     source = inspect.getsource(main_window.MainWindow._align_to_regions)
     assert 'text = f"{name} x\' = {_with_error(m.a, m.a_err)} + {_with_error(m.b, m.b_err)}·x"' in source
-    assert 'text += f" + {_with_error(m.c, m.c_err)}·x²"' in source
+    assert 'text += f" {_quadratic_term(m.c, m.c_err)}"' in source
     assert "gain = m.b + 2.0 * m.c * (sum(found) / len(found))" in source
     found = [250.0, 700.0, 1300.0, 1900.0]
     p_ref = [237.29, 698.98, 1312.29, 1922.53]
@@ -2910,8 +2910,12 @@ def test_howto_quotes_a_quadratic_status_as_the_code_computes_it():
     m = sa.quadratic_map(p_ref, err, found, err)
     w = main_window._with_error
     status = (f"run3.txt x' = {w(m.a, m.a_err)} + {w(m.b, m.b_err)}·x"
-              f" + {w(m.c, m.c_err)}·x², χ²/ν {m.chi2_ndf:.2f}")
-    assert status == "run3.txt x' = -19.96(13) + 1.02991(33)·x + -0.00000396(16)·x², χ²/ν 0.98"
+              f" {main_window._quadratic_term(m.c, m.c_err)}, χ²/ν {m.chi2_ndf:.2f}")
+    assert m.c < 0
+    assert f" − {w(abs(m.c), m.c_err)}·x²" in status
+    assert " + -" not in status
+    assert status.startswith("run3.txt x' = -19.96(13) + 1.02991(33)·x − 0.0000039")
+    assert status.endswith("(16)·x², χ²/ν 0.98")
     howto, kb = _align_sections()
     assert _as_entities(status) in howto
     assert "250, 700, 1300 and 1900" in howto

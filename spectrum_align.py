@@ -2,10 +2,12 @@
 several spectra of one detector whose gain has drifted between runs.
 
 A drift is a gain and an offset: it maps the detector channel c to
-a + b*c. Aligning is a re-binning: the content that sat at channel c moves
-to a + b*c. `affine_rebin` does that re-binning; the one-point align is
-the case a = 0 (a pure gain factor g = b about channel 0), which is what
-`stretch` is.
+a + b*c; a gain that is not linear adds a curvature term, a + b*c + d*c**2,
+which `quadratic_map` fits from four regions. Aligning is a re-binning: the
+content that sat at channel c moves to its mapped position. `affine_rebin`
+does that re-binning for the straight line and `poly_rebin` for the
+quadratic; the one-point align is the case a = 0 (a pure gain factor g = b
+about channel 0), which is what `stretch` is.
 
 Why a proportional split. The new bins do not line up with the old ones,
 so each old bin's content has to be shared out among the new bins it

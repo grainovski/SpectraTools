@@ -241,11 +241,21 @@ def _aligned_line_checks(name, factor, lines, shape="straight line"):
     return notes
 
 
-def _with_error(value, error):
-    """`value` with its error when the error is usable, else to 4 decimals."""
+def _with_error(value, error, fallback=".4f"):
+    """`value` with its error when the error is usable, else formatted with
+    `fallback` (4 decimals by default)."""
     if math.isfinite(error) and error > 0:
         return compact(value, error)
-    return f"{value:.4f}"
+    return format(value, fallback)
+
+
+def _quadratic_term(c, c_err):
+    """The c·x² term of the quadratic map's status text, signed as an
+    operator ("+ 0.0000040(16)·x²", "− ..." for c < 0). Without a usable
+    error it keeps 3 significant digits: c is typically ~1e-6, which 4
+    decimals would print as 0.0000 and hide the curvature."""
+    sign = "−" if c < 0 else "+"
+    return f"{sign} {_with_error(abs(c), c_err, '.3g')}·x²"
 
 
 def _spectra_count(n):
@@ -1535,7 +1545,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             notes.extend(line_notes)
             text = f"{name} x' = {_with_error(m.a, m.a_err)} + {_with_error(m.b, m.b_err)}·x"
             if quadratic:
-                text += f" + {_with_error(m.c, m.c_err)}·x²"
+                text += f" {_quadratic_term(m.c, m.c_err)}"
             if len(regions) >= 3:
                 # nan in linear_map's unweighted fallback: said, not hidden.
                 text += (f", χ²/ν {m.chi2_ndf:.2f}" if math.isfinite(m.chi2_ndf)

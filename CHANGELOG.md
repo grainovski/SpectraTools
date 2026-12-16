@@ -22,10 +22,12 @@ clickable Contents list.
   settle), with the same count-conserving split of counts and variance as
   the straight line; counts pushed off either end are reported as before.
   The message gives a, b and c with their errors and the reduced
-  chi-squared with n - 3 degrees of freedom, for example
-  x' = -19.96(13) + 1.02991(33)·x + -0.00000396(16)·x², χ²/ν 0.98
-  (n/a when a centroid has no usable error and the quadratic is fitted
-  unweighted); above 1 it enlarges the errors by its square root, below 1
+  chi-squared with regions - 3 degrees of freedom (n regions, n - 3),
+  for example
+  x' = -19.96(13) + 1.02991(33)·x − 0.00000396(16)·x², χ²/ν 0.98
+  (c is printed with its sign as the operator; n/a when a centroid has no
+  usable error and the quadratic is fitted unweighted, and then c is shown
+  to 3 significant digits instead of 4 decimals); above 1 it enlarges the errors by its square root, below 1
   it never shrinks them. A line more than 2 FWHM from the fitted quadratic
   is pointed out as "... channels off the quadratic through all regions,
   check it." (the spectrum is still aligned).

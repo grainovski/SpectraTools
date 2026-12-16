@@ -620,8 +620,8 @@ map is x' = a + b&middot;x + c&middot;x&sup2;, in detector channels. Four
 is the minimum because three points always lie on a parabola, which would
 leave no &chi;&sup2;/&nu; to judge it by; with four, &nu; = 1. For lines at
 channels 250, 700, 1300 and 1900 of the other spectrum the status bar
-reads, for example, "run3.txt x' = -19.96(13) + 1.02991(33)&middot;x +
--0.00000396(16)&middot;x&sup2;, &chi;&sup2;/&nu; 0.98". Here b is the slope
+reads, for example, "run3.txt x' = -19.96(13) + 1.02991(33)&middot;x &minus;
+0.00000396(16)&middot;x&sup2;, &chi;&sup2;/&nu; 0.98". Here b is the slope
 at channel 0, outside the lines; the gain at channel x is the local slope
 b + 2c&middot;x. The quadratic is fixed by the lines only between the
 outermost regions. Below the lowest and above the highest it is an
@@ -3539,7 +3539,8 @@ rather than 0, a line of energy E ends up off by</p>
 <p style="text-align:center"><code>(g &minus; 1) &middot; <i>o</i> &middot; (1 &minus; E / E<sub>marked</sub>)</code></p>
 <p>channels. With an offset of 20 channels and g = 1.01, a line at twice
 the marked energy is 0.2 channels off. Align on a line near the energies
-you care about, or on two or more regions: the straight line corrects the
+you care about, or on two or more regions: the regions' map (a straight
+line, or the quadratic from four regions) corrects the
 offset as well, and lines between the regions are placed to within the
 errors of a and b, provided the gain is linear. When it is not, four or
 more regions let the quadratic take up the curvature.</p>

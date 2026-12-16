@@ -631,9 +631,27 @@ def test_four_regions_fit_a_quadratic_and_report_c(qapp):
     main_window.align_action.trigger()
     message = _message(main_window)
     assert message.startswith("Aligned 1 spectrum at 4 regions"), message
-    assert re.search(r"x' = .*\(\d+\) \+ .*\(\d+\)·x \+ .*\(\d+\)·x², χ²/ν", message), message
+    assert re.search(r"x' = .*\(\d+\) \+ .*\(\d+\)·x [+−] [\d.]+\(\d+\)·x², χ²/ν", message), message
+    assert "+ -" not in message
     for lo, hi in _quad_regions():
         assert abs(_centroid(other, lo, hi) - _centroid(active, lo, hi)) < 0.3, (lo, hi)
+
+
+def test_quadratic_term_is_signed_as_an_operator():
+    from main_window import _quadratic_term, _with_error
+    assert _quadratic_term(3.96e-6, 1.6e-7) == f"+ {_with_error(3.96e-6, 1.6e-7)}·x²"
+    assert _quadratic_term(-3.96e-6, 1.6e-7) == f"− {_with_error(3.96e-6, 1.6e-7)}·x²"
+    assert _quadratic_term(-3.96e-6, 1.6e-7).startswith("− 0.0000039")
+    assert "-" not in _quadratic_term(-3.96e-6, 1.6e-7)
+
+
+def test_quadratic_term_without_an_error_keeps_significant_digits():
+    from main_window import _quadratic_term, _with_error
+    for err in (float("nan"), 0.0):
+        assert _quadratic_term(3.0e-6, err) == "+ 3e-06·x²"
+        assert _quadratic_term(-3.96e-6, err) == "− 3.96e-06·x²"
+    # a and b keep their 4 decimals
+    assert _with_error(1.02991, float("nan")) == "1.0299"
 
 
 def test_three_regions_stay_linear(qapp):
