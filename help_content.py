@@ -96,11 +96,14 @@ def _slug(heading_html):
     return re.sub(r"[^a-z0-9]+", "-", text).strip("-") or "section"
 
 
-def _with_contents(page_html):
+def _with_contents(page_html, before=None, back_level="2"):
     """Gives every <h2>/<h3> of a page a unique id and inserts a clickable,
-    nested Contents list before the first <h2 (after the intro),
-    plus a small back-link before each later <h2> and at the end. Built from
-    the page's own headings, so a section added later appears by itself."""
+    nested Contents list before the <h2> whose text is `before` (None: the
+    first <h2>, after the intro), plus a small back-link before each later
+    heading of level `back_level` ("2" or "3"; the first such heading from
+    the list onwards has none) and at the end. Nothing before the list gets
+    a back-link. Built from the page's own headings, so a section added
+    later appears by itself."""
     used = {"contents"}
     entries = []
 
@@ -137,10 +140,19 @@ def _with_contents(page_html):
         + "\n</ul>\n</div>\n"
     )
     up = '<p class="toc-up"><a href="#contents">&uarr; Contents</a></p>\n'
-    first = out.index("<h2 ")
-    parts = re.split(r"(?=<h2 id=)", out[first:])
-    # parts[0] is the whole of the first section's start; back-link before the rest
-    body = "".join((up if i else "") + p for i, p in enumerate(parts))
+    if before is None:
+        first = out.index("<h2 ")
+    else:
+        m = re.search(rf'<h2 id="[^"]*">{re.escape(before)}</h2>', out)
+        if m is None:
+            raise ValueError(f"no <h2> {before!r} to put the contents before")
+        first = m.start()
+    parts = re.split(rf"(?=<h{back_level} id=)", out[first:])
+    # parts[0] runs up to the first heading of back_level (for the default,
+    # the anchor <h2> itself); back-link before each later one
+    # for h3 the anchor h2 is parts[0] and the first h3 is parts[1]: no link on either
+    skip = 0 if back_level == "2" else 1
+    body = "".join((up if i > skip else "") + p for i, p in enumerate(parts))
     return out[:first] + toc + body.rstrip("\n") + "\n" + up
 
 
@@ -1829,7 +1841,10 @@ saved -- not the measured points or the Monte Carlo behind it -- so a
 loaded efficiency can be applied but not shown as a fit, and bins beyond
 the energies the file covers are zeroed rather than guessed at.</p>
 """
-    return _page("SpectraTools -- HowTo", body)
+    return _page(
+        "SpectraTools -- HowTo",
+        _with_contents(body, before="Step-by-step guides", back_level="3"),
+    )
 
 
 @functools.lru_cache(maxsize=1)

@@ -10,10 +10,19 @@ from PySide6.QtGui import QDesktopServices
 import help_content
 from help_content import (
     build_about_html,
-    build_howto_html,
     build_knowledge_database_html,
     open_help_page,
 )
+
+def build_howto_html():
+    """The How-to page as the older content tests read it: without the
+    Contents list, its back-links and the heading ids (those have their own
+    tests, which call help_content.build_howto_html directly)."""
+    page = help_content.build_howto_html()
+    page = re.sub(r'<div id="contents" class="toc">.*?</div>\n', "", page, flags=re.S)
+    page = page.replace('<p class="toc-up"><a href="#contents">&uarr; Contents</a></p>\n', "")
+    return re.sub(r'<(h[23]) id="[^"]*">', r"<\1>", page)
+
 
 _VOID_ELEMENTS = {"meta", "br", "img", "hr", "link", "input"}
 _BASE64_IMAGE = re.compile(r"data:image/png;base64,[A-Za-z0-9+/=]+")
@@ -1389,7 +1398,6 @@ def test_the_howto_covers_the_efficiency_workflow():
     what happened to "Apply to active spectrum", a button removed in 6.0.11
     after the 6.0.2 target list made it a mislabelled duplicate.
     """
-    from help_content import build_howto_html
 
     html = _flat(build_howto_html())
     assert "Auto MC Efficiency Calibration" in html, (
@@ -1405,7 +1413,6 @@ def test_the_howto_states_the_low_energy_floor():
     user who does not know that has no way to tell it from a detector with
     no low-energy response."""
     from efficiency_apply import ZEROED_BELOW_KEV
-    from help_content import build_howto_html
 
     html = _flat(build_howto_html())
     assert "%g keV" % ZEROED_BELOW_KEV in html, (
@@ -1418,7 +1425,6 @@ def test_the_howto_names_no_control_the_dialog_does_not_have():
     than a list repeated here."""
     import io as _io
 
-    from help_content import build_howto_html
 
     source = _io.open("efficiency_dialog.py", encoding="utf-8").read()
     html = _flat(build_howto_html())
@@ -1435,7 +1441,7 @@ def test_these_checks_would_have_failed_before_the_feature():
     those alone cannot distinguish the new sections from the old ones. This
     pins that the markers above are genuinely new.
     """
-    from help_content import build_howto_html, build_knowledge_database_html
+    from help_content import build_knowledge_database_html
 
     # Present before 6.0.0 -- useless as evidence.
     assert "efficiency" in _flat(build_knowledge_database_html()).lower()
@@ -1480,7 +1486,6 @@ def test_the_howto_distinguishes_clearing_from_toggling_the_calibration():
     words, is worse than describing neither -- the user picks the
     irreversible one expecting the reversible one.
     """
-    from help_content import build_howto_html
 
     html = _flat(build_howto_html())
     assert "Clear Calibration" in html, (
@@ -1749,7 +1754,6 @@ def test_loading_a_saved_calibration_is_documented():
     """A menu entry nobody can find is a feature that did not ship. The
     HowTo must name both routes -- the new Load Efficiency window and the
     calibration dialog reading a saved efficiency -- by their real labels."""
-    from help_content import build_howto_html
 
     howto = _flat(build_howto_html())
     for piece in ("Operations &gt; Load Efficiency...",
@@ -1882,7 +1886,6 @@ def test_the_neighbour_handling_is_documented_in_the_words_the_status_bar_uses()
     """The HowTo tells the user what the status bar will say; the two must
     not drift apart."""
     from auto_calibrate import RefitOutcome
-    from help_content import build_howto_html
 
     howto = _flat(build_howto_html())
     assert "A line's point counts that line, not its neighbours" in howto
@@ -1900,7 +1903,7 @@ def test_the_split_of_a_shared_peak_is_documented_for_both_routes():
     must state the rule as the code applies it -- one fitted width, the
     nearest peak, a line no peak has been given."""
     from caleneff_export import SHARED_PEAK_FWHM
-    from help_content import build_howto_html, build_knowledge_database_html
+    from help_content import build_knowledge_database_html
 
     howto = _flat(build_howto_html())
     manual = howto[howto.find("<h3>11. Calibrating from fitted peaks</h3>"):
@@ -2916,6 +2919,59 @@ def test_slug_has_no_markup_and_ids_clash_gets_suffix():
     assert 'id="a-b"' in out and 'id="a-b-2"' in out
 
 
-def test_howto_and_about_pages_have_no_contents_block():
-    assert 'id="contents"' not in build_howto_html()
+def _howto_headings():
+    c = _HeadingCollector()
+    c.feed(help_content.build_howto_html())
+    return c
+
+
+def test_howto_contents_sits_after_the_shortcut_tables():
+    page = help_content.build_howto_html()
+    assert page.count('id="contents"') == 1
+    contents = page.index('id="contents"')
+    assert page.rindex('<h3 id="help-menu">', 0, contents) < contents
+    assert contents < page.index('<h2 id="step-by-step-guides"')
+    # nothing but the Help menu table between its heading and the contents
+    between = page[page.index('<h3 id="help-menu">'):contents]
+    assert "<h2" not in between and "<h3 id=" not in between.split("</h3>", 1)[1]
+
+
+def test_howto_contents_links_every_heading_and_every_anchor_resolves():
+    c = _howto_headings()
+    assert not c.heading_missing
+    assert len(c.heading_ids["h2"]) == 2
+    guides = [i for i in c.heading_ids["h3"] if re.match(r"\d+-", i)]
+    assert len(guides) == 17
+    headings = set(c.heading_ids["h2"]) | set(c.heading_ids["h3"])
+    assert set(c.toc_hrefs) - {"contents"} == headings
+    assert set(c.hrefs) <= set(c.all_ids)
+    assert len(c.all_ids) == len(set(c.all_ids))
+    assert c.first_toc_text == "Keyboard shortcuts"
+
+
+def test_howto_each_guide_has_a_back_link():
+    page = help_content.build_howto_html()
+    up = '<p class="toc-up"><a href="#contents">&uarr; Contents</a></p>\n'
+    guide_ids = re.findall(r'<h3 id="(\d+-[^"]*)"', page)
+    assert len(guide_ids) == 17
+    for gid in guide_ids[1:]:
+        assert page.count(up + f'<h3 id="{gid}">') == 1, gid
+    # none before guide 1, none in the shortcut section; 16 in between + 1 at the end
+    assert page.count(up) == 17
+    assert page.rstrip().endswith("</html>")
+    assert page.rindex(up) > page.index(f'<h3 id="{guide_ids[-1]}">')
+    assert page.index(up) > page.index('<h2 id="step-by-step-guides"')
+
+
+def test_kb_page_unchanged_by_the_before_option():
+    body_h = "<h1>T</h1><p>x</p><h2>A</h2><h3>B</h3><h2>C</h2>"
+    assert help_content._with_contents(body_h) == help_content._with_contents(
+        body_h, before=None, back_level="2"
+    )
+    out = help_content._with_contents(body_h)
+    assert out.count('<p class="toc-up"') == 3  # under the list, before C, at the end
+    assert out.index('id="contents"') < out.index('<h2 id="a">')
+
+
+def test_about_page_has_no_contents_block():
     assert 'id="contents"' not in build_about_html()
