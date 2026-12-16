@@ -85,6 +85,12 @@ def to_record(result):
         {field: _clean(getattr(peak, field, None)) for field in _PEAK_FIELDS}
         for peak in result.peaks
     ]
+    # Context peaks (7.4.6) carry the flag, written only when True and added
+    # without a schema change: a file without it has no context peaks, and an
+    # older build reading a newer file ignores the key.
+    for entry, peak in zip(record["peaks"], result.peaks):
+        if getattr(peak, "context", False):
+            entry["context"] = True
     # The background error model travels too, so a restored fit can redraw
     # its uncertainty band without the spectrum it came from.
     record["background_anchors"] = [
@@ -136,7 +142,7 @@ def save(path, results, spectrum_path, axis=None):
 
 def _from_record_v1(record):
     peaks = [
-        PeakResult(**{
+        PeakResult(context=bool(peak.get("context", False)), **{
             field: _restore_float(peak.get(field, 0.0)) for field in _PEAK_FIELDS
         })
         for peak in record.get("peaks", [])

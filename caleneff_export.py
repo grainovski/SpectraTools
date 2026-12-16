@@ -128,12 +128,15 @@ def committed_peaks(fits, energy_of):
     """(peaks, energies) for share_blended_areas, from fit results: every
     peak of every fit, in order, with the area error an efficiency point
     carries (efficiency_area_error). `energy_of` maps id(peak) to the
-    energy that peak was given; any other peak gets None. Results without
+    energy that peak was given; any other peak gets None. Context peaks
+    (PeakResult.context) are left out. Results without
     peaks -- integrations -- contribute nothing.
     """
     peaks, energies = [], []
     for result in fits:
         for peak in getattr(result, "peaks", None) or []:
+            if getattr(peak, "context", False):
+                continue
             peaks.append((peak.position, peak.position_err or 0.0, peak.fwhm, peak.area,
                           efficiency_area_error(peak.area_err,
                                                 getattr(result, "reduced_chi2", None))))

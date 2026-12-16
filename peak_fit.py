@@ -337,6 +337,11 @@ class PeakResult:
     sigma_err: float = 0.0
     full_area: float = 0.0
     full_area_err: float = 0.0
+    # True for a neighbour fitted only so the line it sits beside is not
+    # biased by it (a local refit's group neighbours). It is shown and
+    # saved, but is not a result of its own: committed_peaks leaves it out
+    # of efficiency points and calibration.
+    context: bool = False
 
 
 @dataclass
