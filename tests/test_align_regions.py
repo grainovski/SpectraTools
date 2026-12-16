@@ -598,3 +598,129 @@ def test_two_lines_note_in_a_region_says_check_it_only(qapp, monkeypatch):
             in message), message
     assert "other.txt, region 1: two lines in the search window, check it." in message
     assert "mark a region" not in message
+
+
+# --- Align Spectra to four or more regions (the quadratic map) ------------
+
+_QA, _QB, _QC = 10.0, 0.99, 3e-6
+_QUAD_LINES = (300.0, 800.0, 1300.0, 1800.0)
+
+
+def _quad_drifted(centroids, a=_QA, b=_QB, c=_QC):
+    """Where the other spectrum has the active lines: the positive root x
+    of a + b*x + c*x**2 = centroid."""
+    return [(-b + np.sqrt(b * b + 4.0 * c * (p - a))) / (2.0 * c) for p in centroids]
+
+
+def _quad_pair(lines=_QUAD_LINES, other_lines=None):
+    main_window = MainWindow()
+    _spectrum(main_window, "active.txt", _lines(lines, seed=1), active=True)
+    other_lines = _quad_drifted(lines) if other_lines is None else other_lines
+    other = _spectrum(main_window, "other.txt", _lines(other_lines, seed=2))
+    return main_window, other
+
+
+def _quad_regions(lines=_QUAD_LINES):
+    return [(c - 40.0, c + 40.0) for c in lines]
+
+
+def test_four_regions_fit_a_quadratic_and_report_c(qapp):
+    main_window, other = _quad_pair()
+    active = main_window.spectra[0]
+    _store(main_window, _quad_regions())
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert message.startswith("Aligned 1 spectrum at 4 regions"), message
+    assert re.search(r"x' = .*\(\d+\) \+ .*\(\d+\)·x \+ .*\(\d+\)·x², χ²/ν", message), message
+    for lo, hi in _quad_regions():
+        assert abs(_centroid(other, lo, hi) - _centroid(active, lo, hi)) < 0.3, (lo, hi)
+
+
+def test_three_regions_stay_linear(qapp):
+    lines = (400.0, 1000.0, 1600.0)
+    main_window, _, _ = _pair(lines=lines)
+    _store(main_window, [(c - 40.0, c + 25.0) for c in lines])
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert message.startswith("Aligned 1 spectrum at 3 regions"), message
+    assert "x²" not in message
+    assert "χ²/ν" in message
+
+
+def test_quadratic_that_turns_back_skips_that_spectrum(qapp, monkeypatch):
+    import dataclasses
+    import main_window as mw_module
+    real = mw_module.quadratic_map
+    calls = []
+
+    def patched(*args):
+        calls.append(1)
+        result = real(*args)
+        if len(calls) == 1:
+            # a + b*x + c*x**2 with c = -1e-3 falls from channel ~500 on.
+            return dataclasses.replace(result, c=-1e-3)
+        return result
+
+    monkeypatch.setattr(mw_module, "quadratic_map", patched)
+    main_window, other = _quad_pair()
+    third = _spectrum(main_window, "third.txt", _lines(_quad_drifted(_QUAD_LINES), seed=3))
+    before = other.data.copy()
+    _store(main_window, _quad_regions())
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    skipped = message.split("Skipped:")[1]
+    assert "other.txt (" in skipped and "turns back" in skipped, message
+    assert np.array_equal(other.data, before)
+    assert "third.txt x' = " in message.split("Skipped:")[0]
+
+
+def test_four_regions_far_line_note_uses_the_quadratic_residual(qapp):
+    main_window, _ = _quad_pair()
+    _store(main_window, _quad_regions())
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert message.startswith("Aligned 1 spectrum at 4 regions"), message
+    assert "off the straight line" not in message
+    assert "channels from the expected position" not in message
+
+    lines = list(_quad_drifted(_QUAD_LINES))
+    lines[2] += 10.0 * 3.0 * 2.3548    # region 3, ten FWHM off
+    main_window, _ = _quad_pair(other_lines=lines)
+    _store(main_window, [(c - 120.0, c + 120.0) for c in _QUAD_LINES])
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert message.startswith("Aligned 1 spectrum at 4 regions"), message
+    assert re.search(r"other\.txt: region 3 is [\d.]+ channels off", message), message
+
+
+def test_undo_after_quadratic_align_restores_everything(qapp):
+    main_window, other = _quad_pair()
+    other.fits = [type("_FakeFit", (), {"visible": False})()]
+    before = (other.data.copy(), other.variance, list(other.fits),
+              getattr(other, "variance_floor", 1.0))
+    _store(main_window, _quad_regions())
+    main_window.align_action.trigger()
+    assert not np.array_equal(other.data, before[0])
+    assert other.fits == []
+    main_window.undo_alignment_action.trigger()
+    assert np.array_equal(other.data, before[0])
+    assert other.variance is before[1]
+    assert other.fits == before[2]
+    assert other.variance_floor == before[3]
+    assert _message(main_window) == "Alignment undone for 1 spectrum."
+
+
+def test_four_regions_coarse_other_axis_map_in_channels(qapp):
+    coarse = ChannelAxis(1.0, 2.0)
+    main_window = MainWindow()
+    active = _spectrum(main_window, "active.txt", _lines(_QUAD_LINES, seed=1), active=True)
+    bins = [to_index(coarse, c) for c in _quad_drifted(_QUAD_LINES)]
+    other = _spectrum(main_window, "other.txt",
+                      _lines(bins, seed=2, n=1100, sigma=1.5), axis=coarse)
+    _store(main_window, _quad_regions())
+    main_window.align_action.trigger()
+    message = _message(main_window)
+    assert message.startswith("Aligned 1 spectrum at 4 regions"), message
+    for lo, hi in _quad_regions():
+        got = to_channel(coarse, _centroid(other, to_index(coarse, lo), to_index(coarse, hi)))
+        assert abs(got - _centroid(active, lo, hi)) < 0.5, (lo, hi, got)

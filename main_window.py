@@ -72,7 +72,8 @@ from spectrum import (
 )
 from spectrum_align import (
     SEARCH_HALF_WIDTH_FWHM, AlignError, affine_floor, affine_rebin, find_line,
-    gain_factor_with_error, linear_map, stretch, stretched_floor,
+    gain_factor_with_error, linear_map, poly_floor, poly_rebin, quadratic_map,
+    stretch, stretched_floor,
 )
 from spectrum_operations import (
     add, combined_floor, combined_variance, multiply, normalize_factors, rebin, rebinned_variance,
@@ -182,12 +183,18 @@ ALIGN_FACTOR_BAND = (0.8, 1.25)
 #: determined.
 ALIGN_MIN_REGION_SEPARATION_FWHM = 5.0
 
+#: From this many regions Ctrl+J fits x' = a + b*x + c*x**2; with fewer it
+#: fits the straight line (a quadratic needs a fourth point to have a
+#: chi-squared).
+ALIGN_QUADRATIC_MIN_REGIONS = 4
+
 
 def _aligned_line_checks(name, factor, lines):
     """The checks a spectrum passes before it is aligned, the same for the
     one-region stretch and the straight-line map.
 
-    `factor` is the gain: g of the stretch, or b of the map x' = a + b*x.
+    `factor` is the gain: g of the stretch, b of the map x' = a + b*x, or
+    the local slope b + 2*c*x of the quadratic in the middle of the lines.
     `lines` holds one (label, fwhm, ref_fwhm, found, expected, others) per
     region, in detector channels: the line's FWHM and the active line's,
     where it was found and where the active line is, and how many other
@@ -926,7 +933,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         self.align_action.setToolTip(
             "Align every other visible spectrum to the active one: stretch to "
             "one marked line, or map gain and offset (a + b·x) through two or "
-            "more regions (Ctrl+K)")
+            "three regions, or a + b·x + c·x² through four or more (Ctrl+K)")
         self.align_action.setEnabled(False)
         self.align_action.triggered.connect(self._align_spectra)
         self.operations_menu.addAction(self.align_action)
@@ -1426,7 +1433,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         every spectrum, with its own background; every other visible
         spectrum is re-binned by the weighted straight line x' = a + b*x
         (spectrum_align.linear_map) that takes its lines onto the active
-        spectrum's. A spectrum is aligned only if every region's line is
+        spectrum's (from ALIGN_QUADRATIC_MIN_REGIONS regions the weighted
+        parabola x' = a + b*x + c*x**2, spectrum_align.quadratic_map). A
+        spectrum is aligned only if every region's line is
         found in it and passes the checks; else it is skipped and named."""
         show = self.fit_controller._show_status_message
         ref_axis = axis_of(active)
@@ -1472,6 +1481,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         p_ref = [r[0] for r in refs]
         err_ref = [r[1] for r in refs]
 
+        quadratic = len(regions) >= ALIGN_QUADRATIC_MIN_REGIONS
         maps, skipped, lost_notes, undo = [], [], [], []
         for s in visible:
             if s is active:
@@ -1493,29 +1503,48 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                     except AlignError as exc:
                         raise AlignError(f"region {k}: {exc}") from None
                 found = [to_channel(axis, line.centroid) for line in lines]
-                m = linear_map(p_ref, err_ref, found,
-                               [width_to_channel(axis, line.centroid_err) for line in lines])
-                line_notes = _aligned_line_checks(name, m.b, [
+                found_err = [width_to_channel(axis, line.centroid_err) for line in lines]
+                if quadratic:
+                    m = quadratic_map(p_ref, err_ref, found, found_err)
+                    coeffs = (m.a, m.b, m.c)
+                    # First: a map that turns back is named as such, not
+                    # by the gain it happens to have in the middle.
+                    new_data, new_variance, lost = poly_rebin(
+                        s.data, s.variance, axis, coeffs)
+                    # The gain the widths and the band are judged by: the
+                    # local slope, since b alone is the slope at channel 0.
+                    gain = m.b + 2.0 * m.c * (sum(found) / len(found))
+                else:
+                    m = linear_map(p_ref, err_ref, found, found_err)
+                    coeffs = (m.a, m.b)
+                    gain = m.b
+                line_notes = _aligned_line_checks(name, gain, [
                     # Its residual from the map, which is zero with two
                     # regions: two points always lie on a straight line.
                     (f"region {k}", width_to_channel(axis, line.fwhm), ref[2],
-                     m.a + m.b * p, ref[0], line.others)
+                     sum(co * p ** i for i, co in enumerate(coeffs)), ref[0], line.others)
                     for k, (line, p, ref) in enumerate(zip(lines, found, refs), start=1)])
-                new_data, new_variance, lost = affine_rebin(s.data, s.variance, axis, m.a, m.b)
+                if not quadratic:
+                    new_data, new_variance, lost = affine_rebin(
+                        s.data, s.variance, axis, m.a, m.b)
             except AlignError as exc:
                 skipped.append(f"{name} ({exc})")
                 continue
             notes.extend(line_notes)
             text = f"{name} x' = {_with_error(m.a, m.a_err)} + {_with_error(m.b, m.b_err)}·x"
+            if quadratic:
+                text += f" + {_with_error(m.c, m.c_err)}·x²"
             if len(regions) >= 3:
                 # nan in linear_map's unweighted fallback: said, not hidden.
                 text += (f", χ²/ν {m.chi2_ndf:.2f}" if math.isfinite(m.chi2_ndf)
                          else ", χ²/ν n/a")
             maps.append(text)
-            if abs(m.b - 1.0) <= 1e-9 and abs(m.a) <= 1e-9:
+            if (abs(m.b - 1.0) <= 1e-9 and abs(m.a) <= 1e-9
+                    and (not quadratic or abs(m.c) <= 1e-12)):
                 continue
             undo.append((s, new_data, s.data, s.variance, s.fits, floor, new_variance,
-                         affine_floor(floor, axis, m.a, m.b)))
+                         poly_floor(floor, axis, coeffs) if quadratic
+                         else affine_floor(floor, axis, m.a, m.b)))
             self._note_alignment_loss(s, name, lost, lost_notes)
 
         where = "channels " + ", ".join(f"{p:.2f}" for p in p_ref)
