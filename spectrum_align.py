@@ -427,3 +427,108 @@ def linear_map(p_ref, err_ref, p, err):
     b_err = math.sqrt(cov[1, 1]) / scale if cov[1, 1] >= 0 else math.nan
     return LinearMap(a=a, b=float(b), a_err=a_err, b_err=b_err,
                      cov_ab=float(cov[0, 1] / scale), chi2_ndf=chi2_ndf)
+
+
+@dataclass(frozen=True)
+class QuadraticMap:
+    """x_ref = a + b*x + c*x**2 in detector channels with its errors; `cov`
+    is the 3x3 covariance (order a, b, c) as a tuple of tuples."""
+    a: float
+    b: float
+    c: float
+    a_err: float
+    b_err: float
+    c_err: float
+    cov: tuple
+    chi2_ndf: float
+
+
+def _poly_fit(t, y, var, degree):
+    """(coefficients, covariance) of y = sum c_k t**k with variances `var`
+    (None: unweighted, covariance unscaled)."""
+    design = np.vander(t, degree + 1, increasing=True)
+    w = np.ones_like(t) if var is None else 1.0 / var
+    gram = design.T @ (design * w[:, None])
+    cov = np.linalg.inv(gram)
+    return cov @ (design.T @ (w * y)), cov
+
+
+def quadratic_map(p_ref, err_ref, p, err):
+    """The parabola x_ref = a + b*x + c*x**2 taking channels `p` onto the
+    reference's `p_ref`, fitted to n >= 4 pairs of line positions.
+
+    Each pair's variance is err_ref**2 + (b + 2*c*x)**2 * err**2 (the local
+    slope carries the channel error across); the coefficients are iterated
+    from an unweighted start until they settle (<= 20 passes), then refitted
+    at the final weights. The covariance is the absolute (X^T W X)^-1,
+    multiplied by max(1, chi2/(n-3)) -- inflate-only, as `linear_map`.
+    Solved in scaled channels for conditioning and converted back to channel
+    units. A nan or negative error, or a pair with no variance at all, falls
+    back to the unweighted fit with the residual-scaled covariance and
+    chi2_ndf nan. Whether the map is monotonic is the caller's check."""
+    try:
+        xr = np.asarray(p_ref, dtype=float).ravel()
+        er = np.asarray(err_ref, dtype=float).ravel()
+        x = np.asarray(p, dtype=float).ravel()
+        ex = np.asarray(err, dtype=float).ravel()
+    except (TypeError, ValueError):
+        raise AlignError("line positions must be numbers")
+    n = x.size
+    if not (xr.size == er.size == x.size == ex.size):
+        raise AlignError("position and error lists differ in length")
+    if n < 4:
+        raise AlignError("a quadratic map needs at least four lines")
+    if not (np.all(np.isfinite(x)) and np.all(np.isfinite(xr))):
+        raise AlignError("line positions must be finite")
+    if np.unique(x).size < 3:
+        raise AlignError("a quadratic map needs lines at three different channels")
+
+    scale = float(np.max(np.abs(x))) or 1.0
+    t = x / scale
+    coef, cov = _poly_fit(t, xr, None, 2)
+    if not np.all(np.isfinite(coef)):
+        raise AlignError("quadratic fit is singular")
+
+    def slope(c):
+        return (c[1] + 2.0 * c[2] * t) / scale   # dx_ref/dx at each line
+
+    usable = (np.all(np.isfinite(er)) and np.all(np.isfinite(ex))
+              and np.all(er >= 0.0) and np.all(ex >= 0.0))
+    var = None
+    if usable:
+        # Not converging in 20 passes is benign: the final refit below is
+        # still a valid weighted fit.
+        for _ in range(20):
+            var = er ** 2 + slope(coef) ** 2 * ex ** 2
+            if not np.all(var > 0.0):
+                usable = False
+                break
+            new_coef, cov = _poly_fit(t, xr, var, 2)
+            settled = np.all(np.abs(new_coef - coef)
+                             <= 1e-10 * np.maximum(np.abs(new_coef), 1e-300))
+            coef = new_coef
+            if settled:
+                break
+        if usable:
+            var = er ** 2 + slope(coef) ** 2 * ex ** 2   # weights at the final fit
+            coef, cov = _poly_fit(t, xr, var, 2)
+    resid = xr - (coef[0] + coef[1] * t + coef[2] * t ** 2)
+    ndf = n - 3
+    if usable:
+        chi2_ndf = float(np.sum(resid ** 2 / var) / ndf)
+        cov = cov * max(1.0, chi2_ndf)
+    else:
+        chi2_ndf = math.nan
+        _, cov = _poly_fit(t, xr, None, 2)
+        cov = cov * float(np.sum(resid ** 2) / ndf)
+    # t = x/scale: b = c1/scale, c = c2/scale**2
+    d = np.array([1.0, 1.0 / scale, 1.0 / scale ** 2])
+    cov = cov * np.outer(d, d)
+    errs = [math.sqrt(cov[i, i]) if cov[i, i] >= 0 else math.nan
+            for i in range(3)]
+    return QuadraticMap(
+        a=float(coef[0]), b=float(coef[1] / scale),
+        c=float(coef[2] / scale ** 2),
+        a_err=errs[0], b_err=errs[1], c_err=errs[2],
+        cov=tuple(tuple(float(v) for v in row) for row in cov),
+        chi2_ndf=chi2_ndf)

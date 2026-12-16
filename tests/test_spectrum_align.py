@@ -8,7 +8,7 @@ import pytest
 
 from channel_axis import ChannelAxis
 from spectrum_align import (AlignError, affine_rebin, find_line, gain_factor,
-                            linear_map, stretch)
+                            linear_map, quadratic_map, stretch)
 
 
 def test_stretch_by_one_is_identity():
@@ -404,3 +404,48 @@ def test_poly_rebin_variance_split_linearly_and_floor_regridded():
     fl = poly_floor(np.full(500, 3.0), None, co)
     assert np.allclose(fl[5:-5], 3.0)
     assert poly_floor(2.0, None, co) == 2.0
+
+
+def test_quadratic_map_recovers_known_coefficients():
+    p = np.array([200., 700., 1300., 1900.])
+    r = 3.0 + 0.995 * p + 2e-6 * p ** 2
+    m = quadratic_map(r, np.full(4, 0.05), p, np.full(4, 0.05))
+    assert m.a == pytest.approx(3.0, rel=1e-6)
+    assert m.b == pytest.approx(0.995, rel=1e-6)
+    assert m.c == pytest.approx(2e-6, rel=1e-6)
+    assert m.chi2_ndf == pytest.approx(0.0, abs=1e-9)
+    assert len(m.cov) == 3 and all(len(row) == 3 for row in m.cov)
+    assert m.cov[2][2] == pytest.approx(m.c_err ** 2)
+
+
+def test_quadratic_map_on_straight_line_gives_c_near_zero():
+    rng = np.random.default_rng(7)
+    p = np.array([150., 500., 900., 1400., 1800., 2300.])
+    r = 1.0 + 1.001 * p + rng.normal(0.0, 0.1, p.size)
+    m = quadratic_map(r, np.full(6, 0.1), p, np.full(6, 0.1))
+    assert abs(m.c) < 3 * m.c_err
+
+
+def test_quadratic_map_pulls_are_about_one():
+    rng = np.random.default_rng(11)
+    p = np.array([200., 600., 1000., 1500., 1900., 2400.])
+    c_true = 2e-6
+    pulls = []
+    for _ in range(400):
+        r = 3.0 + 0.995 * p + c_true * p ** 2 + rng.normal(0.0, 0.1, p.size)
+        m = quadratic_map(r, np.full(6, 0.1), p, np.zeros(6))
+        pulls.append((m.c - c_true) / m.c_err)
+    assert 0.8 < np.std(pulls) < 1.25
+
+
+def test_quadratic_map_needs_four_lines():
+    with pytest.raises(AlignError, match="at least four lines"):
+        quadratic_map([1., 2., 3.], [.1] * 3, [1., 2., 3.5], [.1] * 3)
+
+
+def test_quadratic_map_nan_errors_fall_back_unweighted():
+    p = np.array([200., 700., 1300., 1900.])
+    r = 3.0 + 0.995 * p + 2e-6 * p ** 2 + np.array([0.1, -0.1, 0.1, -0.1])
+    m = quadratic_map(r, [0.1, np.nan, 0.1, 0.1], p, np.full(4, 0.1))
+    assert np.isnan(m.chi2_ndf)
+    assert np.isfinite([m.a_err, m.b_err, m.c_err]).all()
