@@ -160,7 +160,7 @@ WEAK_NEIGHBOUR_FRACTION = 0.05
 #: -11 %, -14 %). Here a neighbour near the window is fitted with the line
 #: instead of being avoided, so the window can stay this close. The width
 #: is the found one, read off a smoothed copy and wider than the fitted
-#: width (1.5-2x on HPGe), so 2.5 found widths is well clear of the peak's
+#: width (about 1.8x on HPGe), so 2.5 found widths is well clear of the peak's
 #: own tail; any farther and a curved continuum is misjudged again.
 LOCAL_BG_INNER_FWHM = 2.5
 
@@ -716,9 +716,17 @@ def valley_regions(peak, counts, found, variance=None, variance_floor=1.0):
     outside the fit region, so no data there could fix it, and its tail
     at the valley is left to the floating background.
 
+    Only channels whose window would hold no zeroed channel (an
+    efficiency correction's, as _holds_zeroed sees it) are candidates: a
+    zeroed channel, and the smoothed channels it drags down beside it,
+    never count as the lowest point. A valley window must keep 1.0
+    found width of `peak` clear of both peaks' channels: nearer than that
+    it is on a flank, not in a valley.
+
     None when a side has neither a valley nor room for the plain window
-    (no channel between the two peaks, or the window leaves the spectrum
-    or holds a zeroed channel).
+    (no channel between the two peaks, a valley too narrow for a window
+    clear of both peaks, or the window leaves the spectrum or holds a
+    zeroed channel).
     """
     counts = np.asarray(counts, dtype=float)
     n = counts.size
@@ -736,10 +744,14 @@ def valley_regions(peak, counts, found, variance=None, variance_floor=1.0):
             a, b = sorted((peak.channel, nearest.channel))
             first, last = int(np.floor(a)) + 1, int(np.ceil(b)) - 1
             first, last = max(first, 0), min(last, n - 1)
-            if first > last:
+            candidates = [i for i in range(first, last + 1)
+                          if not _holds_zeroed(variance, variance_floor, i - half, i + half)]
+            if not candidates:
                 return None
-            lowest = first + int(np.argmin(smooth[first:last + 1]))
+            lowest = min(candidates, key=lambda i: smooth[i])
             window = (lowest - half, lowest + half)
+            if window[0] < a + peak.fwhm or window[1] > b - peak.fwhm:
+                return None
         if not _window_usable(window, n, variance, variance_floor):
             return None
         windows[side] = window

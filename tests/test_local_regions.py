@@ -33,15 +33,14 @@ def _flat(n=2000, level=100.0):
     return np.full(n, level)
 
 
-def _poisson_spectrum(lines, n=2000, level=100.0, seed=3):
-    """Flat continuum plus Gaussians (centre, amplitude, fwhm), with
-    Poisson noise."""
+def _clean_spectrum(lines, n=2000, level=100.0):
+    """Flat continuum plus Gaussians (centre, amplitude, fwhm)."""
     x = np.arange(n, dtype=float)
     clean = np.full(n, level)
     for centre, amplitude, fwhm in lines:
         sigma = fwhm / 2.3548
         clean = clean + amplitude * np.exp(-((x - centre) ** 2) / (2 * sigma * sigma))
-    return np.random.default_rng(seed).poisson(clean).astype(float)
+    return clean
 
 
 # --- group_regions -------------------------------------------------------
@@ -127,15 +126,24 @@ def test_zeroed_channel_in_window_gives_no_group():
 
 
 def test_valley_windows_sit_at_the_minima():
-    true_fwhm = 6.0
-    counts = _poisson_spectrum([(950.0, 4000.0, true_fwhm), (1000.0, 3000.0, true_fwhm),
-                                (1050.0, 4000.0, true_fwhm)])
+    """Three equal lines 40 channels apart, 4 found widths, noise-free:
+    the valleys are at the true midpoints 980 and 1020.
+
+    Not 5 widths: there the floor between the lines is flat to 1e-8 of
+    the peak height, so its lowest smoothed channel is set by the
+    Savitzky-Golay filter's undershoot beside each peak (about 1.9 widths
+    out, 969 for lines at 950 and 1000), or on Poisson counts by the
+    noise -- not by the valley. At 4 widths the overlapping tails set it."""
+    counts = _clean_spectrum([(960.0, 4000.0, 10.0), (1000.0, 4000.0, 10.0),
+                              (1040.0, 4000.0, 10.0)])
     found = search(counts)
     target = min(found, key=lambda p: abs(p.channel - 1000.0))
     neighbours = sorted((p for p in found if p is not target),
                         key=lambda p: abs(p.channel - target.channel))[:2]
     assert sorted(abs(p.channel - target.channel) for p in neighbours) == \
-        pytest.approx([50.0, 50.0], abs=2.0)
+        pytest.approx([40.0, 40.0], abs=1.0)
+    for p in [target] + neighbours:
+        assert 40.0 / p.fwhm == pytest.approx(4.0, abs=0.3)
     local = valley_regions(target, counts, found)
     assert local.kind == "valley"
     assert local.group == [target]
@@ -146,6 +154,7 @@ def test_valley_windows_sit_at_the_minima():
         between = np.arange(int(a) + 1, int(np.ceil(b)))
         lowest = between[np.argmin(smooth[between])]
         assert abs(0.5 * (window[0] + window[1]) - lowest) <= 1.0
+        assert abs(0.5 * (window[0] + window[1]) - 0.5 * (a + b)) <= 2.0
         assert window[1] - window[0] == pytest.approx(VALLEY_WINDOW_FWHM * target.fwhm)
     assert local.fit_region == (local.bg_left[0], local.bg_right[1])
 
@@ -161,6 +170,39 @@ def test_valley_side_without_a_neighbour_takes_the_plain_window():
     assert 0.5 * (local.bg_right[0] + local.bg_right[1]) == pytest.approx(1025.0, abs=1.0)
     assert local.bg_right[1] - local.bg_right[0] == pytest.approx(F)
     assert local.group == [target]
+
+
+def test_a_valley_too_narrow_to_clear_both_peaks_gives_none():
+    """Two equal lines 1.5 found widths apart: any 1-width window between
+    them reaches within a width of one of them -- a flank, not a valley."""
+    counts = _clean_spectrum([(1000.0, 4000.0, 10.0), (1015.0, 4000.0, 10.0)])
+    target, neighbour = _peak(1000.0), _peak(1015.0)
+    assert valley_regions(target, counts, [target, neighbour]) is None
+
+
+def test_a_zeroed_channel_is_never_the_valley_floor():
+    counts = _flat()
+    x = np.arange(counts.size)
+    counts = np.minimum(counts, 80.0 + np.abs(x - 1025.0))  # a shallow V, lowest at 1025
+    counts[1034:1037] = 0.0  # zeroed by the correction: far below the V's floor
+    floor = np.ones(counts.size)
+    floor[1034:1037] = 0.0
+    assert 1001 + np.argmin(_smoothed(counts)[1001:1060]) == 1035  # unmasked, it would win
+    target, neighbour = _peak(1000.0), _peak(1060.0)
+    local = valley_regions(target, counts, [target, neighbour], counts, floor)
+    assert 0.5 * (local.bg_right[0] + local.bg_right[1]) == pytest.approx(1025.0, abs=1.0)
+
+
+def test_the_nearest_peak_ahead_joins_first():
+    """A narrow neighbour just beyond the window, whose own zone does not
+    reach it, and a wider one farther out whose zone does: both join, the
+    nearer first, so no peak inside the fit region is left unmodelled."""
+    target = _peak(1000.0)
+    near = _peak(1045.0, fwhm=2.0, prominence=500.0)   # zone 1042-1048, window ends 1040
+    far = _peak(1050.0, fwhm=10.0, prominence=500.0)   # zone 1035-1065
+    local = group_regions(target, _flat(), [target, far, near])
+    assert local.group == [target, near, far]
+    assert local.bg_right == pytest.approx((1075.0, 1090.0))
 
 
 def test_valley_with_no_room_on_a_side_gives_none():
