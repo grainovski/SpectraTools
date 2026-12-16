@@ -673,7 +673,7 @@ def _parameter_names(n_peaks, link_widths, enable_left_tail, fit_background=Fals
     return names
 
 
-def _unpack_named(values_by_name, n_peaks, link_widths):
+def _unpack_named(values_by_name, n_peaks, link_widths, width_ties=None):
     """Extracts (amplitudes, positions, sigmas, tail_fraction, tail_beta)
     from a {name: value} mapping covering every name _parameter_names()
     would produce for this configuration. `sigmas` is always length
@@ -682,20 +682,30 @@ def _unpack_named(values_by_name, n_peaks, link_widths):
 
     Background coefficients, when present, are read directly by
     _make_model rather than returned here -- every existing caller unpacks
-    exactly five values."""
+    exactly five values.
+
+    `width_ties` ({i: (j, ratio)}, unlinked widths only) makes sigma_i =
+    ratio * sigma_j. A tied sigma_i is not in the mapping at all (it is not
+    a free parameter); the same rule applied to an error mapping gives the
+    tied peak's width error as ratio times peak j's."""
     amplitudes = [values_by_name[f"amp_{i}"] for i in range(n_peaks)]
     positions = [values_by_name[f"pos_{i}"] for i in range(n_peaks)]
     if link_widths:
         sigmas = [values_by_name["sigma"]] * n_peaks
     else:
-        sigmas = [values_by_name[f"sigma_{i}"] for i in range(n_peaks)]
+        width_ties = width_ties or {}
+        sigmas = [
+            width_ties[i][1] * values_by_name[f"sigma_{width_ties[i][0]}"]
+            if i in width_ties else values_by_name[f"sigma_{i}"]
+            for i in range(n_peaks)
+        ]
     tail_fraction = values_by_name.get("tail_fraction")
     tail_beta = values_by_name.get("tail_beta")
     return amplitudes, positions, sigmas, tail_fraction, tail_beta
 
 
 def _make_model(free_names, fixed_params, n_peaks, link_widths, enable_left_tail,
-                background_reference=None, enable_step=False):
+                background_reference=None, enable_step=False, width_ties=None):
     """The model the optimiser sees: the sum of the peaks, plus a linear
     background when `background_reference` is given.
 
@@ -714,7 +724,7 @@ def _make_model(free_names, fixed_params, n_peaks, link_widths, enable_left_tail
         values_by_name = dict(fixed_params)
         values_by_name.update(zip(free_names, free_values))
         amplitudes, positions, sigmas, tail_fraction, tail_beta = _unpack_named(
-            values_by_name, n_peaks, link_widths
+            values_by_name, n_peaks, link_widths, width_ties
         )
         step_fraction = values_by_name.get("step_fraction")
         result = np.zeros_like(x, dtype=float)
@@ -894,7 +904,8 @@ def _initial_guess(
     return [guess_by_name[name] for name in free_names]
 
 
-def _build_param_damping(free_names, fixed_params, link_widths, sigma_bounds=None):
+def _build_param_damping(free_names, fixed_params, link_widths, sigma_bounds=None,
+                         width_ties=None):
     """Translates the free-parameter name list into _ParamDamping
     metadata for _marquardt_fit, dispatching on each name's prefix --
     the same naming _parameter_names() already establishes as the
@@ -907,7 +918,12 @@ def _build_param_damping(free_names, fixed_params, link_widths, sigma_bounds=Non
             damping.append(_ParamDamping("amp"))
         elif name.startswith("pos_"):
             peak_idx = name.split("_", 1)[1]
-            sigma_name = "sigma" if link_widths else f"sigma_{peak_idx}"
+            if width_ties and int(peak_idx) in width_ties:
+                # A tied peak's step is capped by its source peak's width
+                # (within the tie ratio of its own).
+                sigma_name = f"sigma_{width_ties[int(peak_idx)][0]}"
+            else:
+                sigma_name = "sigma" if link_widths else f"sigma_{peak_idx}"
             if sigma_name in free_index:
                 damping.append(_ParamDamping("pos", sigma_index=free_index[sigma_name]))
             else:
@@ -950,9 +966,18 @@ def fit_peaks(
     link_widths=True, enable_left_tail=False, fixed_params=None,
     initial_guess_overrides=None, variance=None, fit_background=False,
     enable_step=False, model_weights=False, variance_floor=1.0,
+    width_ties=None,
 ):
     """Fits `peak_positions` in `fit_region` on top of the two-region
     background. See the comments below for each option.
+
+    `width_ties` (default None = no ties, exactly the behaviour without it):
+    {i: (j, ratio)} makes peak i's sigma ratio * peak j's, so sigma_i is not
+    a free parameter and peak i's sigma, fwhm and their errors are ratio
+    times peak j's. Needs link_widths=False (a non-empty ties mapping with
+    linked widths raises ValueError); i != j, j itself untied (no chains),
+    ratio > 0, and sigma_i may not also be in `fixed_params`. Lets a weak
+    peak next to a strong one borrow the strong peak's measured width.
 
     `model_weights` (off by default, which is TV's weighting exactly):
     after the ordinary fit, weight each channel by sqrt(max(model, 1)) --
@@ -985,6 +1010,25 @@ def fit_peaks(
     if not peak_positions:
         raise FitError("At least one peak must be marked")
 
+    width_ties = {int(i): (int(j), float(r)) for i, (j, r) in width_ties.items()} \
+        if width_ties else {}
+    if width_ties:
+        if link_widths:
+            raise ValueError("width_ties needs link_widths=False")
+        for i, (j, ratio) in width_ties.items():
+            if not (0 <= i < len(peak_positions) and 0 <= j < len(peak_positions)):
+                raise ValueError(f"width_ties peak index out of range: {i} -> {j}")
+            if i == j:
+                raise ValueError(f"width_ties: peak {i} cannot be tied to itself")
+            if j in width_ties:
+                raise ValueError(
+                    f"width_ties: peak {i} is tied to peak {j}, which is itself tied")
+            if not (math.isfinite(ratio) and ratio > 0.0):
+                raise ValueError(f"width_ties: ratio for peak {i} must be > 0")
+            if f"sigma_{i}" in fixed_params:
+                raise ValueError(
+                    f"width_ties: sigma_{i} is tied and cannot also be fixed")
+
     slope, intercept = compute_background(x, y, left_bg_region, right_bg_region)
 
     lo, hi = fit_region
@@ -1000,7 +1044,9 @@ def fit_peaks(
     unknown_fixed = set(fixed_params) - set(names)
     if unknown_fixed:
         raise FitError(f"Unknown fixed parameter name(s): {sorted(unknown_fixed)}")
-    free_names = [name for name in names if name not in fixed_params]
+    tied_names = {f"sigma_{i}" for i in width_ties}
+    free_names = [name for name in names
+                  if name not in fixed_params and name not in tied_names]
 
     if free_names and x_fit.size < len(free_names):
         raise FitError(
@@ -1092,6 +1138,7 @@ def fit_peaks(
         free_names, fixed_params, n_peaks, link_widths, enable_left_tail,
         enable_step=enable_step,
         background_reference=background_reference,
+        width_ties=width_ties,
     )
 
     if not free_names:
@@ -1131,6 +1178,7 @@ def fit_peaks(
         sigma_upper = max(float(hi - lo), sigma_lower)
         damping = _build_param_damping(
             free_names, fixed_params, link_widths, sigma_bounds=(sigma_lower, sigma_upper),
+            width_ties=width_ties,
         )
 
         def solve(errors, start):
@@ -1328,10 +1376,10 @@ def fit_peaks(
         return _bg_error_model.background_level_error(at)
 
     amplitudes, positions, sigmas, tail_fraction, tail_beta = _unpack_named(
-        values_by_name, n_peaks, link_widths
+        values_by_name, n_peaks, link_widths, width_ties
     )
     amplitude_errs, position_errs, sigma_errs, tail_fraction_err, tail_beta_err = _unpack_named(
-        err_by_name, n_peaks, link_widths
+        err_by_name, n_peaks, link_widths, width_ties
     )
 
     # S3 (audit 7.3.0): on the default path the peaks were fitted to data
@@ -1382,7 +1430,9 @@ def fit_peaks(
         else:
             area, indices, gradient = _area_gradient(
                 amplitude, signed_sigma, r_value, beta_value,
-                _area_param_names(i, link_widths, enable_left_tail), free_names, pcov,
+                _area_param_names(i, link_widths, enable_left_tail, width_ties),
+                free_names, pcov,
+                sigma_ratio=width_ties[i][1] if i in width_ties else 1.0,
             )
             area_err = _error_from_gradient(gradient, indices, pcov, anchor_shifts)
             covariance_err = _error_from_gradient(gradient, indices, pcov)
@@ -1504,7 +1554,7 @@ def fit_peaks(
     # only the uncertainty changes.
     net_area_err = float(_total_area_error(
         values_by_name, n_peaks, link_widths, enable_left_tail, free_names, pcov,
-        anchor_shifts,
+        anchor_shifts, width_ties,
     ))
 
     return FitResult(
@@ -2406,20 +2456,26 @@ def _error_from_gradient(gradient, indices, pcov, anchor_shifts=()):
     return math.sqrt(variance)
 
 
-def _area_gradient(amplitude, sigma, r, beta, area_params, free_names, pcov):
+def _area_gradient(amplitude, sigma, r, beta, area_params, free_names, pcov,
+                   sigma_ratio=1.0):
     """(area, indices, gradient) for one peak: hypermet_area()'s closed form
     at |sigma|, and its gradient over this peak's free, determined
     parameters (see _central_gradient). `sigma` is the fitted parameter
-    AS FITTED, sign included."""
+    AS FITTED, sign included.
+
+    `sigma_ratio` is for a tied width: `sigma` is then ratio * the free
+    source width, and the sigma entry of `area_params` names that source, so
+    the partial is taken with respect to the source (chain rule)."""
     area = float(hypermet_area(amplitude, abs(sigma), r, beta))
-    values = {"amp": amplitude, "sigma": sigma, "r": r, "beta": beta}
+    values = {"amp": amplitude, "sigma": sigma / sigma_ratio, "r": r, "beta": beta}
     kind_of = {name: kind for kind, name in area_params}
     values_by_name = {name: values[kind] for kind, name in area_params}
 
     def area_at(v):
         own = dict(values)
         own.update({kind_of[name]: value for name, value in v.items()})
-        return float(hypermet_area(own["amp"], abs(own["sigma"]), own["r"], own["beta"]))
+        return float(hypermet_area(
+            own["amp"], abs(own["sigma"] * sigma_ratio), own["r"], own["beta"]))
 
     indices, gradient = _central_gradient(
         area_at, values_by_name, [name for _kind, name in area_params], free_names, pcov,
@@ -2466,12 +2522,12 @@ def _area_with_error(amplitude, sigma, r, beta, area_params, free_names, pcov,
 
 
 def _total_area_gradient(values_by_name, n_peaks, link_widths, enable_left_tail,
-                         free_names, pcov):
+                         free_names, pcov, width_ties=None):
     """(indices, gradient) of the SUM of every peak's area over every free,
     determined parameter -- see _total_area_error."""
     def total_at(values):
         amplitudes, _positions, sigmas, r, beta = _unpack_named(
-            values, n_peaks, link_widths
+            values, n_peaks, link_widths, width_ties
         )
         return float(sum(
             hypermet_area(
@@ -2487,7 +2543,7 @@ def _total_area_gradient(values_by_name, n_peaks, link_widths, enable_left_tail,
 
 
 def _total_area_error(values_by_name, n_peaks, link_widths, enable_left_tail,
-                      free_names, pcov, anchor_shifts=()):
+                      free_names, pcov, anchor_shifts=(), width_ties=None):
     """Uncertainty of the SUM of every peak's area, propagated through the
     whole covariance matrix at once:
 
@@ -2539,6 +2595,7 @@ def _total_area_error(values_by_name, n_peaks, link_widths, enable_left_tail,
         return 0.0
     indices, gradient = _total_area_gradient(
         values_by_name, n_peaks, link_widths, enable_left_tail, free_names, pcov,
+        width_ties,
     )
     return _error_from_gradient(gradient, indices, pcov, anchor_shifts)
 
@@ -2584,14 +2641,18 @@ def _anchor_parameter_shifts(model, x_fit, free_values, y_err, pcov, anchors):
     return shifts
 
 
-def _area_param_names(index, link_widths, enable_left_tail):
+def _area_param_names(index, link_widths, enable_left_tail, width_ties=None):
     """(kind, parameter-name) pairs for the parameters a peak's area
     depends on. `kind` is hypermet_area's own argument name, so
     _area_with_error can perturb the right one without re-deriving which
     fitted parameter is which."""
+    if width_ties and index in width_ties:
+        sigma_name = f"sigma_{width_ties[index][0]}"  # the free source width
+    else:
+        sigma_name = "sigma" if link_widths else f"sigma_{index}"
     params = [
         ("amp", f"amp_{index}"),
-        ("sigma", "sigma" if link_widths else f"sigma_{index}"),
+        ("sigma", sigma_name),
     ]
     if enable_left_tail:
         params += [("r", "tail_fraction"), ("beta", "tail_beta")]
