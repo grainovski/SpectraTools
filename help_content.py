@@ -978,8 +978,8 @@ background under the peaks is a <b>floating straight line</b> fitted with
 them. An isolated line gets the same windows. A neighbour is included
 when it is at least 5 % as prominent as the line, at most 3 neighbours
 join, and a neighbour is fitted only so that its counts are not taken for
-the line's: it is drawn and logged with the fit, but it is never exported
-and never becomes an efficiency point. When no group can be built (a crowded stretch with more than 3
+the line's: it is drawn and logged with the fit, an export marks it as context,
+and it never becomes an efficiency point. When no group can be built (a crowded stretch with more than 3
 neighbours, a window off the spectrum or on a zeroed channel, or group fits
 that fail), the refit reads the background in the <b>valleys</b> beside the
 line instead, and as a last resort from the windows the identification
@@ -3868,12 +3868,13 @@ energy)</td><td>Sum line</td><td>Electron capture</td></tr>
 <tr><td>789 to about 1050 keV (789 + about 260)</td>
 <td>The beta and the 788.7 keV gamma are both absorbed and add</td>
 <td>Continuum, not a line</td><td>Beta-minus</td></tr>
-<tr><td>Below 1435.8 keV, and from about 0 to 1050 keV</td>
+<tr><td>0 to about 1050 keV (788.7 keV gamma ray, beta added); below about
+1473 keV (1435.8 keV gamma ray, relaxation added)</td>
 <td>Compton scattering of the gamma rays inside the crystal. The beta is
 always absorbed, so a Compton deposit of the 788.7 keV gamma ray always
 carries the whole beta: there is no bare 788.7 keV Compton continuum. It is
 shifted up by 0 to about 260 keV, reaches above 788.7 keV and underlies the
-start of the 789 to 1050 keV continuum. The 1435.8 keV Compton continuum
+789 to 1050 keV continuum, mostly its start. The 1435.8 keV Compton continuum
 carries the atomic relaxation energy (a small shift)</td>
 <td>Smooth continuum</td><td>Both</td></tr>
 <tr><td>about 1.5 to 2.5 MeV on the gamma scale</td>
@@ -3927,8 +3928,8 @@ under both lines, and its steep onset at 788.7 keV lies right beside the
 background beside the line, not in windows far away: see "How the automatic refit chooses
 its background" in this database.</li>
 <li><b>1441/1473 keV.</b> The 7.4.6 automatic refit already takes the found
-peak near 1464 keV in as a context neighbour of the 1408 keV line: it is fitted
-and not exported. In a fit by hand, include it as a neighbour. Do not add it to
+peak near 1464 keV in as a context neighbour of the 1408 keV line: it is fitted,
+and an export marks it as context, never as an efficiency point. In a fit by hand, include it as a neighbour. Do not add it to
 a source file (<code>.sou</code>): a listed line is exported as an efficiency
 point, and this structure is not a source line.</li>
 <li><b>122 and 245 keV.</b> The 0 to about 260 keV beta continuum lies under

@@ -52,8 +52,8 @@ Fit Parameters panel and every other caller of `fit_peaks` are unchanged.
 - **Neighbours fitted only as context are marked in exports**: `"context":
   true` in JSON Lines, a trailing `context` column ("yes") in CSV, a dagger
   beside the peak number in LaTeX with a caption note. They are drawn and
-  logged with the fit, never exported as results and never efficiency
-  points, and do not change how blended areas are shared.
+  logged with the fit, marked as context in an export and never
+  efficiency points, and do not change how blended areas are shared.
 - **Kept on purpose:** the identification pass of Automatic Calibration,
   gain matching and Align use `peak_search.fit_one` and its searched
   windows as before; they need centroids and widths, not areas.
