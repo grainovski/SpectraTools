@@ -889,3 +889,180 @@ def efficiency_band_figure():
 
     fig.tight_layout()
     return _figure_to_png_bytes(fig)
+
+
+# The 138La decay (DDEP, as in the Knowledge Database section) and the
+# 227Ac-chain alphas; the detector numbers are round, illustrative values.
+_LA138_EC_FRACTION = 0.652
+_LA138_EC_GAMMA = 1435.8
+_LA138_BETA_GAMMA = 788.7
+_LA138_BETA_Q = 258.0
+_BA_K_BINDING = 37.4
+_BA_L_RELAXATION = 5.6
+
+
+def _labr_fwhm(energy):
+    """About 3 % at 662 keV, 2 % at 1.4 MeV, 6 keV at 35 keV."""
+    return np.sqrt(16.0 + 0.58 * np.asarray(energy, dtype=float))
+
+
+def _beta_minus_energies(rng, n, q):
+    """Kinetic energies of a unique second-forbidden beta-minus spectrum
+    (138La -> 138Ce, Z = 58) by rejection; the Fermi function is the
+    non-relativistic one, enough for a picture."""
+    me = 511.0
+    alpha_z = 58 / 137.036
+    out = np.empty(0)
+    grid = np.linspace(0.5, q - 0.5, 2000)
+
+    def weight(t):
+        w = (t + me) / me
+        p = np.sqrt(w * w - 1.0)
+        qnu = (q - t) / me
+        eta = alpha_z * w / p
+        fermi = 2 * np.pi * eta / (1.0 - np.exp(-2 * np.pi * eta))
+        shape = p ** 4 + 10.0 / 3.0 * p * p * qnu * qnu + qnu ** 4
+        return fermi * p * w * qnu * qnu * shape
+
+    top = 1.05 * weight(grid).max()
+    while out.size < n:
+        t = rng.uniform(0.0, q, 2 * n)
+        keep = rng.uniform(0.0, top, t.size) < weight(t)
+        out = np.concatenate([out, t[keep]])
+    return out[:n]
+
+
+def _compton_deposits(rng, n, e_gamma):
+    """Energy left by a gamma ray that is scattered and then leaves: one
+    Klein-Nishina scatter for most, the rest scattered more than once,
+    spread between the Compton edge and the full energy."""
+    k = e_gamma / 511.0
+    out = np.empty(0)
+    while out.size < n:
+        c = rng.uniform(-1.0, 1.0, 2 * n)
+        ratio = 1.0 / (1.0 + k * (1.0 - c))
+        kn = ratio * ratio * (ratio + 1.0 / ratio - (1.0 - c * c)) / 2.0
+        keep = rng.uniform(0.0, 1.0, c.size) < kn
+        out = np.concatenate([out, e_gamma * (1.0 - ratio[keep])])
+    out = out[:n]
+    edge = e_gamma * 2 * k / (1 + 2 * k)
+    multiple = rng.uniform(0.0, 1.0, n) < 0.3
+    out[multiple] = rng.uniform(edge, 0.97 * e_gamma, int(multiple.sum()))
+    return out
+
+
+def _gamma_fate(rng, n, full, partial):
+    """0 = escapes, 1 = scattered and escapes, 2 = absorbed."""
+    u = rng.uniform(0.0, 1.0, n)
+    return np.where(u < full, 2, np.where(u < full + partial, 1, 0))
+
+
+def _labr_self_activity_example():
+    """A simulated background spectrum of a 3"x3" LaBr3:Ce crystal: the
+    138La electron capture and beta-minus branches, the 227Ac-chain alphas
+    and the 40K line from outside, histogrammed on 4 keV bins with the
+    crystal's resolution. Each component is kept apart for the figure."""
+    rng = np.random.default_rng(138)
+    n_la = 1_200_000
+    edges = np.arange(0.0, 2804.0, 4.0)
+
+    def smear(energies, fwhm_scale=1.0):
+        e = np.asarray(energies, dtype=float)
+        e = e[e > 0.0]
+        sigma = fwhm_scale * _labr_fwhm(e) / FWHM_FACTOR
+        e = e + rng.normal(0.0, 1.0, e.size) * sigma
+        e = e[e > 15.0]                            # the threshold
+        return np.histogram(e, edges)[0].astype(float)
+
+    # Electron capture: the relaxation (K: 37.4 keV, of which a K X-ray can
+    # escape; L: about 5.6 keV) plus whatever the 1435.8 keV gamma ray leaves.
+    n_ec = rng.binomial(n_la, _LA138_EC_FRACTION)
+    k_capture = rng.uniform(0.0, 1.0, n_ec) < 0.77
+    relax = np.where(k_capture, _BA_K_BINDING, _BA_L_RELAXATION)
+    x_escape = k_capture & (rng.uniform(0.0, 1.0, n_ec) < 0.04)
+    relax[x_escape] -= 32.1
+    relax *= 0.95                                  # less light per keV
+    fate = _gamma_fate(rng, n_ec, full=0.30, partial=0.40)
+    gamma = np.zeros(n_ec)
+    gamma[fate == 2] = _LA138_EC_GAMMA
+    gamma[fate == 1] = _compton_deposits(rng, int((fate == 1).sum()), _LA138_EC_GAMMA)
+    ec = smear(relax + gamma)
+
+    # Beta minus: the beta is always absorbed, the 788.7 keV gamma ray not.
+    n_beta = n_la - n_ec
+    beta = _beta_minus_energies(rng, n_beta, _LA138_BETA_Q)
+    fate = _gamma_fate(rng, n_beta, full=0.40, partial=0.38)
+    gamma = np.zeros(n_beta)
+    gamma[fate == 2] = _LA138_BETA_GAMMA
+    gamma[fate == 1] = _compton_deposits(rng, int((fate == 1).sum()), _LA138_BETA_GAMMA)
+    beta_branch = smear(beta + gamma)
+
+    # 227Ac chain: alpha energies (MeV) of 223Ra, 227Th, 211Bi, 219Rn, 215Po,
+    # seen at about a third of their energy on the gamma scale (quenching).
+    alphas = np.array([5.72, 6.04, 6.62, 6.82, 7.39]) * 1000.0 * 0.32
+    alpha = smear(np.repeat(alphas, int(0.0065 * n_la)), fwhm_scale=1.6)
+
+    # 40K in the photomultiplier glass, from outside the crystal.
+    n_k = int(0.05 * n_la)
+    fate = _gamma_fate(rng, n_k, full=0.25, partial=0.45)
+    k40 = np.concatenate([np.full(int((fate == 2).sum()), 1460.8),
+                          _compton_deposits(rng, int((fate == 1).sum()), 1460.8)])
+    potassium = smear(k40)
+
+    centres = 0.5 * (edges[:-1] + edges[1:])
+    total = ec + beta_branch + alpha + potassium
+    return {"centres": centres, "total": total, "ec": ec, "beta": beta_branch,
+            "alpha": alpha, "potassium": potassium, "bin_kev": 4.0,
+            "alpha_lines": alphas}
+
+
+def labr_self_activity_figure():
+    """The simulated self-activity spectrum of a LaBr3:Ce crystal, total
+    and components, with each structure of the Knowledge Database table
+    named on it."""
+    ex = _labr_self_activity_example()
+    x = ex["centres"]
+
+    fig = Figure(figsize=(8.6, 5.3), dpi=110)
+    ax = fig.add_subplot(1, 1, 1)
+    ax.step(x, ex["total"], where="mid", color="0.15", linewidth=1.1,
+            label="Total, as the detector records it", zorder=3)
+    for key, color, label in (
+            ("ec", _FIT_COLOR, "$^{138}$La EC: 1435.8 keV $\\gamma$ + Ba relaxation"),
+            ("beta", _DATA_COLOR, "$^{138}$La $\\beta^-$: 788.7 keV $\\gamma$ + $\\beta$"),
+            ("alpha", _REGION_BG_COLOR, "$^{227}$Ac chain, $\\alpha$ (quenched)"),
+            ("potassium", _BG_COLOR, "$^{40}$K, outside the crystal")):
+        y = np.where(ex[key] > 0, ex[key], np.nan)
+        ax.plot(x, y, color=color, linewidth=0.9, alpha=0.9, label=label,
+                zorder=4 if key == "alpha" else 2,
+                linestyle="--" if key == "alpha" else "-")
+    ax.set_yscale("log")
+    ax.set_xlim(0, 2800)
+    ax.set_ylim(3, 3e5)
+    ax.set_xlabel("Energy, gamma scale (keV)")
+    ax.set_ylabel(f"Counts per {ex['bin_kev']:.0f} keV")
+
+    def peak_height(energy):
+        i = np.searchsorted(x, energy)
+        lo, hi = max(i - 3, 0), min(i + 4, x.size)
+        return ex["total"][lo:hi].max()
+
+    notes = (
+        (35.5, "35 keV:\nBa K relaxation,\n1435.8 keV $\\gamma$ escaped", (230, 1.4e5)),
+        (150.0, "0–260 keV: $\\beta$ alone,\n788.7 keV $\\gamma$ escaped", (330, 1.2e4)),
+        (900.0, "789–1050 keV:\n$\\beta$ + 788.7 keV $\\gamma$", (900, 6e4)),
+        (1455.0, "≈1441 / 1473 keV:\n1435.8 keV $\\gamma$ + relaxation\n(+ $^{40}$K 1460.8 keV)",
+         (1700, 4e4)),
+        (2120.0, "1.5–2.5 MeV:\n$^{227}$Ac-chain $\\alpha$ peaks", (2250, 1.5e3)),
+    )
+    for at, text, where in notes:
+        ax.annotate(text, xy=(at, 1.15 * peak_height(at)), xytext=where,
+                    fontsize=7.5, ha="center", va="bottom",
+                    arrowprops={"arrowstyle": "->", "color": "0.3", "lw": 0.8})
+    ax.set_title("Self-activity of a 3″×3″ LaBr$_3$:Ce crystal (simulated)", fontsize=10)
+    # Below the axes, clear of the spectrum and its notes.
+    handles, labels = ax.get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=3, fontsize=7.5,
+               frameon=False, columnspacing=1.2)
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    return _figure_to_png_bytes(fig)

@@ -26,6 +26,7 @@ from help_figures import (
     efficiency_models_figure,
     gain_match_figure,
     integration_background_figure,
+    labr_self_activity_figure,
     matrix_projection_cut_figure,
     multiplet_figure,
     sigma_fwhm_figure,
@@ -1932,6 +1933,7 @@ def build_knowledge_database_html():
     align_src = _embed_png(align_figure())
     gain_match_src = _embed_png(gain_match_figure())
     time_windows_src = _embed_png(time_windows_figure())
+    labr_self_activity_src = _embed_png(labr_self_activity_figure())
 
     body = f"""
 <h1>SpectraTools -- Knowledge Database</h1>
@@ -3852,7 +3854,8 @@ Evaluation Project (DDEP; Bé <i>et al.</i> 2015) gives two:</p>
 are quoted).</li>
 </ul>
 <p>The decay happens inside the crystal, so what the crystal sees depends on
-which products it also absorbs. The table lists every structure that results.</p>
+which products it also absorbs. The table lists every structure that results,
+and Figure 10 shows them together on one (simulated) spectrum.</p>
 <table>
 <tr><th>Energy</th><th>Origin</th><th>Shape</th><th>Branch</th></tr>
 <tr><td>about 35 keV (centroid measured at about 35.5 keV)</td>
@@ -3888,6 +3891,21 @@ carries the atomic relaxation energy (a small shift)</td>
 <td><sup>40</sup>K in the surroundings, for example the photomultiplier
 glass</td><td>Line</td><td>Not <sup>138</sup>La</td></tr>
 </table>
+<figure>
+<img src="{labr_self_activity_src}" alt="Simulated self-activity spectrum of a LaBr3 crystal with its structures named">
+<figcaption>Figure 10. What a 3&Prime;&times;3&Prime; LaBr<sub>3</sub>:Ce
+detector records with no source (simulated, logarithmic counts, 4 keV bins).
+The black line is the total; the coloured lines are its parts: the electron
+capture branch of <sup>138</sup>La (red: the 35 keV relaxation peak, the
+Compton continuum of the 1435.8 keV gamma ray and the 1441/1473 keV sum
+structure), the beta-minus branch (blue: the beta alone up to about 260 keV,
+then the 789 to 1050 keV beta-plus-gamma continuum), <sup>40</sup>K from
+outside the crystal (green) and the alphas of the <sup>227</sup>Ac chain
+(purple, dashed). The detector numbers (resolution, how often each gamma ray
+is absorbed, the activities) are round illustrative values, and the beta
+emitters of the <sup>227</sup>Ac chain are left out: the shapes and positions
+are what to compare with a real background run, not the heights.</figcaption>
+</figure>
 <p><b>The 1441 and 1473 keV structure.</b> After electron capture the atom
 relaxes by emitting Ba K X-rays (K&alpha; 32.1 keV and K&beta; 36.4 keV, as
 weighted averages), L X-rays at about 5 keV and Auger electrons. Usually all of
@@ -3970,7 +3988,7 @@ The <sup>227</sup>Ac chain and the 35 keV peak: arXiv:2007.07552.</p>
 <h2>Random subtraction in a sorted γγ matrix</h2>
 <figure>
 <img src="{time_windows_src}" alt="Time-difference spectrum with prompt and random windows">
-<figcaption>Figure 10. A simulated Δt spectrum (logarithmic counts) with the
+<figcaption>Figure 11. A simulated Δt spectrum (logarithmic counts) with the
 default windows on 10 ns ticks and a &plusmn;2 &micro;s pairing range: the
 prompt window (red) of 3 bins and two random windows (blue) of 151 bins each.
 The random windows measure the level of the randoms (dashed), which goes on

@@ -4,6 +4,19 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [Unreleased]
+
+### Added
+
+- **An illustrative spectrum in "Self-radiation of LaBr3 detectors"**
+  (Knowledge Database, new Figure 10): a simulated background spectrum of a
+  3"x3" LaBr3:Ce crystal with its parts drawn apart -- the 138La electron
+  capture branch (35 keV relaxation peak, 1435.8 keV Compton continuum,
+  1441/1473 keV sum structure), the beta-minus branch (0-260 keV beta alone,
+  789-1050 keV beta plus gamma), 40K from outside and the 227Ac-chain alphas
+  at 1.5-2.5 MeV -- each structure of the section's table named on it. The
+  time-window figure is now Figure 11.
+
 ## [7.4.6] - 2026-12-17
 
 The refit that Automatic Calibration runs on OK, and so the areas that

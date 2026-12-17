@@ -167,7 +167,8 @@ def test_knowledge_database_html_documents_fix_checkbox_zero_uncertainty():
 def test_knowledge_database_html_embeds_every_figure():
     """Nine since 6.1.0, when the efficiency section gained one showing the
     two models over the same points and one showing the Monte Carlo band;
-    twelve since 7.4.3 (Align, gain matching, the time windows).
+    twelve since 7.4.3 (Align, gain matching, the time windows);
+    thirteen since 7.4.7 (the LaBr3 self-activity spectrum).
 
     The count is asserted against help_figures rather than written out, so
     adding a figure and forgetting to embed it fails here instead of
@@ -177,7 +178,7 @@ def test_knowledge_database_html_embeds_every_figure():
 
     expected = len([n for n in dir(help_figures) if n.endswith("_figure")])
     html = build_knowledge_database_html()
-    assert expected == 12, "figure count changed; was 12 at 7.4.3"
+    assert expected == 13, "figure count changed; was 13 at 7.4.7"
     assert html.count("data:image/png;base64,") == expected, (
         "help_figures defines %d figures but the page embeds %d"
         % (expected, html.count("data:image/png;base64,")))
@@ -2715,7 +2716,8 @@ def test_kb_new_figures_sit_in_their_own_sections():
             ("2D matrices, projections, and cuts", "Figure 7."),
             ("Aligning spectra", "Figure 8."),
             ("Gain matching two detectors", "Figure 9."),
-            ("Random subtraction in a sorted \u03b3\u03b3 matrix", "Figure 10.")):
+            ("Self-radiation of LaBr<sub>3</sub> detectors", "Figure 10."),
+            ("Random subtraction in a sorted \u03b3\u03b3 matrix", "Figure 11.")):
         assert caption in _section(html, title), title
     cut = _section(html, "2D matrices, projections, and cuts")
     assert "not shown here" not in cut

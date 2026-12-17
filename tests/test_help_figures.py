@@ -1,3 +1,5 @@
+import numpy as np
+
 import help_figures
 from help_figures import (
     anatomy_of_a_fit_figure,
@@ -62,6 +64,36 @@ def test_time_windows_figure_returns_valid_png():
     data = help_figures.time_windows_figure()
     assert data.startswith(_PNG_SIGNATURE)
     assert len(data) > 20000
+
+
+def test_labr_self_activity_figure_returns_valid_png():
+    data = help_figures.labr_self_activity_figure()
+    assert data.startswith(_PNG_SIGNATURE)
+    assert len(data) > 20000
+
+
+def test_labr_self_activity_example_puts_each_structure_where_the_kb_says():
+    """The peaks and edges sit at the energies of the KB table: the
+    relaxation peak near 35 keV, the beta-alone continuum ending near
+    260 keV, the beta-plus-gamma continuum between 789 and 1050 keV, the
+    sum structure between 1441 and 1473 keV, the alphas within 1.5-2.5 MeV."""
+    ex = help_figures._labr_self_activity_example()
+    x, total = ex["centres"], ex["total"]
+
+    def peak(lo, hi, counts=total):
+        sel = (x >= lo) & (x <= hi)
+        return x[sel][np.argmax(counts[sel])]
+
+    assert 30 <= peak(20, 80) <= 40
+    assert 1436 <= peak(1300, 1600, ex["ec"]) <= 1476
+    assert 800 <= peak(700, 1100, ex["beta"]) <= 1050
+    beta = ex["beta"]
+    # Beta alone: falls off past about 260 keV, rises again at 788.7 keV.
+    assert beta[(x > 120) & (x < 200)].mean() > 2.5 * beta[(x > 350) & (x < 650)].mean()
+    assert beta[(x > 1100)].sum() < 1e-3 * beta.sum()
+    alpha = ex["alpha"]
+    assert alpha[(x < 1500) | (x > 2500)].sum() < 0.01 * alpha.sum()
+    assert np.allclose(total, ex["ec"] + ex["beta"] + ex["alpha"] + ex["potassium"])
 
 
 def test_gain_match_figure_returns_valid_png():
@@ -252,6 +284,15 @@ def test_time_windows_legend_covers_no_panel(monkeypatch):
         assert not box.overlaps(ax.get_tightbbox(renderer))
 
 
+def test_labr_self_activity_legend_covers_no_data(monkeypatch):
+    fig = _drawn(monkeypatch, help_figures.labr_self_activity_figure)
+    renderer = fig.canvas.get_renderer()
+    (legend,) = fig.legends
+    (ax,) = fig.axes
+    assert ax.get_legend() is None
+    assert not legend.get_window_extent(renderer).overlaps(ax.get_tightbbox(renderer))
+
+
 def test_multiplet_components_are_drawn_above_the_total(monkeypatch):
     """F4: the third component was hidden under the total curve."""
     (ax,) = _drawn(monkeypatch, multiplet_figure).axes
@@ -262,7 +303,7 @@ def test_multiplet_components_are_drawn_above_the_total(monkeypatch):
 
 def test_no_text_is_clipped_by_the_edge_of_any_figure(monkeypatch):
     names = [n for n in dir(help_figures) if n.endswith("_figure")]
-    assert len(names) == 12
+    assert len(names) == 13
     for name in names:
         fig = _drawn(monkeypatch, getattr(help_figures, name))
         renderer = fig.canvas.get_renderer()
