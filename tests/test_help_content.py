@@ -3214,6 +3214,9 @@ def test_labr3_self_radiation_section_gives_the_lines_and_their_effects():
                  "Subtract Spectra", "live time", "coincidence"):
         assert what in flat, what
     assert re.search(r"227\s*Ac", flat)
+    coin = flat.split("Coincidence measurements.", 1)[1].split("</li>", 1)[0]
+    coin = coin.split("Sources.", 1)[0]
+    assert "35 keV" in coin and "1435.8" in coin
     assert "1050" in flat or "1 050" in flat
     assert "117" not in flat and "KRF" not in flat
     for source in ("Quarati", "arXiv:2007.07552", "S0969804315303328"):
