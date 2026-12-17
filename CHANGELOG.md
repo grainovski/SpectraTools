@@ -13,6 +13,7 @@ LaBr3 Eu-152 spectrum the areas of 867, 964 and 1408 keV were +9.6 %,
 -10.3 % and -14.3 % off the areas measured by hand under a local
 background; they are now within 2.1 % of it. A fit you make by hand, the
 Fit Parameters panel and every other caller of `fit_peaks` are unchanged.
+Tests: 3213 (was 3147).
 
 ### Changed
 
