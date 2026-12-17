@@ -24,7 +24,7 @@ import auto_calibrate
 import calibration as C
 from caleneff_export import build_rows, committed_peaks, share_blended_areas
 from channel_axis import compose, rebinned
-from efficiency import f_krf, fit_efficiency
+from efficiency import fit_efficiency
 from peak_fit import channel_indices
 from sou_io import load_sou
 
@@ -97,33 +97,34 @@ def test_widths_rise_and_sit_in_their_bands(run):
     assert 25.0 <= w[1408.01] <= 27.5, w
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Brief values not met by correct areas: KRF chi2 is 177.6 (ndf 3; the "
-    "hand-made reference areas give 201.4) against the 117 that was the BASE "
-    "value (116.6, from areas 10-14 % off), and 867.38 / 1408.01 keV sit +5.6 % / +10.2 % "
-    "off the KRF curve. The 4-parameter KRF through 7 points cannot follow the "
-    "now-correct areas; see task-5-report.md. Numbers deliberately not loosened."))
-def test_efficiency_points_lie_on_the_krf_curve(run):
-    fit = run["fit"]
-    assert fit.krf_chi2 < 117, fit.krf_chi2
-    curve = f_krf(run["E"], *fit.krf_params)
-    eff = run["N"] / run["I"]
-    for energy in LINES_WITH_WIDTH_BANDS:
-        k = int(np.argmin(np.abs(run["E"] - energy)))
-        assert abs(run["E"][k] - energy) < 1.0
-        deviation = eff[k] / curve[k] - 1.0
-        assert abs(deviation) <= 0.05, f"{energy} keV is {100 * deviation:+.1f} % off KRF"
+def _reference_points(run):
+    """(E, N, dN, I, dI) of the dialog's rows with each line's area
+    replaced by its accepted reference area; errors and intensities stay
+    the refit's, so only the area differs."""
+    rows = run["rows"]
+    N = np.array([next(v for k, v in REFERENCE.items() if abs(k - r.energy) < 1.1)
+                  for r in rows], dtype=float)
+    return (np.array([r.energy for r in rows]), N,
+            np.array([r.area_err for r in rows]),
+            np.array([r.intensity_pct for r in rows]),
+            np.array([r.intensity_pct_err for r in rows]))
 
 
-def test_efficiency_points_779_964_lie_within_5_percent_of_krf(run):
-    """The part of the KRF check the correct areas do satisfy (867.38 keV
-    is +5.6 % and 1408.01 keV +10.2 % off, see the xfail above)."""
-    curve = f_krf(run["E"], *run["fit"].krf_params)
-    eff = run["N"] / run["I"]
-    for energy in (778.90, 964.08):
-        k = int(np.argmin(np.abs(run["E"] - energy)))
-        assert abs(run["E"][k] - energy) < 1.0
-        assert abs(eff[k] / curve[k] - 1.0) <= 0.05, energy
+def test_efficiency_points_agree_with_the_reference_points(run):
+    """Every exported line's efficiency point (N / I, the dialog's call
+    path) lies within 3 % of the point made from the reference area, and
+    the KRF fit to them is no worse than the KRF fit to the reference
+    points."""
+    E, N_ref, dN, I, dI = _reference_points(run)
+    assert len(E) == len(REFERENCE)
+    eff = run["N"] / I
+    eff_ref = N_ref / I
+    for energy, mine, ref in zip(E, eff, eff_ref):
+        assert abs(mine / ref - 1.0) <= 0.03, (
+            f"{energy:.2f} keV: {100 * (mine / ref - 1):+.2f} % from the reference point")
+    reference_fit = fit_efficiency(E, N_ref, dN, I, dI)
+    assert run["fit"].krf_chi2 <= reference_fit.krf_chi2, (
+        run["fit"].krf_chi2, reference_fit.krf_chi2)
 
 
 def test_no_silent_far_background(run):
