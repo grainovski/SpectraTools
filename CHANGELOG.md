@@ -4,7 +4,7 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
-## [7.4.6] - unreleased
+## [7.4.6] - 2026-12-17
 
 The refit that Automatic Calibration runs on OK, and so the areas that
 CalEnEff and the efficiency fit receive, now reads each line's background
