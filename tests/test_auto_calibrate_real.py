@@ -325,3 +325,46 @@ def test_the_points_share_exactly_the_lines_the_refit_counted_as_blended(eu152):
     assert abs(shared[0] - 963.37) < 0.01
     named = [energies[i] for i in partners]
     assert len(named) == 1 and abs(named[0] - 964.057) < 1e-3
+
+
+# --- a far background window flags the fit (step 3 and beyond) ---------
+
+
+def _refit_on_the_found_calibration(counts, lines, outcome):
+    used = [(c, e) for c, e in outcome.pairs if e not in outcome.suspect_energies]
+    cal = C.from_points([c for c, _e in used], [e for _c, e in used], False)
+    return auto_calibrate.refit_source_lines(
+        channel_indices(len(counts)), counts, lines, cal)
+
+
+#: Lines fitted from step 4 on this spectrum whose fits are otherwise
+#: clean (chi2/nu 1.1-3.5, width on the trend): only their background
+#: windows, far from the peak, flag them.
+FAR_WINDOW_LINES = (488.6792, 503.467, 810.451)
+
+
+def _steps_and_flags(refit, energy):
+    index = next(i for i, (_c, e) in enumerate(refit.pairs) if abs(e - energy) < 1e-3)
+    return refit.steps[index], any(abs(e - energy) < 1e-3 for e in refit.suspicious)
+
+
+def test_a_fit_from_far_windows_is_flagged_suspicious(eu152):
+    counts, lines, outcome = eu152
+    refit = _refit_on_the_found_calibration(counts, lines, outcome)
+    for energy in FAR_WINDOW_LINES:
+        step, flagged = _steps_and_flags(refit, energy)
+        assert step == 4, energy
+        assert flagged, f"{energy} keV, fitted from step-4 windows, was not flagged"
+
+
+def test_it_is_the_far_windows_that_flag_those_fits(eu152, monkeypatch):
+    """With every window counted as near, the same three fits pass: the
+    width and chi2 tests do not flag them, so the branch for far windows
+    is what the test above exercises."""
+    counts, lines, outcome = eu152
+    monkeypatch.setattr(auto_calibrate, "_windows_near", lambda result: True)
+    refit = _refit_on_the_found_calibration(counts, lines, outcome)
+    for energy in FAR_WINDOW_LINES:
+        step, flagged = _steps_and_flags(refit, energy)
+        assert step == 4 and not flagged, energy
+
