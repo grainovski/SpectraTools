@@ -54,6 +54,15 @@ Fit Parameters panel and every other caller of `fit_peaks` are unchanged.
   beside the peak number in LaTeX with a caption note. They are drawn and
   logged with the fit, marked as context in an export and never
   efficiency points, and do not change how blended areas are shared.
+- **Load Fits, re-run, re-runs a refit's fits as the same fits.** A saved
+  fit now stores its width ties (`width_ties`, written only when a width
+  was tied), and the re-run passes them back to the fit and keeps each
+  peak's context flag. Before, a re-run (forced when the saved spectrum was
+  binned differently) fitted tied widths freely and turned context peaks
+  into ordinary ones: on the HPGe Eu-152 refit the areas of 1292.8 and
+  416.0 keV moved by +5.3 % and -3.9 % and 11 fits lost their context
+  flags. Now every area comes back within 0.001 %. Older files, without the
+  key, load as before.
 - **Kept on purpose:** the identification pass of Automatic Calibration,
   gain matching and Align use `peak_search.fit_one` and its searched
   windows as before; they need centroids and widths, not areas.

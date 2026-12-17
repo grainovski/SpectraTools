@@ -402,6 +402,10 @@ class FitResult:
     # and written to the exports when set.
     iteration_restarted: bool = False
     stopped_at_iteration_limit: bool = False
+    # The fit's width_ties ({i: (j, ratio)}, see fit_peaks), so a re-run
+    # from the saved marks (fit_persist.refit) is the same fit. Empty when
+    # no width was tied.
+    width_ties: dict = field(default_factory=dict)
 
     def background_level_error(self, at):
         """Standard error of this fit's background line at position(s)
@@ -1586,6 +1590,7 @@ def fit_peaks(
         weighting=weighting,
         iteration_restarted=bool(solver_status.get("restarted", False)),
         stopped_at_iteration_limit=bool(solver_status.get("stopped_at_limit", False)),
+        width_ties=dict(width_ties),
     )
 
 

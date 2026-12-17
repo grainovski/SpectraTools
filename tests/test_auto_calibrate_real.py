@@ -368,3 +368,31 @@ def test_it_is_the_far_windows_that_flag_those_fits(eu152, monkeypatch):
         step, flagged = _steps_and_flags(refit, energy)
         assert step == 4 and not flagged, energy
 
+
+# --- Load Fits, re-run: the refit's fits come back the same ------------
+
+
+def test_a_saved_refit_reruns_to_the_same_areas_and_context_peaks(eu152, tmp_path):
+    """Load Fits with "re-run" (forced when the spectrum is binned
+    differently) re-fits each saved fit from its marks. A refit's fits
+    carry width ties, a floating background and context peaks; dropping
+    any of them moved areas by up to 5% on this spectrum and lost every
+    context flag."""
+    import fit_persist
+
+    counts, lines, outcome = eu152
+    refit = _refit_on_the_found_calibration(counts, lines, outcome)
+    path = tmp_path / "fits.json"
+    fit_persist.save(path, refit.results, "eu152_real.spe")
+    restored, _ = fit_persist.load(path)
+    x = channel_indices(len(counts))
+    assert any(r.width_ties for r in restored), "no tie on this spectrum to test"
+    assert any(p.context for r in restored for p in r.peaks)
+    for original, saved in zip(refit.results, restored):
+        assert saved.width_ties == original.width_ties
+        again = fit_persist.refit(saved, x, counts)
+        assert again.width_ties == original.width_ties
+        assert again.fit_background == original.fit_background
+        assert [p.context for p in again.peaks] == [p.context for p in original.peaks]
+        for before, after in zip(original.peaks, again.peaks):
+            assert after.area == pytest.approx(before.area, rel=2e-3, abs=1.0)

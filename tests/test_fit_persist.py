@@ -352,3 +352,61 @@ def test_a_file_written_before_the_step_existed_still_loads(tmp_path):
     restored, _ = fit_persist.load(path)
     assert restored[0].step_fraction is None
     assert restored[0].peaks[0].area == pytest.approx(original.peaks[0].area)
+
+
+# --- width ties and context peaks (7.4.6) ------------------------------
+
+
+def _doublet():
+    x = np.arange(300, dtype=float)
+    clean = (30.0 + 900.0 * np.exp(-((x - 150.0) ** 2) / 32.0)
+             + 300.0 * np.exp(-((x - 170.0) ** 2) / 32.0))
+    y = np.random.default_rng(5).poisson(clean).astype(float)
+    result = fit_peaks(x, y, (60.0, 100.0), (220.0, 260.0), (120.0, 200.0),
+                       [150.0, 170.0], link_widths=False, fit_background=True,
+                       width_ties={1: (0, 1.02)})
+    result.peaks[1].context = True
+    return x, y, result
+
+
+def test_width_ties_round_trip_with_integer_keys(tmp_path):
+    x, y, original = _doublet()
+    assert original.width_ties == {1: (0, 1.02)}
+    path = tmp_path / "t.json"
+    fit_persist.save(path, [original], "s.txt")
+    restored, _ = fit_persist.load(path)
+    assert restored[0].width_ties == {1: (0, 1.02)}
+    assert [p.context for p in restored[0].peaks] == [False, True]
+
+
+def test_a_rerun_keeps_the_ties_and_the_context_flags(tmp_path):
+    x, y, original = _doublet()
+    path = tmp_path / "t.json"
+    fit_persist.save(path, [original], "s.txt")
+    restored, _ = fit_persist.load(path)
+
+    again = fit_persist.refit(restored[0], x, y)
+    assert again.width_ties == {1: (0, 1.02)}
+    assert again.fit_background is True
+    assert again.peaks[1].sigma == pytest.approx(1.02 * again.peaks[0].sigma)
+    assert [p.context for p in again.peaks] == [False, True]
+    for before, after in zip(original.peaks, again.peaks):
+        assert after.area == pytest.approx(before.area, rel=1e-4)
+
+
+def test_a_fit_without_ties_writes_no_key_and_an_old_file_still_loads(tmp_path):
+    original = _fit()
+    assert original.width_ties == {}
+    path = tmp_path / "old.json"
+    fit_persist.save(path, [original], "s.txt")
+    document = json.loads(path.read_text(encoding="utf-8"))
+    assert "width_ties" not in document["fits"][0]
+    assert "context" not in document["fits"][0]["peaks"][0]
+
+    restored, _ = fit_persist.load(path)
+    assert restored[0].width_ties == {}
+    assert restored[0].peaks[0].context is False
+    x, y = _spectrum()
+    again = fit_persist.refit(restored[0], x, y)
+    assert again.width_ties == {}
+    assert again.peaks[0].area == pytest.approx(original.peaks[0].area, rel=1e-6)

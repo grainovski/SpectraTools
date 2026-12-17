@@ -91,6 +91,13 @@ def to_record(result):
     for entry, peak in zip(record["peaks"], result.peaks):
         if getattr(peak, "context", False):
             entry["context"] = True
+    # Width ties (7.4.6, also without a schema change), written only when
+    # the fit has any: {"i": [j, ratio]}, JSON keys being strings. A file
+    # without the key was fitted with no tied width.
+    ties = getattr(result, "width_ties", None)
+    if ties:
+        record["width_ties"] = {str(i): [int(j), float(ratio)]
+                                for i, (j, ratio) in ties.items()}
     # The background error model travels too, so a restored fit can redraw
     # its uncertainty band without the spectrum it came from.
     record["background_anchors"] = [
@@ -181,6 +188,8 @@ def _from_record_v1(record):
         tuple(anchor) for anchor in record.get("background_anchors") or ()
     )
     result.background_covariance = tuple(record.get("background_covariance") or ())
+    result.width_ties = {int(i): (int(j), float(ratio))
+                         for i, (j, ratio) in (record.get("width_ties") or {}).items()}
     return result
 
 
@@ -249,8 +258,14 @@ def refit(result, x, y, variance=None, variance_floor=1.0):
 
     `variance_floor` is the spectrum's own (spectrum.variance_floor), as
     every fit path passes it.
+
+    The width ties go back in as they were, and each peak keeps its
+    `context` flag (by index: the re-run fits the same peaks in the same
+    order), so a refit's fit re-runs as the same fit -- without them the
+    areas of an automatic refit moved by up to 5% and its context peaks
+    came back as ordinary ones.
     """
-    return fit_peaks(
+    again = fit_peaks(
         x, y,
         result.left_bg_region, result.right_bg_region, result.fit_region,
         [peak.position for peak in result.peaks],
@@ -262,4 +277,8 @@ def refit(result, x, y, variance=None, variance_floor=1.0):
         fit_background=result.fit_background,
         enable_step=result.step_fraction is not None,
         model_weights=bool(getattr(result, "model_weights", False)),
+        width_ties=dict(getattr(result, "width_ties", None) or {}) or None,
     )
+    for peak, saved in zip(again.peaks, result.peaks):
+        peak.context = bool(getattr(saved, "context", False))
+    return again
