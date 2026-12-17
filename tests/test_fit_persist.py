@@ -410,3 +410,15 @@ def test_a_fit_without_ties_writes_no_key_and_an_old_file_still_loads(tmp_path):
     again = fit_persist.refit(restored[0], x, y)
     assert again.width_ties == {}
     assert again.peaks[0].area == pytest.approx(original.peaks[0].area, rel=1e-6)
+
+
+def test_marks_carried_onto_another_binning_keep_the_ties_and_context():
+    """The forced re-run (a spectrum binned differently) first carries the
+    marks across with channel_axis.fit_marks_onto_axis; a width ratio is
+    dimensionless, so the ties go across unchanged, and so do the flags."""
+    from channel_axis import ChannelAxis, fit_marks_onto_axis
+
+    _x, _y, original = _doublet()
+    moved = fit_marks_onto_axis(original, None, ChannelAxis(0.0, 2.0))
+    assert moved.width_ties == {1: (0, 1.02)}
+    assert [p.context for p in moved.peaks] == [False, True]
