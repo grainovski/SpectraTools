@@ -4,7 +4,12 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
-## [Unreleased]
+## [7.4.7] - 2026-12-17
+
+The Knowledge Database section on the self-radiation of LaBr3 detectors
+now shows it: an illustrative spectrum with every structure of the
+section's table named. No result the program computes changes.
+Tests: 3216 (was 3213).
 
 ### Added
 
