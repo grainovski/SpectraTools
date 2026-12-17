@@ -3113,20 +3113,21 @@ def test_help_says_the_refit_fits_neighbours_with_a_local_floating_background():
     inner = f"{peak_search.LOCAL_BG_INNER_FWHM:g}"
     outer = f"{peak_search.LOCAL_BG_INNER_FWHM + peak_search.BG_WINDOW_FWHM:g}"
     assert (inner, outer) == ("2.5", "4")
+    weak = round(100 * peak_search.WEAK_NEIGHBOUR_FRACTION)
     for text in (howto, kb):
         assert f"{inner} to {outer} found widths" in text
-        assert "floating" in text and "straight line" in text
-    assert f"at most {peak_search.MAX_GROUP_NEIGHBOURS} neighbours" in kb
-    assert f"{peak_search.VALLEY_WINDOW_FWHM:g} found width" in kb
-    assert f"{auto_calibrate.NEAR_WINDOW_FWHM:g} fitted widths" in kb
-    assert f"{auto_calibrate.SUSPICIOUS_CHI2:g}" in kb
-    assert f"{round(100 * auto_calibrate.WIDTH_TREND_TOLERANCE)} %" in kb
-    assert f"{round(100 * peak_search.WEAK_NEIGHBOUR_FRACTION)} %" in kb
+        assert "floating straight line" in text
+        assert f"at least {weak} % as prominent as the line" in text
+        assert f"at most {peak_search.MAX_GROUP_NEIGHBOURS} neighbours" in text
+    tie = round(100 * auto_calibrate.TIE_WIDTH_TOLERANCE)
+    assert f"within {tie} % of the resolution trend" in kb
+    assert f"off the trend by more than {tie} %" in kb
     assert "867, 964 and 1408 keV" in kb
 
 
 def test_help_names_the_valley_fallback_and_the_suspicious_background_summary():
     import auto_calibrate
+    import peak_search
 
     outcome = auto_calibrate.RefitOutcome()
     outcome.results = [object()]
@@ -3135,10 +3136,21 @@ def test_help_names_the_valley_fallback_and_the_suspicious_background_summary():
     assert quoted == "2 fits with a suspicious background (121.8, 344.3 keV)"
     howto, kb = _refit_sections()
     for text in (howto, kb):
-        assert "suspicious background" in text
-        assert "still exported" in text
-    assert "valley" in kb and "valley" in howto
-    assert "the line shape has no tail" in kb
+        assert "flagged, not dropped" in text or "A flagged fit is still exported" in text
+        assert "dropped and counted in the status bar" in text
+        assert "<i>2 fits with a suspicious background" not in text  # tags are stripped
+        assert "2 fits with a suspicious background (121.8, 344.3 keV)" in text
+    assert "A flagged fit is still exported" in kb
+    assert f"{peak_search.VALLEY_WINDOW_FWHM:g} found width of the line wide" in kb
+    assert "valleys beside the line" in howto
+    assert (f"farther than {auto_calibrate.NEAR_WINDOW_FWHM:g} fitted widths from the "
+            "outermost peak") in kb
+    assert "outer edge of a window" in kb
+    assert f"reduced chi-squared is above {auto_calibrate.SUSPICIOUS_CHI2:g}" in kb
+    assert f"more than {round(100 * auto_calibrate.WIDTH_TREND_TOLERANCE)} % off the trend" in kb
+    assert "first with the pinned source lines" in kb
+    assert "which have the same line shape, and that shape has no tail" in kb
+    assert "1085.8 keV (reduced chi-squared 596) lies beside the 1089.7 keV line" in kb
     assert "marked context" in kb
     for step in ("Step 1", "Step 2", "Step 3", "Step 4"):
         assert step in kb
@@ -3147,8 +3159,10 @@ def test_help_names_the_valley_fallback_and_the_suspicious_background_summary():
 
 
 def test_help_says_the_identification_pass_keeps_its_windows():
-    howto, kb = _refit_sections()
-    assert "identification" in kb and "unchanged" in kb
+    _howto, kb = _refit_sections()
+    assert "identification fits that Run makes" in kb
+    assert "gain matching" in kb and "fit_one callers" in kb
+    assert "replaces the identification fits before anything is exported" in kb
 
 
 def test_installer_names_7_4_6():

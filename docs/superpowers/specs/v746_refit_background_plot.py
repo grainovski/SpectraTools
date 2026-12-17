@@ -122,10 +122,10 @@ def main():
             ch = np.linspace(result.left_bg_region[0], result.right_bg_region[1], 800)
             ax.plot(energy(ch), background(result, ch), color=colour, ls=style, lw=1.8,
                     label=f"{tag} background")
-            old_edges = [round(float(energy(w)), 0) for w in (result.left_bg_region[0],
-                                                              result.right_bg_region[1])]
-            ax.text(0.02, 0.96 if tag == "old" else 0.89,
-                    f"{tag} windows: {old_edges[0]:.0f} to {old_edges[1]:.0f} keV",
+            left = [float(e) for e in energy(result.left_bg_region)]
+            right = [float(e) for e in energy(result.right_bg_region)]
+            edges = (f"{left[0]:.0f}-{left[1]:.0f} and {right[0]:.0f}-{right[1]:.0f} keV")
+            ax.text(0.02, 0.96 if tag == "old" else 0.89, f"{tag} windows: {edges}",
                     transform=ax.transAxes, color=colour, fontsize=8.5, va="top")
         ch = np.linspace(new.fit_region[0], new.fit_region[1], 800)
         ax.plot(energy(ch), total(new, ch), color="tab:green", lw=1.6, label="new total fit")

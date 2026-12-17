@@ -979,14 +979,17 @@ them. An isolated line gets the same windows. A neighbour is included
 when it is at least 5 % as prominent as the line, at most 3 neighbours
 join, and a neighbour is fitted only so that its counts are not taken for
 the line's: it is drawn and logged with the fit, but it is never exported
-and never becomes an efficiency point. Where a crowded stretch gives no
-such group, the refit reads the background in the <b>valleys</b> beside the
+and never becomes an efficiency point. When no group can be built (a crowded stretch with more than 3
+neighbours, a window off the spectrum or on a zeroed channel, or group fits
+that fail), the refit reads the background in the <b>valleys</b> beside the
 line instead, and as a last resort from the windows the identification
-fits use. A fit whose result looks wrong is flagged, not dropped: the
+fits use. A fit whose background looks wrong is flagged, not dropped: the
 status bar then ends with, for example, <i>2 fits with a suspicious
 background (121.8, 344.3 keV)</i>, and those lines are still exported.
+(A fit that ran away at the last step, or with no further step that fits,
+is dropped and counted in the status bar as before.)
 Untick a point you do not trust. On a germanium detector a flag on a
-strong line usually means the line shape, which has no tail term, not
+strong line usually means the line shape, which has no tail, not
 the background. The Knowledge Database ("How the automatic refit chooses
 its background") gives the rules in full.</p>
 <p><b>A line's point counts that line, not its neighbours.</b> Two lines
@@ -2561,11 +2564,13 @@ take its own counts away, and an unresolved doublet (on the LaBr<sub>3</sub>
 spectrum the peak found at 1464 keV is the La-138 1436 and 1468 keV pair)
 would otherwise widen the line. The width of the line itself is free when it
 is the most prominent peak of its group. Otherwise, when a neighbour more prominent than the line has a found
-width within 25 % of the resolution trend, the line's width is tied to that
+width within 25 % of the resolution trend (the absolute difference is
+tested, so wider or narrower), the line's width is tied to that
 neighbour's (the most prominent such one) times the ratio of the widths the
 trend expects at the two positions, so that a weak line beside a strong one
 gets a width along the trend: 867 keV is tied to 779 keV this way. A
-neighbour wider than the trend by more than 25 % is not used as the source.</p>
+neighbour off the trend by more than 25 % is not used as the source; when
+there is none the line's width stays free.</p>
 <p><b>Neighbours are context.</b> A neighbour fitted this way is marked
 context on its peak. It is drawn and logged with the fit, is never an
 efficiency point and does not change how a blended line's area is shared.
@@ -2578,7 +2583,7 @@ Step 2 is the group without those lines, tried only when there were some
 and step 1 failed. Step 3 uses valley windows, which is tried when no group can be built
 (more than 3 neighbours would join, or a window would leave the spectrum or
 hold a channel that an efficiency correction set to zero) or when its fits
-fail: on each side the window is 1 found width of the line wide,
+fail, first with the pinned source lines (if any) and then without them: on each side the window is 1 found width of the line wide,
 centred on the lowest point of the smoothed spectrum between the line and
 its nearest counting neighbour, and the line is fitted alone, so that the
 tail of a neighbour beyond the valley goes into the floating background (a
@@ -2589,26 +2594,36 @@ is more than twice as wide as the found-width trend expects, has moved more
 than one expected width from the peak it started on, or has no positive
 area. A line is skipped, not fitted, when even step 4 finds no clear
 background. After all the lines are fitted the width trend is recomputed from
-the fitted widths, and a fit that is then judged a runaway is fitted again from the
-next step of its own chain, at most three times over.</p>
+the fitted widths, and a step 1 to 3 fit that is then judged a runaway is fitted again from the
+next step of its own chain, at most three times over. A runaway at step 4,
+or one with no further step that fits, is dropped and counted in the status
+bar ("whose fit ran onto a neighbour or the background"), as before.</p>
 <p><b>The suspicious background flag.</b> A refit is flagged when its
 fitted width is more than 10 % off the trend through the fitted widths of the
 lines whose width was free; when its reduced chi-squared is above 20; or when
-it came from step 3 or 4 and a window lies farther than 5 fitted widths from the
+it came from step 3 or 4 and the outer edge of a window lies farther than 5 fitted widths from the
 outermost peak on its side. A flagged fit is <b>still exported</b>; the
 status bar names the lines, as in
 <i>2 fits with a suspicious background (121.8, 344.3 keV)</i>, and you
 untick a point you disagree with. The reduced chi-squared limit is 20, not a
-few, because a strong line fitted to 4 million counts has a reduced
-chi-squared of 30 to 130 from the line shape alone, with the right area. On
-a germanium detector most flags are of this kind: they come from a reduced
-chi-squared above 20 on a strong line, which the old fits had too, because the line shape has no tail
-for the HPGe line. A flag on a strong line there usually means the line shape,
-not the background.</p>
-<p><b>What did not change.</b> The identification pass of Automatic
-Calibration and the peak fits of Align keep the windows searched outward,
-unchanged: they use centroids and widths, not areas, and their fits are replaced by this refit before anything is
-exported. A fit you make by hand and the Fit Parameters panel are unchanged
+few: on the LaBr<sub>3</sub> Eu-152 spectrum the strong lines at 122, 344 and
+1408 keV (0.6 to 4.3 million counts) give 43 to 128 from the line shape
+alone, with areas within 0.9 % of hand fits. On a germanium Eu-152
+spectrum 14 fits were flagged: 7 with a reduced chi-squared above 20 on a
+strong line (121.8, 244.7, 344.3, 778.9, 964.1, 1085.8 and 1408.0 keV), 3
+with one above 20 on a weak line (295.9, 564.0 and 688.7 keV), 3 from a
+step 4 window more than 5 fitted widths out (488.7, 503.5 and 810.5 keV,
+reduced chi-squared 1.1 to 3.5) and 1 for its width (1457.6 keV). Nine of
+the ten chi-squared flags were already above 20 with the pre-7.4.6 fits,
+which have the same line shape, and that shape has no tail: a flag on a
+strong line there usually means the line shape, not the background. One
+case is different: 1085.8 keV (reduced chi-squared 596) lies beside
+the 1089.7 keV line, so look at its fit before you trust it.</p>
+<p><b>What did not change.</b> The identification fits that Run makes in Automatic
+Calibration, the gain matching and the peak fits of Align (all of them
+<code>fit_one</code> callers) keep the windows searched outward,
+unchanged: they use centroids and widths, not areas. The refit on OK
+replaces the identification fits before anything is exported. A fit you make by hand and the Fit Parameters panel are unchanged
 too.</p>
 
 <h3>What the dialog remembers</h3>
