@@ -2104,7 +2104,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
 
     def fitted_peak_choices(self):
         """(label, channel, channel_err, fwhm, area, area_err) for every
-        committed peak on the active spectrum, in Fit Results order.
+        committed peak on the active spectrum, in Fit Results order --
+        context peaks (PeakResult.context) left out, numbering unchanged.
 
         The uncertainty travels with the channel so the calibration can be
         weighted by it -- an unweighted fit lets a barely-visible line pull
@@ -2148,6 +2149,13 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             # still advances over them so the numbering here matches what
             # the Fit Results panel shows.
             for peak_index, peak in enumerate(getattr(result, "peaks", []) or [], start=1):
+                # A context peak (a neighbour the refit fitted only so the
+                # line beside it is not biased) is never an efficiency
+                # point or a calibration point, so it is not offered here
+                # -- the same rule as caleneff_export.committed_peaks. It
+                # still counts in peak_index, so labels match Fit Results.
+                if getattr(peak, "context", False):
+                    continue
                 choices.append(
                     (f"Fit {fit_index}, peak {peak_index}",
                      to_channel(axis, peak.position),

@@ -51,6 +51,29 @@ def test_peak_choices_are_listed_in_channels_even_when_calibrated(qapp, tmp_path
     assert choices[1][1] == pytest.approx(420.0, abs=2.0)
 
 
+def test_context_peaks_are_not_offered_and_the_numbering_still_matches(qapp, tmp_path):
+    """A context peak (PeakResult.context) is a neighbour fitted only so
+    the line beside it is not biased; it is never an efficiency point. So
+    Calibrate from Fitted Peaks does not list it -- otherwise "Suggest
+    remaining" could give it an energy and export_points would send its
+    area to CalEnEff. The labels keep counting it, so they still name the
+    peak Fit Results shows."""
+    import dataclasses
+
+    main_window, active = _window_with_two_fits(tmp_path)
+    line = active.fits[1].peaks[0]
+    neighbour = dataclasses.replace(line, position=line.position + 40.0, context=True)
+    active.fits[1].peaks = [neighbour, line]
+    active.fits[0].peaks[0].context = True
+
+    choices = main_window.fitted_peak_choices()
+    assert [choice[0] for choice in choices] == ["Fit 2, peak 2"]
+    assert choices[0][1] == pytest.approx(420.0, abs=2.0)
+    # One real peak is not enough to draw a line through.
+    main_window._update_operations_availability()
+    assert main_window.calibrate_from_peaks_action.isEnabled() is False
+
+
 def test_the_action_needs_at_least_two_fitted_peaks(qapp, tmp_path):
     main_window = MainWindow()
     main_window._update_operations_availability()
