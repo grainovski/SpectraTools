@@ -174,10 +174,10 @@ TIE_WIDTH_TOLERANCE = 0.25
 #: fitted widths of the lines whose width was free, or when its reduced
 #: chi-squared is above SUSPICIOUS_CHI2. Flagged fits are still exported
 #: and listed in the summary: the user unticks a point if they disagree.
-#: Twenty, not a few: at 4 M counts the LaBr3 line shape alone gives a
-#: reduced chi-squared of 30-130 on a right area (122, 344, 1408 keV of
-#: the Eu-152 fixture), and a hard cut would drop the lowest efficiency
-#: point.
+#: Twenty, not a few: on the LaBr3 Eu-152 spectrum the strong lines at
+#: 122, 344 and 1408 keV (0.6-4.3 M counts) give a reduced chi-squared
+#: of 43-128 from the line shape alone, with areas within 0.9 % of hand
+#: fits, and a hard cut would drop the lowest efficiency point.
 WIDTH_TREND_TOLERANCE = 0.10
 SUSPICIOUS_CHI2 = 20.0
 
@@ -1226,8 +1226,9 @@ class RefitOutcome:
 
     `results` are one FitResult per line fitted; `pairs` the matching
     [(fitted channel, energy)]. The line is always `result.peaks[0]`; any
-    further peak in a result is a listed line fitted beside it
-    (`alongside`), never exported. A blended line's share of its peak is
+    further peak in a result is either a found neighbour fitted with it
+    (PeakResult.context) or a listed line fitted beside it (`alongside`);
+    neither becomes an efficiency point. A blended line's share of its peak is
     not decided here but where every efficiency point is made,
     caleneff_export.share_blended_areas, so the automatic run and the
     hand-assigned dialog cannot disagree about it.
@@ -1388,7 +1389,10 @@ def refit_source_lines(x, counts, lines, calibration,
     width is free when it is the strongest peak of its group and
     otherwise borrowed from the strongest neighbour on the width trend
     (_width_ties). Neighbours are marked `context` on their PeakResult:
-    they are drawn and logged with the fit, never exported. The first of
+    they are drawn and logged with the fit, appear in fit exports marked
+    as context, and never become efficiency or calibration points
+    (caleneff_export.committed_peaks and Calibrate from Fitted Peaks
+    leave them out). The first of
     these that gives a fit wins (`steps` on the outcome says which):
 
     1. the group, with the listed lines beside it (below) if any;

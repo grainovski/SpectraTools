@@ -1001,10 +1001,14 @@ also when the weaker one is unticked. Fit Results still shows the whole
 peak. The split is the same one Calibrate from Fitted Peaks makes, so
 reopening that dialog afterwards shows the same points. A line with no
 visible peak of its own that falls inside another
-line's fit window is fitted there as a second peak, held where the
-calibration puts it and as wide as the line beside it, so that its
-counts are not taken for the other line's; it is not exported itself,
-and the status bar counts it as fitted beside a stronger neighbour. A
+line's fit window is fitted there as one more peak of that fit, after
+the line and any neighbours fitted with it, held where the calibration
+puts it and as wide as the line, so that its counts are not taken for
+the other line's. It is not an efficiency point of its own: the run gives
+it no energy, and it shows in Fit Results and the fit exports as an
+ordinary peak. Because it sits on its own line, the area sharing does not
+count that line as blended into the other's peak. The status bar counts
+it as fitted beside a stronger neighbour. A
 neighbour the source file does not list -- a line from the room around
 the detector, or one missing from the file -- cannot be recognised this
 way; see "When B is too high" in the Knowledge Database.</p>

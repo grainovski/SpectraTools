@@ -102,8 +102,8 @@ def _reference_points(run):
     replaced by its accepted reference area; errors and intensities stay
     the refit's, so only the area differs."""
     rows = run["rows"]
-    N = np.array([next(v for k, v in REFERENCE.items() if abs(k - r.energy) < 1.1)
-                  for r in rows], dtype=float)
+    # _nearest asserts the nearest reference line is within 1 keV.
+    N = np.array([REFERENCE[_nearest(r.energy, REFERENCE)] for r in rows], dtype=float)
     return (np.array([r.energy for r in rows]), N,
             np.array([r.area_err for r in rows]),
             np.array([r.intensity_pct for r in rows]),
