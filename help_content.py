@@ -969,6 +969,26 @@ are counted in the status bar rather than fitted: an area fitted where
 there is no peak would sit on the efficiency curve as if it were
 one.</li>
 </ol>
+<p><b>Where the refit reads its background.</b> Each line is refitted
+<b>together with the neighbouring peaks whose tails reach its background
+windows</b>, not alone. The two background windows are 1.5 found widths
+wide and lie 2.5 to 4 found widths beyond the outermost peak of that group
+on each side (the found width is the one the peak search measured); the
+background under the peaks is a <b>floating straight line</b> fitted with
+them. An isolated line gets the same windows. A neighbour is included
+when it is at least 5 % as prominent as the line, at most 3 neighbours
+join, and a neighbour is fitted only so that its counts are not taken for
+the line's: it is drawn and logged with the fit, but it is never exported
+and never becomes an efficiency point. Where a crowded stretch gives no
+such group, the refit reads the background in the <b>valleys</b> beside the
+line instead, and as a last resort from the windows the identification
+fits use. A fit whose result looks wrong is flagged, not dropped: the
+status bar then ends with, for example, <i>2 fits with a suspicious
+background (121.8, 344.3 keV)</i>, and those lines are still exported.
+Untick a point you do not trust. On a germanium detector a flag on a
+strong line usually means the line shape, which has no tail term, not
+the background. The Knowledge Database ("How the automatic refit chooses
+its background") gives the rules in full.</p>
 <p><b>A line's point counts that line, not its neighbours.</b> Two lines
 of the source close enough to make a single peak share it: the stronger
 line is fitted, the weaker is counted in the status bar as blended, and
@@ -2505,6 +2525,91 @@ f&sup2; for a spectrum scaled by f), so a scaled
 spectrum finds the peaks its counts do.
 A peak too close to the end of the spectrum for a background window on
 both sides is skipped rather than fitted against nothing.</p>
+
+<h3>How the automatic refit chooses its background</h3>
+<p>On OK, Automatic Calibration refits every ticked line it can see, and
+the area of each refit is what CalEnEff and the efficiency fit receive.
+Until 7.4.6 each line was fitted alone, against a straight line fixed
+through two windows searched outward for a stretch clear of every found
+peak. On a LaBr<sub>3</sub> Eu-152 spectrum, where no stretch near a peak
+is flat, that put the windows of 867, 964 and 1408 keV 150-250 keV away,
+a straight line through them missed the curved continuum under the peak,
+and the areas were off by +9.6 %, &minus;10.3 % and &minus;14.3 %
+against areas measured by hand under a local background. Now they are
+within 2.1 %.</p>
+<p><b>The group.</b> A line is fitted in one fit with the found
+photopeaks that count as neighbours: broad features never count, and a peak
+counts only when it is at least 5 % as prominent as the line (a weaker one
+disturbs a window by less than the window's own noise, and is left to the
+background). The window on each side is 1.5 found widths wide, its inner
+edge 2.5 found widths beyond the centre of the outermost peak of the group
+on that side, so it spans 2.5 to 4 found widths. When a counting
+neighbour's keep-away zone (1.5 of its own found widths either side of its
+centre) overlaps that window or lies between the window and the group, the neighbour
+joins the group and the window moves out beyond it; at most 3 neighbours
+join, both sides together. The fit region runs from the outer edge of the
+left window to the outer edge of the right one, and the background is a
+<b>floating straight line</b>: its two parameters are fitted with the
+peaks (the same option as Fit background in the Fit Parameters panel),
+starting from the windows. An isolated line is a group of one, with the
+same windows. A source line the search found no peak for, but which lies
+inside the fit region, is added at the position the calibration gives it,
+with the width of the line being fitted, so that its counts are not taken
+for the line's.</p>
+<p><b>Widths.</b> A neighbour's width is free: it is only there to
+take its own counts away, and an unresolved doublet (on the LaBr<sub>3</sub>
+spectrum the peak found at 1464 keV is the La-138 1436 and 1468 keV pair)
+would otherwise widen the line. The width of the line itself is free when it
+is the most prominent peak of its group. Otherwise, when a neighbour more prominent than the line has a found
+width within 25 % of the resolution trend, the line's width is tied to that
+neighbour's (the most prominent such one) times the ratio of the widths the
+trend expects at the two positions, so that a weak line beside a strong one
+gets a width along the trend: 867 keV is tied to 779 keV this way. A
+neighbour wider than the trend by more than 25 % is not used as the source.</p>
+<p><b>Neighbours are context.</b> A neighbour fitted this way is marked
+context on its peak. It is drawn and logged with the fit, is never an
+efficiency point and does not change how a blended line's area is shared.
+In an export a context peak is marked: <code>"context": true</code> in the
+JSON Lines record, <code>yes</code> in the trailing <code>context</code>
+column of the CSV, and a dagger beside the peak number in the LaTeX table.</p>
+<p><b>The fallback chain.</b> The first step that gives a fit is used.
+Step 1 is the group, with the pinned source lines above if there are any.
+Step 2 is the group without those lines, tried only when there were some
+and step 1 failed. Step 3 uses valley windows, which is tried when no group can be built
+(more than 3 neighbours would join, or a window would leave the spectrum or
+hold a channel that an efficiency correction set to zero) or when its fits
+fail: on each side the window is 1 found width of the line wide,
+centred on the lowest point of the smoothed spectrum between the line and
+its nearest counting neighbour, and the line is fitted alone, so that the
+tail of a neighbour beyond the valley goes into the floating background (a
+side with no neighbour takes the ordinary window). Step 4 is the old
+searched windows with the fixed line, exactly as before 7.4.6, so that no
+line fitted then is skipped or failed now. A step 1 to 3 fit counts as failed when one of its group's peaks
+is more than twice as wide as the found-width trend expects, has moved more
+than one expected width from the peak it started on, or has no positive
+area. A line is skipped, not fitted, when even step 4 finds no clear
+background. After all the lines are fitted the width trend is recomputed from
+the fitted widths, and a fit that is then judged a runaway is fitted again from the
+next step of its own chain, at most three times over.</p>
+<p><b>The suspicious background flag.</b> A refit is flagged when its
+fitted width is more than 10 % off the trend through the fitted widths of the
+lines whose width was free; when its reduced chi-squared is above 20; or when
+it came from step 3 or 4 and a window lies farther than 5 fitted widths from the
+outermost peak on its side. A flagged fit is <b>still exported</b>; the
+status bar names the lines, as in
+<i>2 fits with a suspicious background (121.8, 344.3 keV)</i>, and you
+untick a point you disagree with. The reduced chi-squared limit is 20, not a
+few, because a strong line fitted to 4 million counts has a reduced
+chi-squared of 30 to 130 from the line shape alone, with the right area. On
+a germanium detector most flags are of this kind: they come from a reduced
+chi-squared above 20 on a strong line, which the old fits had too, because the line shape has no tail
+for the HPGe line. A flag on a strong line there usually means the line shape,
+not the background.</p>
+<p><b>What did not change.</b> The identification pass of Automatic
+Calibration and the peak fits of Align keep the windows searched outward,
+unchanged: they use centroids and widths, not areas, and their fits are replaced by this refit before anything is
+exported. A fit you make by hand and the Fit Parameters panel are unchanged
+too.</p>
 
 <h3>What the dialog remembers</h3>
 <p>Assignments are stored per spectrum for the session. They are not

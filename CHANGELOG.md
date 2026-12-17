@@ -4,6 +4,85 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [7.4.6] - unreleased
+
+The refit that Automatic Calibration runs on OK, and so the areas that
+CalEnEff and the efficiency fit receive, now reads each line's background
+beside the line instead of in windows searched 150-250 keV away. On a
+LaBr3 Eu-152 spectrum the areas of 867, 964 and 1408 keV were +9.6 %,
+-10.3 % and -14.3 % off the areas measured by hand under a local
+background; they are now within 2.1 % of it. A fit you make by hand, the
+Fit Parameters panel and every other caller of `fit_peaks` are unchanged.
+
+### Changed
+
+- **The refit fits a line together with the neighbours whose tails reach
+  its background.** The two background windows are 1.5 found widths
+  wide and lie 2.5 to 4 found widths beyond the outermost peak of the
+  group on each side; the background is a straight line floating in the
+  fit. A neighbour is a found photopeak at least 5 % as prominent as the
+  line; at most 3 join. An isolated line gets the same windows. The line's
+  width is free when it is the most prominent peak of its group, otherwise
+  tied to the most prominent neighbour's along the width trend (that
+  neighbour's found width must be within 25 % of the trend); neighbours'
+  widths are free.
+- **Fallback chain**, the first step that gives a fit wins: 1 the group
+  with the listed lines that have no peak of their own pinned beside it;
+  2 the group without those lines; 3 valley windows (1 found width wide,
+  at the lowest point between the line and its nearest neighbour), the
+  line alone; 4 the old searched windows with the fixed line, so no line
+  fitted before is skipped or failed now. A fit that the final width-trend
+  check drops as a runaway is fitted again from the next step.
+- **A "suspicious background" summary.** A refit is flagged when its width
+  is more than 10 % off the trend through the freely fitted widths, its
+  reduced chi-squared is above 20, or it came from step 3 or 4 with a
+  window farther than 5 fitted widths from the peaks. The status bar ends
+  with, for example, "2 fits with a suspicious background (121.8, 344.3
+  keV)". Flagged fits are still exported. On HPGe most flags are
+  chi-squared above 20 on strong lines, which the old fits had too; the
+  line shape has no HPGe tail.
+- **Neighbours fitted only as context are marked in exports**: `"context":
+  true` in JSON Lines, a trailing `context` column ("yes") in CSV, a dagger
+  beside the peak number in LaTeX with a caption note. They are drawn and
+  logged with the fit, never exported as results and never efficiency
+  points, and do not change how blended areas are shared.
+- **Kept on purpose:** the identification pass of Automatic Calibration,
+  gain matching and Align use `peak_search.fit_one` and its searched
+  windows as before; they need centroids and widths, not areas.
+
+### Numbers
+
+LaBr3 Eu-152 (summed CH0+CH1, rebinned x2), refit areas against the areas
+measured by hand under a local background (before = 7.4.5, now = 7.4.6):
+
+| line (keV) | reference area | before | now |
+|---|---|---|---|
+| 121.78 | 4312800 | +3.6 % | 0.0 % |
+| 244.70 | 1010400 | -3.1 % | 0.0 % |
+| 344.2 | 2786500 | -3.4 % | +0.1 % |
+| 778.7 | 624400 | +3.6 % | -1.4 % |
+| 866.39 | 201100 | +9.6 % | +1.3 % |
+| 964.05 | 545600 | -10.3 % | +2.1 % |
+| 1408.01 | 605400 | -14.3 % | -0.9 % |
+
+Widths now rise with energy (778.7 < 866.4 < 964.1 < 1408.0 keV);
+before, 964 keV (18.5 keV) was narrower than 867 keV (22.3 keV).
+
+HPGe Eu-152 (33 lines fitted before): 12 move by more than 1 %, all by the
+local group: 367.79 (+3.3 %), 416.02 (+1.4 %), 586.27 (-3.6 %), 656.49
+(+3.4 %), 719.35 (-4.2 %), 867.38 (-1.1 %), 919.34 (+1.3 %), 1005.27
+(+3.2 %), 1085.84 (+2.7 %), 1212.95 (+1.9 %), 1249.94 (-2.3 %) and 1292.78
+keV (-17.7 %). The last is a correction: the old windows were so far out
+that the fit took in the tail of the 1299.14 keV line. 674.64 keV is
+exported now (one runaway fewer); no line that was fitted is lost.
+
+### Help
+
+- How to, section 12, and the Knowledge Database, "How the automatic
+  refit chooses its background": the group, the windows, the widths, the
+  fallback chain, the flag, and that the identification pass is
+  unchanged.
+
 ## [7.4.5] - 2026-12-16
 
 Align Spectra to Peak on four or more regions now maps each spectrum by a

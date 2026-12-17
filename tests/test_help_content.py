@@ -2939,18 +2939,6 @@ def test_howto_quotes_a_quadratic_status_as_the_code_computes_it():
         assert quoted in kb, quoted
 
 
-def test_installer_and_install_guide_name_7_4_5():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(root, "packaging", "windows", "installer.iss"),
-              encoding="utf-8") as fh:
-        assert '#define AppVersion "7.4.5"' in fh.read()
-    with open(os.path.join(root, "packaging", "windows", "INSTALL.md"),
-              encoding="utf-8") as fh:
-        guide = fh.read()
-    assert guide.count("SpectraTools-v7.4.5-Setup.exe") == 3
-    assert "v7.4.4" not in guide
-
-
 def test_changelog_has_a_7_4_5_section_above_7_4_4():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8") as fh:
@@ -3106,3 +3094,82 @@ def test_kb_page_unchanged_by_the_before_option():
 
 def test_about_page_has_no_contents_block():
     assert 'id="contents"' not in build_about_html()
+
+
+# ------------------------- 7.4.6: the automatic refit reads its background locally
+
+
+def _refit_sections():
+    return (_section(build_howto_html(), "12. Automatic calibration"),
+            _section(build_knowledge_database_html(),
+                     "How the automatic refit chooses its background"))
+
+
+def test_help_says_the_refit_fits_neighbours_with_a_local_floating_background():
+    import auto_calibrate
+    import peak_search
+
+    howto, kb = _refit_sections()
+    inner = f"{peak_search.LOCAL_BG_INNER_FWHM:g}"
+    outer = f"{peak_search.LOCAL_BG_INNER_FWHM + peak_search.BG_WINDOW_FWHM:g}"
+    assert (inner, outer) == ("2.5", "4")
+    for text in (howto, kb):
+        assert f"{inner} to {outer} found widths" in text
+        assert "floating" in text and "straight line" in text
+    assert f"at most {peak_search.MAX_GROUP_NEIGHBOURS} neighbours" in kb
+    assert f"{peak_search.VALLEY_WINDOW_FWHM:g} found width" in kb
+    assert f"{auto_calibrate.NEAR_WINDOW_FWHM:g} fitted widths" in kb
+    assert f"{auto_calibrate.SUSPICIOUS_CHI2:g}" in kb
+    assert f"{round(100 * auto_calibrate.WIDTH_TREND_TOLERANCE)} %" in kb
+    assert f"{round(100 * peak_search.WEAK_NEIGHBOUR_FRACTION)} %" in kb
+    assert "867, 964 and 1408 keV" in kb
+
+
+def test_help_names_the_valley_fallback_and_the_suspicious_background_summary():
+    import auto_calibrate
+
+    outcome = auto_calibrate.RefitOutcome()
+    outcome.results = [object()]
+    outcome.suspicious = [121.8, 344.3]
+    quoted = outcome.summary("Eu-152").split("; ")[-1].rstrip(".")
+    assert quoted == "2 fits with a suspicious background (121.8, 344.3 keV)"
+    howto, kb = _refit_sections()
+    for text in (howto, kb):
+        assert "suspicious background" in text
+        assert "still exported" in text
+    assert "valley" in kb and "valley" in howto
+    assert "the line shape has no tail" in kb
+    assert "marked context" in kb
+    for step in ("Step 1", "Step 2", "Step 3", "Step 4"):
+        assert step in kb
+    for what in ('"context": true', "trailing <code>context</code> column", "dagger"):
+        assert what in re.sub(r"\s+", " ", build_knowledge_database_html()), what
+
+
+def test_help_says_the_identification_pass_keeps_its_windows():
+    howto, kb = _refit_sections()
+    assert "identification" in kb and "unchanged" in kb
+
+
+def test_installer_names_7_4_6():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "packaging", "windows", "installer.iss"),
+              encoding="utf-8") as fh:
+        assert '#define AppVersion "7.4.6"' in fh.read()
+    with open(os.path.join(root, "packaging", "windows", "INSTALL.md"),
+              encoding="utf-8") as fh:
+        guide = fh.read()
+    assert guide.count("SpectraTools-v7.4.6-Setup.exe") == 3
+    assert "v7.4.5" not in guide
+
+
+def test_changelog_has_a_7_4_6_section_above_7_4_5():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8") as fh:
+        log = fh.read()
+    assert "## [7.4.6] - " in log
+    new = log.split("## [7.4.6] - ", 1)[1].split("## [7.4.5]", 1)[0]
+    assert log.index("## [7.4.6]") < log.index("## [7.4.5]")
+    for energy in ("867", "964", "1408"):
+        assert energy in new
+    assert "1292.78" in new and "674.64" in new
