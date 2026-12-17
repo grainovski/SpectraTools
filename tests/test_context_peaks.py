@@ -3,9 +3,6 @@ It is saved with the fit but never becomes an efficiency point."""
 
 import json
 
-import numpy as np
-import pytest
-
 import fit_persist
 from caleneff_export import committed_peaks, share_blended_areas
 from peak_fit import FitResult, PeakResult
