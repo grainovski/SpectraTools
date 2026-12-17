@@ -91,6 +91,9 @@ exported now (one runaway fewer); no line that was fitted is lost.
   refit chooses its background": the group, the windows, the widths, the
   fallback chain, the flag, and that the identification pass is
   unchanged.
+- Knowledge Database, "Self-radiation of LaBr3 detectors": the
+  lines and backgrounds of the 138La decay and the 227Ac chain in the
+  crystal, and what each does to a measurement.
 
 ## [7.4.5] - 2026-12-16
 

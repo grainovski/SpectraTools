@@ -3187,3 +3187,42 @@ def test_changelog_has_a_7_4_6_section_above_7_4_5():
     for energy in ("867", "964", "1408"):
         assert energy in new
     assert "1292.78" in new and "674.64" in new
+
+def _labr_self_section():
+    kb = build_knowledge_database_html()
+    heads = re.findall(r"<h2 id=\"[^\"]*\">(.*?)</h2>", kb)
+    found = [h for h in heads if "labr" in h.lower() and "self" in h.lower()]
+    assert len(found) == 1, heads
+    text = _section(kb, found[0])
+    return kb, heads, found[0], text
+
+
+def test_kb_has_a_labr3_self_radiation_section_after_gain_matching():
+    kb, heads, title, _text = _labr_self_section()
+    gain = [i for i, h in enumerate(heads) if h == "Gain matching two detectors"]
+    assert gain and heads.index(title) == gain[0] + 1
+    contents = kb.split('<div id="contents"', 1)[1].split("</div>", 1)[0]
+    assert f">{title}</a>" in contents
+
+
+def test_labr3_self_radiation_section_gives_the_lines_and_their_effects():
+    _kb, _heads, _title, text = _labr_self_section()
+    flat = re.sub(r"\s+", " ", text)
+    for what in ("1435.8", "788.7", "1473", "1441", "35 keV", "260", "1.5 Bq",
+                 "1460.8", "867", "964", "automatic refit",
+                 "How the automatic refit chooses its background",
+                 "Subtract Spectra", "live time", "coincidence"):
+        assert what in flat, what
+    assert re.search(r"227\s*Ac", flat)
+    assert "1050" in flat or "1 050" in flat
+    assert "117" not in flat and "KRF" not in flat
+    for source in ("Quarati", "arXiv:2007.07552", "S0969804315303328"):
+        assert source in flat, source
+
+
+def test_changelog_7_4_6_mentions_the_labr3_self_radiation_section():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8") as fh:
+        log = fh.read()
+    new = log.split("## [7.4.6] - ", 1)[1].split("## [7.4.5]", 1)[0]
+    assert "Self-radiation of LaBr3" in new

@@ -3829,6 +3829,123 @@ describes. For CH1 the two maps are applied as one, so each value is dithered
 once rather than twice. CH0 of a corrected file is dithered too, from a seed of
 its own.</p>
 
+<h2>Self-radiation of LaBr<sub>3</sub> detectors</h2>
+<p>A LaBr<sub>3</sub>:Ce crystal is radioactive. Lanthanum has one
+radioactive isotope, <sup>138</sup>La (natural abundance about 0.09 %, half-life
+about 1.0&times;10<sup>11</sup> y; measurements give 1.01 to
+1.05&times;10<sup>11</sup> y). In LaBr<sub>3</sub>:Ce it makes about
+1.5 Bq per cm&sup3; of crystal (1.53(7) Bq/cm&sup3; has been measured), about
+520 decays per second in a 3&Prime;&times;3&Prime; crystal. This activity is in
+every spectrum the detector records, with or without a source, and the
+structures below belong to it, not to the source.</p>
+<p><b>The two decay branches.</b> The evaluation of the Decay Data
+Evaluation Project (DDEP; Bé <i>et al.</i> 2015) gives two:</p>
+<ul>
+<li><b>Electron capture</b>, 65.2(6) %, to <sup>138</sup>Ba, followed by a
+1435.8 keV gamma ray.</li>
+<li><b>Beta-minus decay</b>, 34.8(6) %, to <sup>138</sup>Ce, followed by a
+788.7 keV gamma ray. The beta spectrum ends at about 260 keV (258 and 263 keV
+are quoted).</li>
+</ul>
+<p>The decay happens inside the crystal, so what the crystal sees depends on
+which products it also absorbs. The table lists every structure that results.</p>
+<table>
+<tr><th>Energy</th><th>Origin</th><th>Shape</th><th>Branch</th></tr>
+<tr><td>about 35 keV (centroid measured at about 35.5 keV)</td>
+<td>The 1435.8 keV gamma escapes; only the atomic relaxation is absorbed: Ba
+K X-rays (32 to 38 keV) and Auger electrons</td><td>Peak</td>
+<td>Electron capture</td></tr>
+<tr><td>about 1441 keV</td>
+<td>1435.8 keV gamma plus an L capture (L X-rays at about 5 keV and Auger
+electrons), or plus a Ba K X-ray that escapes</td><td>Sum line</td>
+<td>Electron capture</td></tr>
+<tr><td>about 1473 keV</td>
+<td>1435.8 keV gamma plus the whole K capture, 37.4 keV (the Ba K binding
+energy)</td><td>Sum line</td><td>Electron capture</td></tr>
+<tr><td>0 to about 260 keV</td>
+<td>The beta is absorbed, the 788.7 keV gamma escapes</td>
+<td>Continuum</td><td>Beta-minus</td></tr>
+<tr><td>789 to about 1050 keV (789 + about 260)</td>
+<td>The beta and the 788.7 keV gamma are both absorbed and add</td>
+<td>Continuum, not a line</td><td>Beta-minus</td></tr>
+<tr><td>Below 788.7 and below 1435.8 keV</td>
+<td>Compton scattering of each gamma ray inside the crystal</td>
+<td>Smooth continuum</td><td>Both</td></tr>
+<tr><td>about 1.5 to 2.5 MeV on the gamma scale</td>
+<td>Alpha decays of the <sup>227</sup>Ac chain (see below)</td>
+<td>Alpha peaks</td><td>Not <sup>138</sup>La</td></tr>
+<tr><td>1460.8 keV</td>
+<td><sup>40</sup>K in the surroundings, for example the photomultiplier
+glass</td><td>Line</td><td>Not <sup>138</sup>La</td></tr>
+</table>
+<p><b>The 1441 and 1473 keV structure.</b> After electron capture the atom
+relaxes by emitting Ba K X-rays (K&alpha; 32.1 keV and K&beta; 36.4 keV, as
+weighted averages), L X-rays at about 5 keV and Auger electrons. All of it is
+absorbed together with the gamma ray. K capture therefore gives a sum peak at
+1435.8 + 37.4 = about 1473 keV; L capture, or a K X-ray that escapes, gives
+about 1441 keV. At the resolution of a scintillator the two overlap as one
+broad structure, often quoted as &ldquo;1436/1468 keV&rdquo;. On the EU_ALL
+test spectrum (<code>tests/fixtures/labr_eu152/</code>) the peak search finds
+it as one peak near 1464 keV, wider than the resolution trend. The 1460.8 keV
+line of <sup>40</sup>K falls on the same structure and adds to it.</p>
+<p><b>The 35 keV peak.</b> When the 1435.8 keV gamma ray leaves the crystal, only
+the atomic relaxation is seen, a peak near 35 keV. It lies next to the Sm K
+X-rays of Eu-152 (about 40 to 46 keV), the line that
+<code>152Eu_LaBr.sou</code> lists at 41.0 keV, and the two are not resolved
+from each other.</p>
+<p><b>The beta branch gives continua, not lines.</b> The beta is always
+absorbed in the crystal. If the 788.7 keV gamma ray is absorbed as well, the two
+add and fill a continuum from 789 up to about 1050 keV. If the gamma ray
+escapes, the beta alone gives a continuum from 0 to about 260 keV. A clean
+788.7 keV peak appears only in <i>another</i> detector, for example the second
+LaBr<sub>3</sub> of a pair, that catches the escaping gamma ray. In the same way an
+escaping 1435.8 keV gamma ray gives a true 1436 keV line there.</p>
+<p><b>The actinium contamination.</b> Actinium is chemically like lanthanum, so
+<sup>227</sup>Ac (half-life 21.77 y) enters the crystal with it, and its
+decay chain is inside the crystal too: the alpha emitters <sup>227</sup>Th,
+<sup>223</sup>Ra, <sup>219</sup>Rn, <sup>215</sup>Po and <sup>211</sup>Bi (alpha
+energies 5.0 to 7.4 MeV) and the beta emitters <sup>211</sup>Pb,
+<sup>211</sup>Bi and <sup>207</sup>Tl. An alpha particle gives less light per
+MeV than a gamma ray (quenching), so the alphas appear as peaks between about
+1.5 and 2.5 MeV on the gamma scale. The total measured was about 0.05 Bq per
+cm&sup3; (a BrilLanCe 380 crystal); it differs from crystal to crystal.</p>
+<p><b>What it does to a measurement.</b></p>
+<ul>
+<li><b>867 and 964 keV.</b> The 789 to 1050 keV continuum curves the background
+under both lines. That is why the automatic refit reads each line's background
+beside the line, not in windows far away: see "How the automatic refit chooses
+its background" in this database.</li>
+<li><b>1441/1473 keV.</b> Fit it as a neighbour of the 1408 keV line when it
+is in the way. Do not add it to a source file (<code>.sou</code>): a listed
+line is exported as an efficiency point, and this structure is not a source
+line.</li>
+<li><b>122 and 245 keV.</b> The 0 to about 260 keV beta continuum lies under
+both.</li>
+<li><b>The 35 keV peak.</b> It lies beside the Sm K X-rays and can pull the
+fit of the 41.0 keV line.</li>
+<li><b>Subtracting it.</b> The self-activity is the same in every spectrum of
+that crystal, so a long background run without a source, on the same detector
+and at the same gain, removes it. Subtract it with Operations &gt; Subtract
+Spectra..., with the factor set to the live time of the source run divided by
+that of the background run, as for a room background. The price is the
+statistical noise of the background run.</li>
+<li><b>Coincidence measurements.</b> With two LaBr<sub>3</sub> detectors in a
+&gamma;&gamma; measurement, the self-activity of one crystal is seen in the
+other. The 788.7 keV gamma ray in one detector with the beta continuum in the
+other makes real coincidences, so they do not go away in the random
+subtraction. Gain matching puts both detectors on one scale first (see
+"Gain matching two detectors"); a drift between runs is corrected as in
+"Aligning spectra".</li>
+</ul>
+<p><b>Sources.</b> Decay data: the DDEP evaluation (M.-M. Bé <i>et al.</i>,
+2015) as used by F. G. A. Quarati <i>et al.</i>, <i>Appl. Radiat. Isot.</i>
+<b>108</b> (2016) 30, doi:10.1016/j.apradiso.2016.01.017. Activity and lines:
+&ldquo;Determination of LaBr<sub>3</sub>(Ce) internal background using a HPGe
+detector and Monte Carlo simulations&rdquo;, <i>Applied Radiation and
+Isotopes</i> (published online 22 December 2015),
+ScienceDirect article S0969804315303328.
+The <sup>227</sup>Ac chain and the 35 keV peak: arXiv:2007.07552.</p>
+
 <h2>Random subtraction in a sorted γγ matrix</h2>
 <figure>
 <img src="{time_windows_src}" alt="Time-difference spectrum with prompt and random windows">
