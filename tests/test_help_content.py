@@ -3167,16 +3167,21 @@ def test_help_says_the_identification_pass_keeps_its_windows():
     assert "replaces the identification fits before anything is exported" in kb
 
 
-def test_installer_names_7_4_6():
+def test_installer_names_the_current_version():
+    """installer.iss and the Windows INSTALL.md examples name the version of
+    the newest CHANGELOG entry (scripts/release.py bump sets both). Read from
+    the CHANGELOG, so a freeze does not need this test edited."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8") as fh:
+        version = re.search(r"^## \[(\d+\.\d+\.\d+)\]", fh.read(), re.M).group(1)
     with open(os.path.join(root, "packaging", "windows", "installer.iss"),
               encoding="utf-8") as fh:
-        assert '#define AppVersion "7.4.6"' in fh.read()
+        assert f'#define AppVersion "{version}"' in fh.read()
     with open(os.path.join(root, "packaging", "windows", "INSTALL.md"),
               encoding="utf-8") as fh:
         guide = fh.read()
-    assert guide.count("SpectraTools-v7.4.6-Setup.exe") == 3
-    assert "v7.4.5" not in guide
+    named = re.findall(r"SpectraTools-v(\d+\.\d+\.\d+)-Setup\.exe", guide)
+    assert named == [version] * 3, named
 
 
 def test_changelog_has_a_7_4_6_section_above_7_4_5():

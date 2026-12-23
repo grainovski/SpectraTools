@@ -22,7 +22,6 @@ Stages, in the order a release runs them:
 Exit code 0 = stage OK, 1 = stage failed (the summary says where to look).
 Run from anywhere:  .venv/Scripts/python.exe scripts/release.py <stage> ...
 """
-from __future__ import annotations
 
 import argparse
 import datetime as dt
