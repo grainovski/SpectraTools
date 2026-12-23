@@ -103,7 +103,8 @@ def test_a_supplied_variance_is_masked_to_the_fit_region():
     mask as y_fit. If it were used unmasked the shapes would not even
     broadcast, and if it were mis-sliced the weights would silently
     belong to the wrong channels -- so compare against a fit whose
-    variance differs ONLY outside the fit region, which must be
+    variance differs ONLY outside the fit region and the two background
+    regions (whose variance enters the errors, 7.5.0), which must be
     identical.
     """
     y = _gaussian_spectrum()
@@ -111,8 +112,8 @@ def test_a_supplied_variance_is_masked_to_the_fit_region():
     variance = poisson_variance(y)
 
     tampered = variance.copy()
-    tampered[:40] *= 1000.0     # entirely left of the fit region
-    tampered[160:] *= 1000.0    # entirely right of it
+    tampered[21:80] *= 1000.0       # between the left region and the fit region
+    tampered[121:180] *= 1000.0     # and on the other side
 
     inside_only = fit_peaks(x, y, (0, 20), (180, 199), (80, 120), [100.0], variance=variance)
     tampered_fit = fit_peaks(x, y, (0, 20), (180, 199), (80, 120), [100.0], variance=tampered)

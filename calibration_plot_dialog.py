@@ -510,6 +510,12 @@ class CalibrationPlotDialog(QDialog):
         exported file agree by construction: a user who exports these peaks
         and runs CalEnEff on them gets the numbers this dialog showed.
 
+        With one exception (7.5.0): a line whose intensity is no better known
+        than itself (na24.sou's escape peaks, 10000 +- 100000) is a
+        placeholder. It has no weight in the fit, yet it counted as a point,
+        and most Monte Carlo draws were rejected because its drawn intensity
+        came out negative. The exported file keeps it.
+
         Excluded points are dropped FIRST. One the user rejected from the
         energy calibration must not silently steer the efficiency curve.
         """
@@ -521,7 +527,8 @@ class CalibrationPlotDialog(QDialog):
             rows, _skipped = build_rows(used, self._source_lines)
         except ExportError:
             return []
-        return rows
+        return [row for row in rows
+                if not 0 < row.intensity_pct <= row.intensity_pct_err]
 
     def _efficiency_blocked_reason(self):
         """Why the efficiency calibration cannot run, or None.

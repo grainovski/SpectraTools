@@ -4,6 +4,136 @@ All notable changes to SpectraTools are documented here, starting from
 version 2.0.0. Dates are when the version was frozen and released, not
 when individual pieces of work happened.
 
+## [7.5.0] - 2026-12-23
+
+Sort List-Mode γγ Data now works with any number of detectors: it reads
+from the data which ones there are and pairs each with every other. The
+release also carries the corrections of a full audit of the program, its
+speed and its Help pages. **Some numbers move**, mostly uncertainties; they
+are listed first under Changed. Tests: 3442 (was 3216).
+
+### Added
+
+- **Three or more detectors in one sort.** Every digitizer input with events
+  in the first file is a detector; the program never asks how many there
+  are. With three or more, step 1 lists them, all ticked, and sorts every
+  detector pair into one matrix (untick one to leave it out, or choose a
+  single X detector to sort one pair as before). Each detector is
+  gain-matched onto one reference, its later files are tracked for gain
+  shifts, and its time offset is measured from the prompt peaks and taken
+  off, so that one prompt window serves all pairs. Step 5 can also write the
+  matrix of each detector pair. Two-detector data sort as before. HowTo 16
+  and "Coincidences of several detectors" in the Knowledge Database explain
+  it.
+- **Several digitizer boards.** Channel n of every board used to be taken for
+  one detector. The board is now read, and an input of a second board is
+  named with it.
+- **The status bar gives the worst residual** after Calibrate from Fitted
+  Peaks, as the Help always said it did.
+
+### Changed -- numbers that move
+
+- **Peak fits with the usual two-region background:** the errors of
+  position, FWHM and the other parameters now include the uncertainty of the
+  background regions, as the areas' have since 7.4.0. FWHM errors grow by up
+  to about 1.4 times with narrow regions, position errors by a few percent,
+  and the calibration weights with them.
+- **Full area:** its error left out the FWHM's own uncertainty, which is the
+  larger part for a weak peak on a high background; there it was several
+  times too small.
+- **Integration:** FWHM errors are half of what they were. TV leaves a factor
+  of 2 out of the conversion, and so did this program. The errors of the
+  centroid, FWHM and skewness of the background and net layers treat the
+  fitted background line as one line, as the area's already did.
+- **Fits with Left tail or Step** could end on a mirrored shape (a negative
+  sigma) while the normal one was reported and drawn; the model is now the
+  same for both signs. A tail or step fraction that reaches its limit no longer
+  stops the other parameters short of their best values. Most such fits are
+  unchanged, a few change visibly, and a few very weak multiplets are now
+  refused. Plain Gaussian fits give the same values as before.
+- **Fit background with a held Level or Slope:** the held coefficient is exact
+  and no longer borrows the error of the marked regions.
+- **Radware efficiency:** the applied curve is the mean of Monte Carlo refits,
+  many of which stopped in a worse minimum than the fit itself. It moves by up
+  to 11% (at 2448 keV) on a real Ra-226 calibration, by nothing visible on
+  Eu-152. KRF is unchanged.
+- **Examine in the efficiency window** quotes the same uncertainty as the band
+  beside it (widened by the Birge ratio); it was several times smaller.
+- **Projections of a symmetrized matrix** from a .mtx, ROOT or CoMPASS file
+  allow for the doubled diagonal in their errors, as cuts already did. A cut
+  whose background shares channels with its gate no longer counts the shared
+  channels as independent.
+- **Add or Subtract with the same spectrum twice** gives the right variance.
+
+### Fixed -- list mode and gain matching
+
+- The time bins follow the ticks of the two detectors sorted; a third
+  detector with a finer clock used to leave bins that can never be filled and
+  a wrong random weight.
+- Gain-shift tracking and re-anchoring refuse a drift outside 0.8 to 1.25: a
+  missing line could be replaced by the backscatter peak, reported as
+  corrected and applied. With coefficients loaded from another run, files 2
+  onwards are no longer pulled away from file 1.
+- A peak whose position error is unknown no longer dominates the gain fit, and
+  the saved coefficients name the run they come from.
+- info.txt of a different run is never taken, subruns count their run's live
+  time once, and a file replaced on disk is sorted again.
+
+### Fixed -- matrices, spectra and calibration
+
+- **Normalize Spectra** on a marked region sums the same channels of every
+  spectrum when their bin widths differ, and skips a spectrum that reads zero
+  or less there instead of turning it upside down.
+- Symmetrize offers "one scale" only when the axes' offsets agree as well as
+  their bin widths. Show Heatmap works for long, thin matrices. A matrix
+  file changed while it is being opened, or too big for the cache, no longer
+  spoils the cache.
+- Pressing OK in Calibration... keeps the fitted calibration's covariance, on
+  which every keV uncertainty depends. Suggest remaining does not give one
+  energy to two peaks, and a refused automatic calibration leaves the
+  energies you assigned.
+- A held Fit parameter keeps its full value, not the six digits shown, and
+  follows a change of calibration; so does the matrix panel's table. Fits with
+  an undetermined tail can be loaded again. Refitting a double-clicked
+  automatic fit keeps its tied widths and context marks. The LaTeX table
+  rounds to the uncertainty.
+- Lines whose intensity in the .sou file is only a placeholder (10000 ±
+  100000 in na24.sou, 511 keV in na22.sou) are not points of the efficiency fit; the CalEnEff
+  export keeps them.
+
+### Fixed -- files and the main window
+
+- A ROOT file with several cycles of a histogram opens and reloads the newest
+  one, and lists each object once; older cycles are not offered.
+- Save Spectrum writes to a temporary file first, so a failed save leaves the
+  old file intact. .spk refuses counts beyond its 32-bit cells. The CalEnEff
+  export keeps significant digits for small areas. .n42 files with an unknown
+  encoding are reported instead of stopping the whole batch, and a calibration
+  written with extra zero terms is read.
+- Marks stay on the plot after a redraw and move with the active spectrum when
+  one is added or closed; before, Fit could use them at another channel.
+  Hiding and showing the only spectrum keeps the view. Reload after Align,
+  Multiply or Normalize clears the fits made on the changed counts. Opening a
+  file that is already open says so.
+
+### Faster
+
+- Opening a .mtx matrix for the first time: about 3 times (4.5 s to 1.5 s for
+  8192 x 8192).
+- A large JSON matrix no longer freezes the window while it is read: the
+  longest pause fell from seconds to below 0.1 s.
+- Tailed multiplet fits about 1.5 to 3 times, a pass over list-mode files about
+  a quarter, applying an efficiency about 2 times and once for all spectra
+  instead of once each, and sending list-mode singles draws the plot once.
+
+### Help pages
+
+- Corrected against the program and the literature: the origin of the step
+  under a peak, the Radware join, how closely KRF and Radware agree and how wide
+  the band is, when a flat background is exact, when a variance is larger than
+  its counts, the LaBr3 electron-capture figure and its citation. The HowTo
+  describes what Ctrl+C, Multiply, Normalize, Go To and Save really do.
+
 ## [7.4.7] - 2026-12-17
 
 The Knowledge Database section on the self-radiation of LaBr3 detectors

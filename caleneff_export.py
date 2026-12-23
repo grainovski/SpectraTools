@@ -237,13 +237,6 @@ def build_rows(assignments, source_lines):
             # the row CalEnEff refuses to load.
             skipped += 1
             continue
-        if 0 < line.intensity * scale <= intensity_pct_err:
-            # Not a measured intensity but a placeholder (na24.sou's escape
-            # peaks: 10000 +- 100000). No weight in chi2, yet it counted as
-            # a point, and most Monte Carlo draws were rejected because the
-            # drawn intensity came out negative (7.5.0).
-            skipped += 1
-            continue
         rows.append(ExportRow(
             channel=float(channel),
             channel_err=float(channel_err),

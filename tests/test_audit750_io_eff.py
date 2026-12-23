@@ -11,6 +11,7 @@ import n42_io
 import spk_io
 from atomic_write import write_atomically
 from calibration import Calibration
+from calibration_plot_dialog import CalibrationPlotDialog
 from main_window import MainWindow
 from histogram_io import ParseError
 from sou_io import load_sou
@@ -167,8 +168,11 @@ def test_placeholder_intensities_are_not_points():
     left = {}
     for path in glob.glob("sources/*.sou") or glob.glob("**/*.sou", recursive=True):
         lines = load_sou(path)
-        rows, skipped = caleneff_export.build_rows(
-            [(100.0, .1, 1000.0, 30.0, ln.energy) for ln in lines], lines)
+        points = [(100.0, .1, 1000.0, 30.0, ln.energy) for ln in lines]
+        exported, _ = caleneff_export.build_rows(points, lines)
+        dialog = types.SimpleNamespace(_points=points, _source_lines=lines, _excluded=())
+        rows = CalibrationPlotDialog._efficiency_rows(dialog)
+        skipped = len(exported) - len(rows)     # the export keeps them all
         left[path.replace("\\", "/").rsplit("/", 1)[-1]] = (len(rows), skipped)
     assert left["na24.sou"] == (3, 4)
     assert all(s == 0 for n, (_r, s) in left.items() if n not in ("na24.sou", "na22.sou")), left
