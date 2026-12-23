@@ -237,6 +237,13 @@ def build_rows(assignments, source_lines):
             # the row CalEnEff refuses to load.
             skipped += 1
             continue
+        if 0 < line.intensity * scale <= intensity_pct_err:
+            # Not a measured intensity but a placeholder (na24.sou's escape
+            # peaks: 10000 +- 100000). No weight in chi2, yet it counted as
+            # a point, and most Monte Carlo draws were rejected because the
+            # drawn intensity came out negative (7.5.0).
+            skipped += 1
+            continue
         rows.append(ExportRow(
             channel=float(channel),
             channel_err=float(channel_err),
@@ -287,7 +294,9 @@ def write_caleneff(path, rows):
             for row in rows:
                 handle.write(
                     f"{row.channel:<14.6f} {row.channel_err:<12.6f} "
-                    f"{row.area:<12.1f} {row.area_err:<10.2f} "
+                    # Significant digits, not decimals (7.5.0): an area
+                    # scaled to small numbers came out rounded, or as 0.0.
+                    f"{row.area:<14.9g} {row.area_err:<12.6g} "
                     f"{row.energy:<10.3f} {row.intensity_pct:<8.3f} "
                     f"{row.intensity_pct_err:.3f}\n"
                 )

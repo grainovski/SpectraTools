@@ -142,17 +142,24 @@ def test_the_mc_weights_never_change_between_samples():
 
     efficiency._need_scipy()
     real = efficiency.curve_fit
+    real_radware = efficiency._refit_radware        # its own solver (7.5.0)
     seen = []
 
     def recording(*args, **kwargs):
         seen.append(np.asarray(kwargs["sigma"], dtype=float).copy())
         return real(*args, **kwargs)
 
+    def recording_radware(E, eff, weight, start):
+        seen.append(1.0 / np.asarray(weight, dtype=float))
+        return real_radware(E, eff, weight, start)
+
     efficiency.curve_fit = recording
+    efficiency._refit_radware = recording_radware
     try:
         run_monte_carlo(fit, N, dN, I, dI, iterations=25)
     finally:
         efficiency.curve_fit = real
+        efficiency._refit_radware = real_radware
 
     assert len(seen) > 25, "expected roughly two refits per iteration"
 

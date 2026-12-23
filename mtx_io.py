@@ -4,13 +4,19 @@ import numpy as np
 
 from histogram_io import ParseError
 from lc_codec import (
-    DIM_MAX, INT32_MAX, INT32_MIN, decode_row, deltas_fit_int32, encode_row_fast,
+    DIM_MAX, INT32_MAX, INT32_MIN, decode_row, decode_rows, deltas_fit_int32, encode_row_fast,
 )
 
 MAGIC_LC = 0x80FFFF10
 _HEADER_FORMAT = "<11I"
 _HEADER_SIZE = 44
 _POSLEN_SIZE = 8  # one {u_int pos, u_int len} row-table entry, lc_minfo.h
+
+
+#: Rows load_mtx decodes per step: enough that numpy's per-call cost does
+#: not matter, few enough that the working arrays stay in the cache. It
+#: divides 256, the interval progress is reported at.
+_DECODE_ROWS = 64
 
 
 def load_mtx(path, progress=None):
@@ -24,8 +30,8 @@ def load_mtx(path, progress=None):
     `progress`, if given, is called as progress(rows_done, rows_total)
     roughly every 256 rows and once at the end. It exists so a caller
     running this off the GUI thread can show real progress rather than a
-    spinner: the decode is several seconds of CPU that cannot be
-    vectorised (see lc_codec.decode_row). Called at a coarse interval --
+    spinner: the decode of a large matrix is a few seconds of CPU, done
+    _DECODE_ROWS rows at a time (lc_codec.decode_rows). Called at a coarse interval --
     32 times for a real 8192-line matrix -- so it costs nothing
     measurable, and it must not raise: this function makes no attempt to
     unwind a partially built matrix."""
@@ -78,59 +84,49 @@ def load_mtx(path, progress=None):
             row_table = struct.unpack(f"<{lines * 2}I", table_bytes)
 
             data = np.zeros((lines, columns), dtype=np.int64)
-            for row in range(lines):
-                if progress is not None and (row & 0xFF) == 0:
-                    progress(row, lines)
-                row_pos = row_table[row * 2]
-                row_len = row_table[row * 2 + 1]
-                if row_len == 0:
-                    continue  # never written -- treated as all-zero
-                # Explicit bounds check before slicing. f.read(n) used to
-                # short-read a truncated file and the length test below
-                # caught it; a slice past the end returns silently short
-                # (or empty, for a start offset past EOF) instead, so
-                # this has to be checked rather than inferred.
-                row_bytes = blob[row_pos:row_pos + row_len]
-                if len(row_bytes) < row_len:
-                    raise ParseError(f"lc matrix file row {row} data is truncated: {path}")
-                values = decode_row(row_bytes, columns, path, kind="lc matrix file")
-                try:
-                    # np.fromiter, not a plain `data[row, :] = values`.
-                    # Assigning a Python list into an int64 row makes
-                    # numpy walk it as a generic sequence of objects;
-                    # fromiter with an explicit dtype and count takes a
-                    # tighter path. Measured 183 -> 137 us per 8192-wide
-                    # row, i.e. ~1.50 s -> ~1.12 s across a real matrix.
-                    #
-                    # Deliberately NOT decoding straight into a typed
-                    # buffer (array('q')) instead of a list: writing into
-                    # one during the decode loop is slower per element
-                    # than a list store, and that loop is 68% of the
-                    # runtime against this step's 30% -- it would lose
-                    # more than it saves. Converting the finished list to
-                    # array('q') and using frombuffer measures the same
-                    # 137 us as fromiter, so it buys nothing over the
-                    # simpler call.
-                    #
-                    # The out-of-range guard below is unaffected:
-                    # fromiter raises OverflowError on a value too large
-                    # for int64, exactly as slice assignment did.
-                    decoded = np.fromiter(values, dtype=np.int64, count=columns)
-                except OverflowError as exc:
-                    raise ParseError(
-                        f"lc matrix file row {row} contains an out-of-range value: {path}"
-                    ) from exc
+            for start in range(0, lines, _DECODE_ROWS):
+                if progress is not None and (start & 0xFF) == 0:
+                    progress(start, lines)
+                stop = min(start + _DECODE_ROWS, lines)
+                # A row of length 0 was never written: all zero.
+                written = [row for row in range(start, stop) if row_table[row * 2 + 1]]
+                if not written:
+                    continue
+                # A slice past the end of the file comes back short rather
+                # than raising, so its length has to be checked.
+                pieces = [blob[row_table[row * 2]:row_table[row * 2] + row_table[row * 2 + 1]]
+                          for row in written]
+                block = None
+                if all(len(piece) == row_table[row * 2 + 1]
+                       for row, piece in zip(written, pieces)):
+                    block = decode_rows(pieces, columns)
+                if block is None:
+                    # Something in this block is out of the ordinary. Row by
+                    # row, in order: decode_row tolerates what libmfile
+                    # tolerates and names what it does not.
+                    block = np.empty((len(written), columns), dtype=np.int64)
+                    for k, (row, piece) in enumerate(zip(written, pieces)):
+                        if len(piece) < row_table[row * 2 + 1]:
+                            raise ParseError(
+                                f"lc matrix file row {row} data is truncated: {path}")
+                        values = decode_row(piece, columns, path, kind="lc matrix file")
+                        try:
+                            block[k] = np.fromiter(values, dtype=np.int64, count=columns)
+                        except OverflowError as exc:
+                            raise ParseError(
+                                f"lc matrix file row {row} contains an "
+                                f"out-of-range value: {path}"
+                            ) from exc
                 # The format's cells are C ints and libmfile's decoder sums
                 # deltas in int arithmetic (lc_c2.c:162), so a delta that
                 # lc2_compress stored WRAPPED -- INT32_MAX next to
                 # INT32_MIN is written as +1 -- only decodes right modulo
-                # 2**32. decode_row works in unbounded Python ints, so wrap
-                # here, exactly as TV would read the cell. Two reductions
-                # per row, about 1% of the decode; a row that never leaves
-                # int32 (every real one seen so far) is left untouched.
-                if decoded.max() > INT32_MAX or decoded.min() < INT32_MIN:
-                    decoded = ((decoded - INT32_MIN) & 0xFFFFFFFF) + INT32_MIN
-                data[row, :] = decoded
+                # 2**32. The decoders here do not wrap, so it is done now,
+                # exactly as TV would read the cell. A block that never
+                # leaves int32 (every real one seen so far) is untouched.
+                if block.max() > INT32_MAX or block.min() < INT32_MIN:
+                    block = ((block - INT32_MIN) & 0xFFFFFFFF) + INT32_MIN
+                data[written] = block
     except OSError as exc:
         raise ParseError(f"Could not read {path}: {exc}") from exc
 

@@ -379,10 +379,17 @@ class GainMatchDialog(StepDialog):
         self.pair_reason = None     # pair_peaks' failure reason, verbatim
         self.fit_error = None       # fit_gain's refusal, verbatim
         self._calibration = None    # (ch1 counts, ch0 counts) or None
-        # Recorded in the gain's "source" and so in a saved sidecar.
-        self.source_description = (
+        # Recorded in the gain's "source" and so in a saved sidecar: what
+        # the pairs in the table were found in (7.5.0; before, whichever
+        # run had been chosen last).
+        self.this_run_description = (
             f"this run ({os.path.basename(str(session.path))})"
             if session.path else "this run")
+        self.source_description = self.this_run_description
+        self.pairs_source = self.this_run_description
+        # False for the pairs of loaded coefficients, found in no spectrum
+        # of this session.
+        self.pairs_found_here = True
         self.source_lines = None
         self.source_path = None
         # Load Source opens on, and remembers, the folder shared with the
@@ -643,6 +650,7 @@ class GainMatchDialog(StepDialog):
         elif s.gain is not None:
             self.skip_check.setChecked(False)
             if s.gain is not self.gain:
+                self.pairs_found_here = bool(s.gain_pairs_found_here)
                 self._show_gain(s.gain, note="The gain match chosen before.")
                 if self._anchor_wanted() and s.gain.anchor is None:
                     # An un-anchored fallback chosen before, with the box
@@ -734,6 +742,7 @@ class GainMatchDialog(StepDialog):
                         f"tracking off.")
         s.gain = self.gain
         s.gain_skipped = False
+        s.gain_pairs_found_here = self.pairs_found_here
         self._store_peak_source()
         return None
 
@@ -750,6 +759,11 @@ class GainMatchDialog(StepDialog):
         if self.calibration_radio.isChecked() and self._calibration is not None:
             return gain_shift.FIRST_FILE
         if self.gain is not None and self.gain.anchor is not None:
+            return gain_shift.FIRST_FILE
+        if not self.pairs_found_here:
+            # Loaded coefficients (7.5.0): their lines are where another
+            # run had them, and file 1 is not moved there, so moving only
+            # the later files would pull them away from it.
             return gain_shift.FIRST_FILE
         return gain_shift.GAIN_PAIRS
 
@@ -1270,6 +1284,8 @@ class GainMatchDialog(StepDialog):
         if spectra is None:
             self.status.setText("There are no singles to find peaks in.")
             return False
+        source = (self.source_description if self._calibration_mode()
+                  else self.this_run_description)
         ch1, ch0 = spectra
         sensitivity = float(self.sensitivity.value())
         lines = self.source_lines
@@ -1290,6 +1306,7 @@ class GainMatchDialog(StepDialog):
         p1, p0, paired = outcome
         self.found_peaks = (p1, p0)
         self._fit_origin = spectra
+        self.pairs_source, self.pairs_found_here = source, True
         if not paired.ok:
             self.set_pairs([], reason=paired.reason or "the peaks could not be paired",
                             counts=(len(p1), len(p0)))
@@ -1409,7 +1426,7 @@ class GainMatchDialog(StepDialog):
         self.extrapolation = None
         self.fit_error = None
         if self.pairs:
-            source = self.source_description
+            source = self.pairs_source
             pairs = [dataclasses.replace(p) for p in self.pairs]
             nchan = int(self.session.nchan)
             try:
@@ -1442,6 +1459,7 @@ class GainMatchDialog(StepDialog):
         self.found_peaks = None
         self.calibration_gain = unanchored(gain, int(self.session.nchan))
         self.gain = gain
+        self.pairs_source = gain.source or "loaded coefficients"
         self._fit_origin = "loaded"
         self.anchor_reason = None
         self.linear = None
@@ -1500,6 +1518,7 @@ class GainMatchDialog(StepDialog):
             self.status.setText(str(exc))
             return False
         self.skip_check.setChecked(False)
+        self.pairs_found_here = False
         self._show_gain(gain, note=f"Coefficients loaded from {os.path.basename(path)}.",
                         anchor=True)
         return True

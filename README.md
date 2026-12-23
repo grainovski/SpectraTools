@@ -1,8 +1,10 @@
 # SpectraTools
 
-A cross-platform desktop app (Windows + Linux) for opening ASCII
-histogram `.txt` files, plotting them, and fitting peaks — the
-foundation of the "PeakFinderFitting" project.
+A cross-platform desktop app (Windows + Linux) for gamma-ray spectra. It
+opens `.txt`, `.spe`, `.spk`, `.n42`, `.lzs` and ROOT histograms, fits
+peaks, calibrates energy and efficiency, cuts γγ matrices (`.mtx`, CoMPASS
+`.json`, ROOT) and sorts CoMPASS list-mode data from any number of
+detectors. **Help > HowTo** in the program describes every step.
 
 See `CHANGELOG.md` for what's new in each release.
 
@@ -61,7 +63,8 @@ and uninstall steps.
 icon shows up but clicking or Alt+Tab-selecting it does nothing), that's
 a WSLg display bug, not an app problem — run `wsl --shutdown` from a
 Windows terminal (not from inside WSL) to restart WSL's display
-subsystem, then reopen your WSL terminal and try again.
+subsystem, then reopen your WSL terminal and try again. If it still comes
+up empty, start it on X11 with `QT_QPA_PLATFORM=xcb spectratools`.
 
 ## Setup (for building from source)
 
@@ -103,8 +106,8 @@ generate it — it expects `build.sh` to have already run first (the normal
 pipeline order, since it reuses `build.sh`'s onedir output anyway) and
 just copies the existing `assets/icon.png` into the `.deb`.
 
-## File format
+## File formats
 
-See `docs/superpowers/specs/2026-07-08-histogram-viewer-design.md` for the
-full design spec, including the ASCII file format and channel-count
-bucketing rules.
+**Help > HowTo**, section 1, lists every format the program reads. The
+ASCII file format and the channel-count bucketing rules are specified in
+`docs/superpowers/specs/2026-07-08-histogram-viewer-design.md`.

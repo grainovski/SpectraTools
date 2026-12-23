@@ -80,19 +80,28 @@ def reference_value(data, channel=None, region=None):
     return data[index].item()
 
 
+def counts_between(data, lo, hi):
+    """The counts between bin coordinates `lo` and `hi` (bin i covers
+    i - 1/2 to i + 1/2), a partly covered bin by its covered part."""
+    total = np.concatenate([[0.0], np.cumsum(np.asarray(data, dtype=float))])
+    at = np.interp([lo + 0.5, hi + 0.5], np.arange(total.size), total)
+    return float(at[1] - at[0])
+
+
 def normalize_factors(values):
     """Given each visible spectrum's reference value, returns a
     parallel list of scale factors: 1.0 for the maximum, max/value for
-    every other positive entry, or None where the value is 0 (can't be
-    scaled up to a nonzero max by multiplication -- the caller should
-    skip that spectrum). If every value is 0, every factor is 1.0 (all
-    already "at the max" trivially)."""
+    every other positive entry, or None where the value is 0 or negative
+    (no positive factor brings it to the maximum, and a negative one would
+    turn the spectrum upside down -- the caller should skip that
+    spectrum). If every value is 0, every factor is 1.0 (all already "at
+    the max" trivially)."""
     peak = max(values)
     factors = []
     for value in values:
         if value == peak:
             factors.append(1.0)
-        elif value == 0:
+        elif value <= 0:
             factors.append(None)
         else:
             factors.append(peak / value)

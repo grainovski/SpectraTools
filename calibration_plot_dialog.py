@@ -533,7 +533,8 @@ class CalibrationPlotDialog(QDialog):
         if len(rows) < self.MIN_EFFICIENCY_POINTS:
             return (
                 "Needs at least %d peaks matched to source lines with a "
-                "usable uncertainty; this calibration has %d. The Radware "
+                "usable uncertainty and a measured intensity; this "
+                "calibration has %d. The Radware "
                 "model has 5 free parameters."
                 % (self.MIN_EFFICIENCY_POINTS, len(rows)))
         for row in rows:

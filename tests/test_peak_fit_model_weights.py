@@ -28,7 +28,7 @@ import numpy as np
 import pytest
 from scipy.special import ndtr
 
-from peak_fit import FitError, fit_peaks
+from peak_fit import TAIL_FRACTION_MAX, FitError, fit_peaks
 
 PRE_7_1_PATH = Path(__file__).parent / "fixtures" / "peak_fit_pre_7_1_0.py"
 #: sha256 of the fixture with LF line endings (a Windows checkout may give
@@ -110,13 +110,12 @@ def _fingerprint(result):
 
 
 def _values_fingerprint(result):
-    """_fingerprint without the three area ERRORS that 7.3.x (audit S3)
-    deliberately changed on the default (background not fitted) path: they
-    now carry the background anchors' uncertainty, which the pre-7.1.0
-    function left out. Every value, and every other error, must still be
-    the old function's byte for byte."""
+    """_fingerprint without the ERRORS: 7.3.x (audit S3, the areas) and
+    7.5.0 (position and FWHM) deliberately put the background anchors'
+    uncertainty into them, which the pre-7.1.0 function left out. Every
+    value must still be the old function's byte for byte."""
     return repr(
-        [(p.position, p.position_err, p.fwhm, p.fwhm_err, p.area, p.full_area)
+        [(p.position, p.fwhm, p.area, p.full_area)
          for p in result.peaks]
         + [result.reduced_chi2, result.background_slope,
            result.background_intercept, result.tail_fraction, result.step_fraction]
@@ -142,21 +141,29 @@ def test_default_weighting_is_byte_identical_to_the_pre_7_1_function(index):
     x, y, args, kwargs = make_case(CASES[index])
     default = fit_peaks(x, y, *args, **kwargs)
     off = fit_peaks(x, y, *args, model_weights=False, **kwargs)
-    if default.iteration_restarted:
+    if default.iteration_restarted or default.tail_fraction == TAIL_FRACTION_MAX:
         # S2 (audit 7.3.0, the user's decision): a fit whose solver run
         # ends at TV's 50-iteration cap is restarted once, so it can no
         # longer reproduce TV's capped answer -- it must only end no
-        # higher in chi2. Case 3 (the tailed singlet) is such a fit; every
-        # fit that converges inside the cap is still compared bit for bit.
+        # higher in chi2. Case 3 (the tailed singlet) is such a fit; its
+        # tail fraction ends on its limit, and since 7.5.0 the solver takes
+        # that into account and gets lower without a restart. Every other
+        # fit is still compared bit for bit.
         old = pre_7_1.fit_peaks(x, y, *args, **kwargs)
-        assert default.reduced_chi2 <= old.reduced_chi2
+        assert default.reduced_chi2 <= old.reduced_chi2 * (1.0 + 1e-12)
         assert _values_fingerprint(off) == _values_fingerprint(default)
         return
     if kwargs.get("fit_background"):
-        # The jointly-fitted background path is untouched by S3: all of it.
-        reference = _pre_7_1_fingerprint(CASES[index])
-        assert _fingerprint(default) == reference
-        assert _fingerprint(off) == reference
+        # The jointly-fitted background path is untouched by the anchors:
+        # all of it but full_area_err, whose formula changed in 7.5.0.
+        def all_but_full_err(result):
+            return repr([(p.position, p.position_err, p.fwhm, p.fwhm_err, p.area,
+                          p.area_err, p.full_area) for p in result.peaks]
+                        + [result.net_area_err]) + _values_fingerprint(result)
+
+        reference = _pre_7_1_fingerprint(CASES[index], all_but_full_err)
+        assert all_but_full_err(default) == reference
+        assert all_but_full_err(off) == reference
     else:
         reference = _pre_7_1_fingerprint(CASES[index], _values_fingerprint)
         assert _values_fingerprint(default) == reference
@@ -164,7 +171,8 @@ def test_default_weighting_is_byte_identical_to_the_pre_7_1_function(index):
         # S3 only ADDS the anchor variance to the old covariance part.
         old = pre_7_1.fit_peaks(x, y, *args, **kwargs)
         for new_peak, old_peak in zip(default.peaks, old.peaks):
-            assert new_peak.area_err >= old_peak.area_err * (1.0 - 1e-12)
+            for error in ("area_err", "position_err", "fwhm_err"):
+                assert getattr(new_peak, error) >= getattr(old_peak, error) * (1.0 - 1e-12)
         assert default.net_area_err >= old.net_area_err * (1.0 - 1e-12)
     assert default.model_weights is False and off.model_weights is False
     assert default.weighting == ("variance" if "variance" in kwargs else "counts")

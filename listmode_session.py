@@ -181,6 +181,10 @@ class ListModeSession:
     # peaks; Calibration run) -- with the sensitivity and low-channel
     # cutoff (CH0 channels) those peaks are searched with. shift_key()
     # turns them into the key a measurement must carry to be current.
+    # False when the gain match's pairs were not found in this run's own
+    # singles (loaded coefficients), so the later files' gain shifts are
+    # measured against file 1's lines instead of the pairs' (7.5.0).
+    gain_pairs_found_here: bool = True
     shift_reference: str = "gain pairs"     # == gain_shift.GAIN_PAIRS
     shift_sensitivity: Optional[float] = None
     shift_cutoff: Optional[float] = None
@@ -296,7 +300,18 @@ class ListModeSession:
 
     @property
     def granularity_ps(self):
-        return None if self.listmode is None else self.listmode.granularity_ps
+        """The tick the time differences of the sorted detectors lie on
+        (ListModeFile.time_grid), which is what the dt bins must be."""
+        return None if self.listmode is None else self.time_grid()[0]
+
+    def time_grid(self, listmode=None):
+        """(tick, phases) of the sorted detectors, reference first, in the
+        first file or in `listmode` (7.5.0)."""
+        lm = self.listmode if listmode is None else listmode
+        detectors = self.detectors if self.multi else (self.y_channel, self.x_channel)
+        if not hasattr(lm, "time_grid"):    # a stand-in with only the tick
+            return lm.granularity_ps, tuple(0 for _ in detectors)
+        return lm.time_grid(detectors)
 
     @property
     def exclude_values(self):

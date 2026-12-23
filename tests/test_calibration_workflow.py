@@ -529,4 +529,4 @@ def test_a_typo_row_keeps_the_pick_index_lined_up_with_the_table(qapp, tmp_path)
     assert rows == [0, 2]
     assert len(dialog.export_points()) == len(rows)
     dialog._live_plot.pointPicked.emit(1)
-    assert dialog.table.currentRow() == 2
+    assert dialog.table.currentRow() == 2

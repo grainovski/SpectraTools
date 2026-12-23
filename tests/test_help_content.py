@@ -111,11 +111,11 @@ def test_howto_ctrl_c_description_says_hide_not_delete():
     html = build_howto_html()
     # Shortcuts table: each shortcut's own exact row text, so a partial
     # revert of just one row can't hide behind the other's wording.
-    assert "Clear in-progress marks and hide committed fits (not delete)" in html
+    assert "Clear in-progress marks and hide the committed fits of all spectra (not delete)" in html
     assert "Permanently delete the active spectrum's committed fits (in-progress marks untouched)" in html
     # Prose paragraph: the same two claims, worded differently there --
     # both locations must independently say the right thing.
-    assert "hides its already-committed fits" in html
+    assert "hides the committed fits of every loaded spectrum" in html
     assert "Ctrl+Shift+C</kbd> permanently deletes the active spectrum's" in html
 
 
@@ -498,7 +498,7 @@ def test_knowledge_database_explains_the_background_uncertainty_band():
     assert "no cross term" in text
     # The actionable part: what a wide band means and what to do about it.
     assert "extrapolated" in text
-    assert "moving the background regions closer" in text
+    assert "Moving both closer by the same amount" in text
 
 
 def test_knowledge_database_html_explains_integration_moments():
@@ -2304,7 +2304,7 @@ def test_howto_names_the_gain_matched_singles_as_the_main_window_does():
     from main_window import MainWindow
 
     session = SimpleNamespace(
-        x_channel=1, y_channel=0, nchan=4, gain_skipped=False,
+        x_channel=1, y_channel=0, nchan=4, gain_skipped=False, multi=False,
         gain=SimpleNamespace(map_histogram=lambda c, seed, nchan: (c, 0, 0)),
         run_info=None, path="F/UNFILTERED/SData_run.root", written=["F/x"])
     singles = {0: np.ones(4, int), 1: np.ones(4, int)}

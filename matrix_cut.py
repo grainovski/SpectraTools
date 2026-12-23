@@ -192,10 +192,11 @@ def _cut_with_variance(matrix, axis, cut_regions, bg_regions, diagonal_twice=Non
     pos, n_cut = _sum_and_lines(matrix, axis, cut_merged)
     bg, n_bg = _sum_and_lines(matrix, axis, bg_merged)
     size = _complementary_size(matrix, axis)
+    shared = _common_lines(cut_merged, bg_merged)
     if cell_variance is not None:
         return _cut_from_cell_variance(
             matrix, axis, cut_merged, bg_merged, pos, n_cut, bg, n_bg, size,
-            diagonal_twice, cell_variance)
+            diagonal_twice, cell_variance, shared)
     extra_cut = _diagonal_extra(diagonal_twice, cut_merged, size)
 
     if n_bg == 0:
@@ -219,11 +220,32 @@ def _cut_with_variance(matrix, axis, cut_regions, bg_regions, diagonal_twice=Non
     # the rest of the background) in the background regions.
     variance = variance + extra_cut + factor ** 2 * _diagonal_extra(
         diagonal_twice, bg_merged, size)
+    if shared:
+        # Each part's counts clamped by itself: with signed counts the
+        # sums of the whole ranges do not say what the common lines hold.
+        both, _n = _sum_and_lines(matrix, axis, shared)
+        variance = (np.maximum(pos - both, 0.0) + factor ** 2 * np.maximum(bg - both, 0.0)
+                    + (1.0 - factor) ** 2 * np.maximum(both, 0.0)
+                    + extra_cut + factor ** 2 * _diagonal_extra(diagonal_twice, bg_merged, size)
+                    - 2.0 * factor * _diagonal_extra(diagonal_twice, shared, size))
     return net, variance
 
 
+def _common_lines(cut_merged, bg_merged):
+    """The line ranges in both the gate and the background. Such a line is
+    in the net with weight 1 - f, not as two independent sums, so its
+    variance is (1 - f)**2 V = (1 + f**2) V - 2 f V (7.5.0)."""
+    out = []
+    for a, b in cut_merged:
+        for c, d in bg_merged:
+            lo, hi = max(a, c), min(b, d)
+            if lo <= hi:
+                out.append((lo, hi))
+    return out
+
+
 def _cut_from_cell_variance(matrix, axis, cut_merged, bg_merged, pos, n_cut, bg,
-                            n_bg, size, diagonal_twice, cell_variance):
+                            n_bg, size, diagonal_twice, cell_variance, shared=()):
     """(net, variance) with the variance summed from a per-cell variance
     matrix V instead of read off the counts:
 
@@ -253,7 +275,19 @@ def _cut_from_cell_variance(matrix, axis, cut_merged, bg_merged, pos, n_cut, bg,
     net = pos - factor * bg
     variance = variance + factor ** 2 * (
         cv.line_sums(axis, bg_merged) + _diagonal_extra(v_diag, bg_merged, size))
+    if shared:
+        variance = np.maximum(variance - 2.0 * factor * (
+            cv.line_sums(axis, shared) + _diagonal_extra(v_diag, shared, size)), 0.0)
     return net, variance
+
+
+def symmetrized_projection_variance(projection, diagonal_twice):
+    """projection_variance for a symmetrized matrix without a per-cell
+    variance (7.5.0): the counts, plus the 2 D[j] the doubled diagonal cell
+    (j, j) owes, as in a cut (_diagonal_extra)."""
+    projection = np.asarray(projection, dtype=float)
+    return np.maximum(projection, 0.0) + _diagonal_extra(
+        diagonal_twice, [(0, projection.size - 1)], projection.size)
 
 
 def projection_variance(cell_variance, axis, symmetrized=False):

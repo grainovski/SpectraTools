@@ -66,11 +66,10 @@ def decode_row(data, num_values, path, *, kind):
       across three trials (ratios 1.058/1.062/1.050). CPython
       over-allocates on append and the amortised cost is below what
       the extra index bookkeeping costs in the loop. Removed.
-    * A full numpy vectorization, verified byte-for-byte correct,
-      measured no faster at all: the tag stream is variable-length,
-      so reconstructing where each value lands needs a sequential
-      scan that alone costs about what this whole function does.
-      See commit c9ffee6's message.
+    * A numpy version of THIS function, one row at a time, with a
+      sequential scan over every tag (commit c9ffee6's message). What
+      does pay is decode_rows below: many rows per call, and a scan
+      over the few bytes that can start an extension only.
 
     tests/test_mtx_io.py guards the table's contribution by timing
     this function against a frozen copy of the pre-c9ffee6 decoder in
@@ -134,6 +133,107 @@ def decode_row(data, num_values, path, *, kind):
         raise ParseError(f"{kind}: row data ends mid-tag: {path}") from exc
 
     return values
+
+
+def _tag_tables():
+    """What each of the 256 tag bytes does when it has no extension
+    bytes: (values written, delta of the first, second and third, change
+    of `last`). Read off decode_row's branches."""
+    count, first, second, third, advance = np.zeros((5, 256), dtype=np.int64)
+    zz = _ZIGZAG_TABLE
+    for t in range(256):
+        if t & 0x80:
+            n = t & 0x3F
+            if t & 0x40:
+                count[t] = (n >> 1) + 4
+                first[t] = n & 1
+            else:
+                count[t] = 1
+                first[t] = advance[t] = zz[n]
+        elif t & 0x40:
+            count[t] = 2
+            first[t] = zz[t & 0x7]
+            second[t] = advance[t] = zz[(t >> 3) & 0x7]
+        else:
+            count[t] = 3
+            first[t] = zz[t & 0x3]
+            second[t] = zz[(t >> 2) & 0x3]
+            third[t] = advance[t] = zz[(t >> 4) & 0x3]
+    return count, first, second, third, advance
+
+
+_TAG_COUNT, _TAG_FIRST, _TAG_SECOND, _TAG_THIRD, _TAG_ADVANCE = _tag_tables()
+
+
+def decode_rows(rows, columns):
+    """decode_row for many rows at once: `rows` is a list of non-empty
+    byte strings, the result an int64 array of shape (len(rows), columns)
+    -- or None when any of them is not perfectly regular (it ends inside a
+    tag, or its tags do not give exactly `columns` values). The caller then
+    goes through decode_row, which knows what is an error and what is
+    tolerated, so this function never decides that.
+
+    Every byte is a tag unless it is an extension byte, and only a tag
+    with (t & 0xBF) >= 0xBC has any (1 to 4). So the one thing that needs
+    a sequential look is which of those candidates are themselves extension
+    bytes of the one before, and that only where two stand within 4 bytes
+    of each other. The rest is a cumulative sum of the deltas and one
+    np.repeat. About 1.7 times faster than row by row on whole 8192 x 8192
+    files, reading included (7.5.0)."""
+    lengths = np.fromiter((len(row) for row in rows), dtype=np.int64, count=len(rows))
+    data = np.frombuffer(b"".join(rows), dtype=np.uint8)
+    row_end = np.cumsum(lengths)
+    row_start = row_end - lengths
+
+    at = np.flatnonzero((data & 0xBF) >= 0xBC)
+    extra = (data[at] & 0x3F).astype(np.int64) - 59
+    if at.size:
+        genuine = np.ones(at.size, dtype=bool)
+        for i in np.flatnonzero(at[1:] <= at[:-1] + extra[:-1]).tolist():
+            if genuine[i]:
+                k, reach = i + 1, at[i] + extra[i]
+                while k < at.size and at[k] <= reach:
+                    genuine[k] = False
+                    k += 1
+        at, extra = at[genuine], extra[genuine]
+        if np.any(at + extra >= row_end[np.searchsorted(row_end, at, side="right")]):
+            return None         # an extension runs past its own row
+    is_tag = np.ones(data.size, dtype=bool)
+    n = np.full(at.size, 59, dtype=np.int64)
+    for i in range(4):
+        more = extra > i
+        where = at[more] + 1 + i
+        is_tag[where] = False
+        n[more] += (data[where].astype(np.int64) + 1) << (8 * i)
+
+    tags = data[is_tag]
+    count = _TAG_COUNT[tags]
+    first = _TAG_FIRST[tags]
+    advance = _TAG_ADVANCE[tags]
+    tag_number = np.cumsum(is_tag) - 1      # of each byte that is a tag
+    if at.size:
+        extended = tag_number[at]
+        run = (data[at] & 0x40) != 0
+        half = n >> 1
+        delta = np.where(n & 1, -(half + 1), half)
+        count[extended] = np.where(run, half + 4, 1)
+        first[extended] = np.where(run, n & 1, delta)
+        advance[extended] = np.where(run, 0, delta)
+
+    first_tag = tag_number[row_start]
+    # Checked before anything is expanded: a damaged run can claim 2**32.
+    if np.any(np.add.reduceat(count, first_tag) != columns):
+        return None
+    last = np.cumsum(advance) - advance     # the value before each tag...
+    last -= np.repeat(last[first_tag], np.diff(np.append(first_tag, tags.size)))
+    values = np.repeat(last, count)         # ...starting from 0 in each row
+    start = np.cumsum(count) - count
+    values[start] += first
+    pack = np.flatnonzero(tags < 0x80)
+    values[start[pack] + 1] += _TAG_SECOND[tags[pack]]
+    pack = np.flatnonzero(tags < 0x40)
+    values[start[pack] + 2] += _TAG_THIRD[tags[pack]]
+    return values.reshape(len(rows), columns)
 
 
 def wrap_int32(value):

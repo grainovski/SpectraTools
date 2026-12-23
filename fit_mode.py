@@ -250,6 +250,21 @@ def _mark_type_for_key_event(event):
     return None
 
 
+def _show_exactly(item, value):
+    """Write `value` in a Value cell to six digits, and keep it whole beside
+    the text, for _read_panel_values."""
+    text = f"{value:.6g}"
+    item.setText(text)
+    item.setData(Qt.ItemDataRole.UserRole, (text, float(value)))
+
+
+def _fit_region_line(main_window, result):
+    """The fit region in detector channels, like the row it belongs to."""
+    axis = _active_axis(main_window)
+    lo, hi = (float(to_channel(axis, edge)) for edge in result.fit_region)
+    return f"fit region: [{lo:.1f}, {hi:.1f}]"
+
+
 def _parameter_label(name, calibrated=False):
     """Human-readable row label for a canonical parameter name from
     peak_fit.parameter_names() -- e.g. "amp_0" -> "Peak 1 amplitude".
@@ -693,6 +708,11 @@ class FitModeController(HeldKeyFilter):
         self._parameter_names_shown = []
         self._parameters_panel_values_shown = {}
         self._parameters_panel_calibrated = False
+        self._parameters_panel_scale = None
+        # (positions, width ties, context flags) of a double-clicked fit.
+        self._restored_fit = None
+        # (marks, spectrum, result) of the last commit.
+        self._committed = None
         self._results_row_fit_index = []
 
     def resolve_held_key(self, event):
@@ -803,6 +823,37 @@ class FitModeController(HeldKeyFilter):
         artist left behind by an evicted background region or a
         removed peak. FitModeState itself always stays channel-based;
         to_display converts to keV for drawing only, when calibrated."""
+        self._draw_progress()
+        self.main_window.canvas.draw_idle()
+
+    def _marks(self):
+        """The in-progress marks as one comparable value."""
+        s = self.state
+        return (list(s.bg_regions), s.pending_bg_click, s.fit_region,
+                s.pending_fit_click, list(s.peak_positions),
+                bool(s.show_background_preview))
+
+    def redraw_marks_after_replot(self):
+        """_plot_data has cleared the axes: put the marks back on them
+        (7.5.0). They were gone from the plot but still set, so Fit went on
+        using marks nobody could see. Not when the committed result they
+        made is drawn: it shows the same regions."""
+        self._remove_progress_artists()
+        active = active_spectrum(self.main_window.spectra)
+        if active is None or not active.visible:
+            return
+        if self._committed is not None:
+            marks, spectrum, result = self._committed
+            if (marks == self._marks() and result.visible
+                    and spectrum is active
+                    and any(r is result for r in spectrum.fits)):
+                return
+        self._draw_progress(report=False)
+
+    def _draw_progress(self, report=True):
+        """The marks, without a repaint. `report=False` keeps a background
+        preview that fails out of the status bar: during a replot that line
+        belongs to whatever caused it."""
         self._remove_progress_artists()
 
         axes = self.main_window.axes
@@ -867,7 +918,8 @@ class FitModeController(HeldKeyFilter):
                             measured_x, measured_y, left, right)
                 except FitError as exc:
                     state.show_background_preview = False
-                    self._show_status_message(f"Background preview failed: {exc}", 5000)
+                    if report:
+                        self._show_status_message(f"Background preview failed: {exc}", 5000)
                 else:
                     bg_lo_x, bg_hi_x = left[0], right[1]
                     bg_lo_y = slope * bg_lo_x + intercept
@@ -877,8 +929,6 @@ class FitModeController(HeldKeyFilter):
                         color=NEUTRAL_LINE_COLOR, linestyle="--", linewidth=1.2,
                     )[0]
                     self._progress_artists.append(line)
-
-        self.main_window.canvas.draw_idle()
 
     def _pixel_proximity_to_data(self, event):
         """Converts the fixed PEAK_CLICK_PIXEL_PROXIMITY pixel threshold
@@ -1233,9 +1283,9 @@ class FitModeController(HeldKeyFilter):
         )
         mw.step_action = QCheckBox("Step")
         mw.step_action.setToolTip(
-            "Add the smoothed step under each peak -- the shelf left by "
-            "photons that scattered in the detector. Fitted as background, "
-            "so it is not counted in the peak's area"
+            "Add the smoothed step under each peak: the background just "
+            "below a peak is higher than just above it. Fitted as "
+            "background, so it is not counted in the peak's area"
         )
         mw.fit_background_action = QCheckBox("Fit background")
         mw.fit_background_action.setToolTip(
@@ -1317,7 +1367,14 @@ class FitModeController(HeldKeyFilter):
         needing to re-fix a row if calibration happens to be toggled
         between fixing it and the next fit."""
         calibrated = self.main_window._calibration_active and self.main_window._calibration is not None
-        if names != self._parameter_names_shown or calibrated != self._parameters_panel_calibrated:
+        # The calibration itself and the spectrum's channel axis, not just
+        # on or off (7.5.0): a ticked row keeps its text, and the text of
+        # one calibration read through another is another channel.
+        scale = (self.main_window._calibration if calibrated else None,
+                 _active_axis(self.main_window))
+        if (names != self._parameter_names_shown or calibrated != self._parameters_panel_calibrated
+                or scale != self._parameters_panel_scale):
+            self._parameters_panel_scale = scale
             self.parameters_table.setRowCount(0)
             self._parameter_names_shown = list(names)
             self._parameters_panel_calibrated = calibrated
@@ -1329,9 +1386,9 @@ class FitModeController(HeldKeyFilter):
                 label_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 self.parameters_table.setItem(row, 0, label_item)
 
-                value_item = QTableWidgetItem(
-                    f"{_display_value(self.main_window, name, values_by_name[name], values_by_name):.6g}"
-                )
+                value_item = QTableWidgetItem()
+                _show_exactly(value_item, _display_value(
+                    self.main_window, name, values_by_name[name], values_by_name))
                 value_item.setFlags(
                     Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEditable
                 )
@@ -1347,9 +1404,8 @@ class FitModeController(HeldKeyFilter):
             for row, name in enumerate(names):
                 fix_checkbox = self.parameters_table.cellWidget(row, 2)
                 if not fix_checkbox.isChecked():
-                    self.parameters_table.item(row, 1).setText(
-                        f"{_display_value(self.main_window, name, values_by_name[name], values_by_name):.6g}"
-                    )
+                    _show_exactly(self.parameters_table.item(row, 1), _display_value(
+                        self.main_window, name, values_by_name[name], values_by_name))
         self._parameters_panel_values_shown = dict(values_by_name)
 
     def refresh_parameters_panel_calibration(self):
@@ -1386,9 +1442,15 @@ class FitModeController(HeldKeyFilter):
         for row, name in enumerate(self._parameter_names_shown):
             fix_checkbox = self.parameters_table.cellWidget(row, 2)
             if fix_checkbox is not None and fix_checkbox.isChecked() == want_checked:
-                text = self.parameters_table.item(row, 1).text()
+                item = self.parameters_table.item(row, 1)
+                text = item.text()
                 try:
                     value = float(text)
+                    # Not edited: the value itself, not its six digits
+                    # (7.5.0; at channel 12345.678 they are 5 sigma off).
+                    shown = item.data(Qt.ItemDataRole.UserRole)
+                    if want_checked and shown is not None and shown[0] == text:
+                        value = shown[1]
                 except ValueError:
                     raise FitError(
                         f"{error_label} for '{_parameter_label(name, calibrated)}' is not a valid number: {text!r}"
@@ -1464,7 +1526,7 @@ class FitModeController(HeldKeyFilter):
         for fit_index, result in enumerate(active.fits):
             if isinstance(result, IntegrationResult):
                 tooltip = "\n".join([
-                    f"fit region: [{result.fit_region[0]:.1f}, {result.fit_region[1]:.1f}]",
+                    _fit_region_line(self.main_window, result),
                     _integration_tooltip(self.main_window, result),
                 ])
                 row = self.results_table.rowCount()
@@ -1485,7 +1547,7 @@ class FitModeController(HeldKeyFilter):
                 continue
 
             shared_tooltip_lines = [
-                f"fit region: [{result.fit_region[0]:.1f}, {result.fit_region[1]:.1f}]",
+                _fit_region_line(self.main_window, result),
                 f"region full (no bg subtracted): {result.gross_area:.1f} ± {_err_text(result.gross_area_err, '.1f')}",
                 f"region net (bg subtracted): {result.net_area:.1f} ± {_err_text(result.net_area_err, '.1f')}",
                 f"reduced chi^2: {result.reduced_chi2:.3g}" if result.reduced_chi2 is not None
@@ -1633,6 +1695,7 @@ class FitModeController(HeldKeyFilter):
             else [result.left_bg_region, result.right_bg_region]
         )
         self.state.fit_region = result.fit_region
+        self._restored_fit = None
 
         if isinstance(result, IntegrationResult):
             self.state.peak_positions = []
@@ -1641,6 +1704,12 @@ class FitModeController(HeldKeyFilter):
             return
 
         self.state.peak_positions = [peak.position for peak in result.peaks]
+        # Width ties and context peaks (7.4.6) belong to these very marks: a
+        # refit with them unchanged keeps both (run_fit, 7.5.0).
+        self._restored_fit = (
+            list(self.state.peak_positions),
+            dict(getattr(result, "width_ties", None) or {}),
+            [bool(getattr(peak, "context", False)) for peak in result.peaks])
 
         self.main_window.independent_widths_action.setChecked(not result.link_widths)
         self.main_window.left_tail_action.setChecked(result.tail_fraction is not None)
@@ -1708,6 +1777,7 @@ class FitModeController(HeldKeyFilter):
             ):
                 earlier.visible = False
         active.fits.append(result)
+        self._committed = (self._marks(), active, result)
         if log:
             self.append_auto_log(active, result)
 
@@ -1746,8 +1816,16 @@ class FitModeController(HeldKeyFilter):
                 name: value for name, value in self.initial_guess_overrides_from_panel().items()
                 if name in current_names
             }
+            restored = self._restored_fit
+            if restored is not None:
+                # A width held by its Fix box is not tied as well.
+                restored = (restored[0], {i: tie for i, tie in restored[1].items()
+                                          if f"sigma_{i}" not in fixed_params}, restored[2])
+            if restored is None or restored[0] != list(self.state.peak_positions):
+                restored = None
             result = fit_peaks(
                 x, y, left, right, self.state.fit_region, list(self.state.peak_positions),
+                width_ties=(restored[1] or None) if restored and not link_widths else None,
                 link_widths=link_widths, enable_left_tail=enable_left_tail,
                 fixed_params=fixed_params, initial_guess_overrides=initial_guess_overrides,
                 # None for a spectrum read from a file, which is Poisson in
@@ -1764,6 +1842,9 @@ class FitModeController(HeldKeyFilter):
         except FitError as exc:
             self._show_status_message(f"Fit failed: {exc}", 5000)
             return
+        if restored:
+            for peak, context in zip(result.peaks, restored[2]):
+                peak.context = context
         result.timestamp = datetime.now().isoformat(timespec="seconds")
         self._commit_result(active, result)
         names = parameter_names(len(result.peaks), result.link_widths,

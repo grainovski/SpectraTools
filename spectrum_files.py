@@ -41,7 +41,9 @@ def load_spectrum_file_with_notes(path):
     if ext == ".spk":
         return load_spk(path), None, []
     if ext == ".n42":
-        return (*load_n42(path), [])
+        notes = []
+        data, calibration = load_n42(path, notes)
+        return data, calibration, [f"{os.path.basename(str(path))}: {n}" for n in notes]
     if ext == ".lzs":
         return (*load_lzs(path), [])
     data, skipped = load_histogram_with_notes(path)

@@ -182,4 +182,4 @@ def test_restore_returns_plain_int_row_numbers():
     out = restore(EnergyAssignments("s.sou", ((100.0, 121.78), (300.0, 344.28))), peaks)
     assert out
     for row in out:
-        assert type(row) is int
+        assert type(row) is int

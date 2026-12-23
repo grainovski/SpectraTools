@@ -24,6 +24,7 @@ Like root_io, built on uproot (pure Python, freezable) and imported lazily.
 """
 
 import math
+import os
 import re
 from pathlib import Path
 from typing import NamedTuple
@@ -179,7 +180,8 @@ class ListModeFile:
     """
 
     def __init__(self, path, tree_name, n_entries, events_per_channel,
-                 flag_counts, granularity_ps, is_sorted, rate=None):
+                 flag_counts, granularity_ps, is_sorted, rate=None,
+                 clocks=None, stamp=None):
         self.path = Path(path)
         self.tree_name = tree_name
         self.stream = STREAMS[tree_name]
@@ -189,11 +191,84 @@ class ListModeFile:
         self.granularity_ps = granularity_ps
         self.is_sorted = is_sorted
         self.rate = rate
+        self.clocks = dict(clocks or {})
+        self.stamp = stamp
+
+    def time_grid(self, detectors):
+        """(tick, phases): the grid the time differences of `detectors`
+        lie on (7.5.0). granularity_ps is the gcd of EVERY timestamp in the
+        file; a finer channel that is not sorted, or a constant offset
+        between two channels, makes it finer than any time difference the
+        sorted detectors can have. Most dt bins could then never fill, and
+        w = prompt bins / random bins would be wrong.
+
+        `phases` (ps, one per detector, the first one's 0) is each
+        detector's constant offset from the first one's grid, less than
+        half its tick; with it taken off, every dt is a multiple of the
+        tick of its own detector pair. The tick is the coarsest of those
+        (their least common multiple), so every pair fills every bin
+        evenly. The whole file's tick and no phases when a detector has
+        too few timestamps to tell."""
+        detectors = [int(d) for d in detectors]
+        whole = (self.granularity_ps, tuple(0 for _ in detectors))
+        clocks = [self.clocks.get(d) for d in detectors]
+        if len(detectors) < 2 or any(c is None for c in clocks):
+            return whole
+        t0 = clocks[0][0]
+        phases = tuple((t - t0 + g // 2) % g - g // 2 for t, g in clocks)
+        tick = 1
+        for i in range(len(clocks)):
+            for j in range(i):
+                tick = math.lcm(tick, math.gcd(clocks[i][1], clocks[j][1]))
+        return tick, phases
 
     def __repr__(self):
         return (f"ListModeFile({str(self.path)!r}, tree={self.tree_name!r}, "
                 f"entries={self.n_entries}, granularity_ps="
                 f"{self.granularity_ps}, sorted={self.is_sorted})")
+
+
+#: Timestamps a detector must have before its own tick is trusted: the gcd
+#: of n random whole numbers of ticks is too large with a chance of about
+#: 2**-n.
+MIN_CLOCK_EVENTS = 64
+
+
+class _Clocks:
+    """Each detector's first timestamp and the gcd of its others' distances
+    to it, from its first `sample` timestamps other than 0."""
+
+    def __init__(self, sample):
+        self.sample = int(sample)
+        self.first, self.gcd, self.n = {}, {}, {}
+
+    def add(self, chunk, present):
+        for c in present:
+            seen = self.n.get(c, 0)
+            if seen >= self.sample:
+                continue
+            t = chunk.timestamp[chunk.channel == c]
+            t = t[t != 0][:self.sample - seen]
+            if not t.size:
+                continue
+            first = self.first.setdefault(c, int(t[0]))
+            self.gcd[c] = math.gcd(self.gcd.get(c, 0),
+                                   int(np.gcd.reduce(np.abs(t - first))))
+            self.n[c] = seen + t.size
+
+    def result(self):
+        return {c: (self.first[c], g) for c, g in self.gcd.items()
+                if g > 0 and self.n[c] >= MIN_CLOCK_EVENTS}
+
+
+def file_stamp(path):
+    """(size, modification time in ns) of `path`, or None: what tells a
+    file from another written later under the same name (7.5.0)."""
+    try:
+        info = Path(path).stat()
+    except OSError:
+        return None
+    return int(info.st_size), int(info.st_mtime_ns)
 
 
 # ------------------------------------------------------------ counting rate
@@ -570,19 +645,31 @@ def _iterate(handle, tree_name, path, step_size):
     tree = handle[tree_name]
     if tree.num_entries == 0:
         return
-    events = tree.iterate(_EVENT_BRANCHES, step_size=step_size, library="np")
-    while True:
-        try:
-            arrays = next(events)
-        except StopIteration:
-            return
-        except (ParseError, MemoryError):
-            raise
-        except Exception as exc:
-            raise ParseError(
-                f"{Path(path).name} could not be read: the file is damaged "
-                f"or incomplete ({_short_detail(exc)}).") from exc
-        yield _to_chunk(arrays, path)
+    import uproot
+
+    # Most of a pass is zlib, which lets other threads run while it works:
+    # a few threads take about a quarter off it, the events are the same.
+    pool = uproot.ThreadPoolExecutor(min(4, os.cpu_count() or 1))
+    events = tree.iterate(_EVENT_BRANCHES, step_size=step_size, library="np",
+                          decompression_executor=pool)
+    try:
+        while True:
+            try:
+                arrays = next(events)
+            except StopIteration:
+                return
+            except (ParseError, MemoryError):
+                raise
+            except Exception as exc:
+                raise ParseError(
+                    f"{Path(path).name} could not be read: the file is damaged "
+                    f"or incomplete ({_short_detail(exc)}).") from exc
+            yield _to_chunk(arrays, path)
+    finally:
+        # Also when the caller stops early (a cancelled job): the iterator
+        # first, so that nothing is submitted to a closed pool.
+        events.close()
+        pool.shutdown()
 
 
 def iter_events(path_or_file, step_size=DEFAULT_STEP_SIZE):
@@ -645,13 +732,17 @@ def open_listmode(path, step_size=DEFAULT_STEP_SIZE,
     gcd = 0
     sampled = 0
     rate = _RateAccumulator()
+    clocks = _Clocks(max(1, granularity_sample // 4))
+    stamp = file_stamp(path)
     ids = []                        # detector ids, in order of first sight
     index_of = np.zeros(65536, dtype=np.uint16)
     with handle:
         n_entries = int(handle[tree_name].num_entries)
         for chunk in _iterate(handle, tree_name, path, step_size):
             counts = np.bincount(chunk.channel)
-            for c in np.flatnonzero(counts).tolist():
+            present = np.flatnonzero(counts).tolist()
+            clocks.add(chunk, present)
+            for c in present:
                 if c not in ids:
                     index_of[c] = len(ids)
                     ids.append(c)
@@ -690,7 +781,7 @@ def open_listmode(path, step_size=DEFAULT_STEP_SIZE,
     return ListModeFile(
         path, tree_name, n_entries, events_per_channel,
         dict(sorted(flag_counts.items())), gcd or None, is_sorted,
-        rate=rate.result(ids))
+        rate=rate.result(ids), clocks=clocks.result(), stamp=stamp)
 
 
 # ------------------------------------------------------------------ run info
@@ -815,32 +906,52 @@ def _run_id_from_sdata(name):
     return m.group(1) if m else None
 
 
+#: CoMPASS's stream folders, one level below the run folder.
+STREAM_FOLDERS = ("RAW", "UNFILTERED", "FILTERED")
+
+
 def _find_info(path):
     """The info.txt that belongs to `path`, or None.
 
     CoMPASS writes <RunID>_info.txt in the run folder, one level above the
     RAW/UNFILTERED/FILTERED stream folders that hold the SData files. A
     path to the info file itself, a stream folder or the run folder is
-    accepted too. With several candidates, the one named after the run ID
-    in the SData file name wins.
+    accepted too.
+
+    For an SData file, the info.txt named after the run ID in its name is
+    taken, then the one of the run a subrun file SData_<run>_<N>.root
+    belongs to. Any other name is accepted only where it cannot be another
+    run's (7.5.0): the single info.txt of the run folder above a stream
+    folder, which keeps a renamed SData file working. Before, the
+    alphabetically first info.txt was taken, a different run's or not.
     """
     if path.is_file() and path.name.endswith("_info.txt"):
         return path
     if path.is_dir():
         folders = [path, path.parent]
-        wanted = None
     else:
-        folders = [path.parent.parent, path.parent]
         wanted = _run_id_from_sdata(path.name)
+        names = [] if wanted is None else [wanted]
+        # At most three digits, no leading zero: the rate panel's rule, so
+        # that a date at the end of a run ID is not taken for a subrun.
+        subrun = re.match(r"^(.+)_(?:0|[1-9]\d{0,2})$", wanted or "")
+        if subrun:
+            names.append(subrun.group(1))
+        for name in names:
+            for folder in (path.parent.parent, path.parent):
+                info = folder / f"{name}_info.txt"
+                if info.is_file():
+                    return info
+        if path.parent.name.upper() in STREAM_FOLDERS:
+            candidates = list(path.parent.parent.glob("*_info.txt"))
+            if len(candidates) == 1:
+                return candidates[0]
+        return None
     for folder in folders:
         try:
             candidates = sorted(folder.glob("*_info.txt"))
         except OSError:
             continue
-        if wanted:
-            for c in candidates:
-                if c.name == f"{wanted}_info.txt":
-                    return c
         if candidates:
             return candidates[0]
     return None

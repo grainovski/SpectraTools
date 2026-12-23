@@ -113,9 +113,10 @@ def restore(assignments, peaks):
     out = {}
     from scipy.optimize import linear_sum_assignment
 
-    for row, index in zip(*linear_sum_assignment(cost)):
-        if cost[row, index] >= _IMPOSSIBLE:
-            continue  # matched only because the solver needed a full assignment
+    matched = [(r, i) for r, i in zip(*linear_sum_assignment(cost))
+               if cost[r, i] < _IMPOSSIBLE]
+    placed = {i for _r, i in matched}
+    for row, index in matched:
         # Ambiguity is a property of the STORED line, not of whichever
         # peak the solver handed it to: if two peaks sit almost equally
         # close to it, no rule can say which one it belongs to.
@@ -129,6 +130,15 @@ def restore(assignments, peaks):
         if cost[row, index] > 0.0 and len(column) > 1 and column[1] < _IMPOSSIBLE:
             if (column[1] - column[0]) < _AMBIGUITY_MARGIN * _tolerance(peaks[row][1]):
                 continue
+        # The mirror case (7.5.0): one peak where two were assigned, as
+        # when a refit merges a doublet. A line that found no peak of its
+        # own and is almost as near leaves the choice to chance.
+        rivals = [cost[row, i] for i in range(len(pairs))
+                  if i not in placed and cost[row, i] < _IMPOSSIBLE]
+        if cost[row, index] > 0.0 and rivals and (
+                min(rivals) - cost[row, index]
+                < _AMBIGUITY_MARGIN * _tolerance(peaks[row][1])):
+            continue
         # int(), not numpy's int64: these are row numbers handed to Qt,
         # which wants a Python int, and to callers that compare them
         # against range().

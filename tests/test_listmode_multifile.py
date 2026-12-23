@@ -330,7 +330,7 @@ def test_open_several_files_shows_the_first_plus_totals(qapp, tmp_path):
     assert d.files_table.item(0, 2).text() == "no <run>_info.txt"
     assert d.info_labels["entries"].text() == "800 (all 2 files: 1,300)"
     assert "(all files: CH0: " in d.info_labels["channels"].text()
-    assert "all 2 files: unknown (2 files without <run>_info.txt)" \
+    assert "all runs in the 2 files: unknown (2 files without <run>_info.txt)" \
         in d.info_labels["live"].text()
     # Flags: the first file's counts, and a visible all-files column.
     from listmode_input_dialog import COL_ALL, COL_COUNT
@@ -361,7 +361,7 @@ def test_run_info_live_times_are_summed(qapp, tmp_path):
     assert wait_flow(d.open_paths(paths))
     assert d.files_table.item(1, 2).text() == "CH0 300.000 s, CH1 300.000 s"
     assert d.info_labels["live"].text().endswith(
-        "; all 2 files: CH0: 900.000 s live, CH1: 900.000 s live")
+        "; all runs in the 2 files: CH0: 900.000 s live, CH1: 900.000 s live")
 
 
 @pytest.mark.parametrize("kind,reason", [

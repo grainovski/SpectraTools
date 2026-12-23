@@ -183,6 +183,14 @@ def _from_record_v1(record):
         else:
             values[name] = _restore_float(value)
 
+    # With a tail (or a step), a null error is an undetermined one (7.5.0:
+    # it came back as None, which nothing that prints an error can take).
+    for value, errors in (("tail_fraction", ("tail_fraction_err", "tail_beta_err")),
+                          ("step_fraction", ("step_fraction_err",))):
+        if values[value] is not None:
+            for name in errors:
+                values[name] = _restore_float(values[name])
+
     result = FitResult(peaks=peaks, **values)
     result.background_anchors = tuple(
         tuple(anchor) for anchor in record.get("background_anchors") or ()

@@ -20,13 +20,14 @@ def _downsample_for_display(matrix, max_dim=_MAX_DISPLAY_DIM):
     colorbar over 67M cells). Sums (not averages) matching this app's
     existing rebin convention (spectrum_operations.py) -- counts add,
     they don't average, when you coarsen a histogram's binning."""
-    factor = max(1, max(matrix.shape) // max_dim)
-    if factor == 1:
+    # A factor for each axis (7.5.0): one taken from the longer axis left
+    # nothing of a short one, such as detector number against energy.
+    fy, fx = (max(1, n // max_dim) for n in matrix.shape)
+    if fy == fx == 1:
         return matrix
-    rows = (matrix.shape[0] // factor) * factor
-    cols = (matrix.shape[1] // factor) * factor
-    trimmed = matrix[:rows, :cols]
-    return trimmed.reshape(rows // factor, factor, cols // factor, factor).sum(axis=(1, 3))
+    rows, cols = matrix.shape[0] // fy, matrix.shape[1] // fx
+    trimmed = matrix[:rows * fy, :cols * fx]
+    return trimmed.reshape(rows, fy, cols, fx).sum(axis=(1, 3))
 
 
 def _edge_span(axis, bins):

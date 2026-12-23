@@ -106,7 +106,7 @@ def load(path):
     return matrix
 
 
-def store(path, matrix):
+def store(path, matrix, target=None):
     """Caches `matrix` as the decoded form of `path`. Returns True if it
     was written.
 
@@ -115,11 +115,21 @@ def store(path, matrix):
     a later run would load as real data. Failures are swallowed for the
     same reason as in load(): a cache that cannot be written is not an
     error the user needs to hear about.
+
+    `target` is cached_path(path) taken BEFORE the file was read: when the
+    file has changed since, the array is not its content and is not kept.
+    Nor is one larger than the whole cache may be, which prune would
+    delete again at once, with every other entry (7.5.0).
     """
     try:
+        if matrix.nbytes > MAX_CACHE_BYTES:
+            return False
         directory = cache_dir()
         os.makedirs(directory, exist_ok=True)
-        target = cached_path(path)
+        if target is None:
+            target = cached_path(path)
+        elif target != cached_path(path):
+            return False
         descriptor, temporary = tempfile.mkstemp(dir=directory, suffix=".tmp")
         try:
             # Written through the OPEN HANDLE rather than by name. np.save

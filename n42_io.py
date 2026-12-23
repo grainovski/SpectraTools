@@ -59,7 +59,7 @@ def _parse_channel_data(spectrum_el, path):
         raise ParseError(f"N42 ChannelData contains an out-of-range channel value: {path}") from exc
 
 
-def _parse_calibration(root, spectrum_el):
+def _parse_calibration(root, spectrum_el, notes=None):
     ref = spectrum_el.get("energyCalibrationReference")
     if ref is None:
         return None
@@ -82,6 +82,13 @@ def _parse_calibration(root, spectrum_el):
         coefficients = [float(tok) for tok in values_el.text.split()]
     except ValueError:
         return None
+    # Zero terms beyond a quadratic change nothing (7.5.0: such a file lost
+    # its calibration).
+    while len(coefficients) > 3 and coefficients[-1] == 0.0:
+        coefficients.pop()
+    if len(coefficients) > 3 and notes is not None:
+        notes.append(f"its energy calibration, of order {len(coefficients) - 1}, "
+                     f"was not used (only linear and quadratic ones are)")
     try:
         if len(coefficients) == 2:
             a, b = coefficients
@@ -99,16 +106,18 @@ def _parse_calibration(root, spectrum_el):
     return None  # a polynomial order this app's Calibration model can't represent
 
 
-def load_n42(path):
+def load_n42(path, notes=None):
     """Reads an N42 (ANSI/IEEE N42.42-2011) file, returning
     (data, calibration) -- calibration is None when the file has none.
     Only the raw histogram and energy calibration are extracted;
     everything else in the file (instrument settings, ROIs, timestamps,
     detector metadata) is ignored. Files with anything other than
-    exactly one Spectrum element are rejected rather than guessed at."""
+    exactly one Spectrum element are rejected rather than guessed at.
+    `notes`, a list, gets what the user should be told about the read."""
     try:
         tree = ET.parse(path)
-    except ET.ParseError as exc:
+    except (ET.ParseError, LookupError, ValueError) as exc:
+        # The last two: an encoding Python or expat does not know (7.5.0).
         raise ParseError(f"Not a valid XML file: {path} ({exc})") from exc
     root = tree.getroot()
 
@@ -121,5 +130,5 @@ def load_n42(path):
     spectrum_el = spectra[0]
 
     data = _parse_channel_data(spectrum_el, path)
-    calibration = _parse_calibration(root, spectrum_el)
+    calibration = _parse_calibration(root, spectrum_el, notes)
     return data, calibration

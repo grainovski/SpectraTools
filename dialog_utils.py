@@ -477,6 +477,16 @@ def window_to_raise(widget, popup=None):
     return window
 
 
+def release(dialog):
+    """Delete a modal dialog that has been read (7.5.0). One with a parent
+    otherwise lives, hidden, until that parent closes, with every spectrum
+    it was given. Deleted when control returns to the event loop, so a
+    message box opened meanwhile does not hurry it."""
+    delete = getattr(dialog, "deleteLater", None)
+    if delete is not None:
+        delete()
+
+
 def close_previous(previous):
     """Close and release `previous`, tolerating it already being gone.
 

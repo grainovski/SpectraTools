@@ -386,7 +386,17 @@ class EnergyAssignDialog(QDialog):
         there would not exclude an outlier, it would forget the energy the
         user typed for it.
         """
-        return self._read_rows(self.is_included)
+        out = self._read_rows(self.is_included)
+        # An energy both on a ticked and on an unticked row (7.5.0): what is
+        # left out is known by its energy, so the plot and the efficiency
+        # would leave out the good point too.
+        used = out[1]
+        for energy in self.excluded_energies():
+            if any(abs(energy - e) < 1e-9 for e in used):
+                raise ValueError(
+                    f"{energy:g} keV is on two peaks, one ticked and one not. "
+                    f"Two peaks cannot be the same line: clear one of them.")
+        return out
 
     def excluded_energies(self):
         """Energies of rows that carry one but are unticked."""
@@ -599,10 +609,12 @@ class EnergyAssignDialog(QDialog):
         # blank row must not be one of these -- two peaks cannot be the
         # same line, and if the nearest line is taken, the honest answer is
         # no suggestion, not the runner-up.
+        # Unticked rows claim theirs too (7.5.0).
+        claimed = list(energies) + list(self.excluded_energies())
         taken = {
             line.energy for line in self.source_lines
             if any(math.isclose(line.energy, e, rel_tol=1e-9, abs_tol=1e-9)
-                   for e in energies)
+                   for e in claimed)
         }
         proposals = {}
         for row, peak in enumerate(self._peaks):
@@ -800,7 +812,8 @@ class EnergyAssignDialog(QDialog):
             self.status.setText(reason)
             return
         self.result_calibration = calibration
-        channels, energies, _errors = self.assignments()
+        # The ticked ones: a point left out is off the curve on purpose.
+        channels, energies, _errors = self.fit_assignments()
 
         # Residuals are reported rather than only the coefficients: one
         # mistyped energy moves the whole fit and is obvious here while
@@ -810,7 +823,7 @@ class EnergyAssignDialog(QDialog):
                 self.result_calibration, channels, energies
             )
         ) if channels else 0.0
-        self._worst_residual = worst
+        self.worst_residual = worst
         # The preview belongs to this dialog; main_window opens its own
         # window once the calibration is actually applied. Closing here
         # rather than relying on the parent being hidden keeps exactly

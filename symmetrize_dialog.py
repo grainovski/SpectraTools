@@ -18,7 +18,7 @@ from matrix_symmetrize import (
 
 class SymmetrizeDialog(QDialog):
     def __init__(self, parent, projection_x, projection_y, axes=None,
-                 whole_counts=True, identity_note=None):
+                 whole_counts=True, identity_note=None, identity=(0.0, 1.0)):
         super().__init__(parent)
         self.setWindowTitle("Symmetrize Matrix")
         self._px, self._py = projection_x, projection_y
@@ -26,6 +26,9 @@ class SymmetrizeDialog(QDialog):
         # show (see channel_axis) -- and turned into bins for the fold,
         # which works on the matrix's own bins.
         self._x_axis, self._y_axis = axes if axes is not None else (None, None)
+        #: The map, in bins, of "both axes already share one scale": not
+        #: (0, 1) when they start at different channels (7.5.0).
+        self._identity = identity
         #: (a, b) of x = a + b*y once the inputs are valid, else None.
         self.mapping = None
 
@@ -116,8 +119,12 @@ class SymmetrizeDialog(QDialog):
         self.refine_check.setEnabled(matching)
 
         if not matching:
-            self.mapping = (0.0, 1.0)
-            self.summary.setText("No matching: S = M + Mᵀ as it stands.")
+            self.mapping = self._identity
+            shift = self._identity[0]
+            self.summary.setText(
+                "No matching: S = M + Mᵀ as it stands." if not shift else
+                f"No matching: S = M + Mᵀ, channel on channel. The Y axis "
+                f"starts {shift:g} bins from X, and is moved by that much.")
         elif all(b.value() == 0 for b in self.x_boxes + self.y_boxes):
             self.mapping = None
             self.summary.setText(

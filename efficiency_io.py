@@ -334,8 +334,8 @@ def _bins_path_for(path):
     the curve at the calibration lines, and rebuilding it from the saved
     parameters instead is not a faithful substitute: what the program
     applies is the Monte Carlo MEAN, and for Radware the best fit differs
-    from that mean by up to 10% inside the fitted range (measured on the
-    demo2 reference set), because the mean averages across a flat direction
+    from that mean by several percent inside the fitted range on some
+    sets, because the mean averages across a flat direction
     that the best fit sits at one point on. So a _peaks file is resolved to
     the _bins file saved beside it.
     """

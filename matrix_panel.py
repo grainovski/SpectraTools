@@ -18,7 +18,9 @@ from PySide6.QtWidgets import (
 )
 
 from fit_mode import FitModeController, HeldKeyFilter
-from matrix_cut import compute_projection, projection_variance
+from matrix_cut import (
+    compute_projection, projection_variance, symmetrized_projection_variance,
+)
 from matrix_rebin import (
     RebinError, binning_suffix, binning_text, check_factors, rebin_dense,
     rebinned_axis, rebinned_shape,
@@ -36,7 +38,7 @@ from calibration_view import (
     wheel_zoom_factor,
     zoomed_limits,
 )
-from channel_axis import to_channel
+from channel_axis import to_channel, to_index
 from dialog_utils import ANOTHER_JOB_RUNNING
 from goto_view import GoToMixin
 from spectrum import (
@@ -364,6 +366,11 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
             symmetrized = self.symmetric_diagonal is not None
             self.projection_variances = {
                 a: projection_variance(self.variance, a, symmetrized=symmetrized)
+                for a in ("x", "y")}
+        elif self.symmetric_diagonal is not None:
+            self.projection_variances = {
+                a: symmetrized_projection_variance(
+                    self.projections[a], self.symmetric_diagonal)
                 for a in ("x", "y")}
         self.working_axis = "x"
         self._rebuild_spectra()
@@ -815,6 +822,10 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
         self.axes.set_yscale("log" if self.log_scale_action.isChecked() else "linear")
         self.axes.set_xlim(xlim)
         self._autoscale_y(xlim)
+        self.fit_controller.redraw_marks_after_replot()
+        # The cut and background marks too: they stay set, and Activate Cut
+        # goes on using them (7.5.0).
+        self.cut_controller._redraw_markers(redraw=False)
         self.canvas.draw()
         # Our custom zoom bypasses the toolbar's usual box-zoom/pan path,
         # matching main_window.py's own _plot_data -- without this the
@@ -968,6 +979,7 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
             QMessageBox.information(self, "Cannot symmetrize", mismatch)
             return None
         try:
+            shared_scale = self._shared_scale_map()
             check_symmetrizable(self.matrix)
         except SymmetrizeError as exc:
             QMessageBox.information(self, "Cannot symmetrize", str(exc))
@@ -987,7 +999,7 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
         dialog = SymmetrizeDialog(
             self, self.projections["x"], self.projections["y"],
             axes=(self.channel_axes["x"], self.channel_axes["y"]),
-            whole_counts=whole, **extra)
+            whole_counts=whole, identity=shared_scale, **extra)
         accepted = dialog.exec()
         mapping = dialog.mapping
         # Parented to this panel: deleted once read, or every Symmetrize...
@@ -1040,6 +1052,24 @@ class MatrixPanel(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindo
         if error is None and result is None:
             error = "The fold ended without a result."
         return result, error
+
+    def _shared_scale_map(self):
+        """(a, b) of "both axes already share one scale", in bins: the
+        same channel is the same bin only when both axes start at the same
+        channel, which a ROOT matrix's need not (7.5.0). A shifted fold
+        moves counts, so a matrix with a variance or signed counts, which
+        only the exact fold may touch, is refused (SymmetrizeError)."""
+        x, y = self.channel_axes["x"], self.channel_axes["y"]
+        shift = float(to_index(x, to_channel(y, 0.0)))
+        if abs(shift) < 1e-9:
+            return 0.0, 1.0
+        if self.variance is not None or not holds_whole_counts(self.matrix):
+            raise SymmetrizeError(
+                f"The X and Y axes start at different channels (Y {shift:g} "
+                f"bins from X), so the matrix cannot be mirrored onto itself "
+                f"cell by cell, which is the only way to symmetrize a matrix "
+                f"with a variance or with signed or fractional counts.")
+        return shift, 1.0
 
     def _symmetrize_with(self, a, b):
         """Fold this matrix into S = M' + M'.T (Y mapped by x = a + b*y),

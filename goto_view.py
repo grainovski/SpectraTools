@@ -53,6 +53,7 @@ class GoToMixin:
         return min(first, last), max(first, last), (raw_lo, raw_hi)
 
     def open_goto_dialog(self):
+        from dialog_utils import release
         from goto_dialog import GoToDialog
 
         bounds = self._goto_display_bounds()
@@ -68,7 +69,9 @@ class GoToMixin:
         # view cannot use.
         calibrated = self._calibration_active and self._calibration is not None
         dialog = GoToDialog(self, calibrated, lo, hi)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        release(dialog)
+        if not accepted:
             return
         self.goto_display_value(dialog.result_value)
 

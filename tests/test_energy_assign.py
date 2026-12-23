@@ -161,7 +161,7 @@ def test_the_dialog_records_the_worst_residual(qapp):
     dialog._on_accept()
 
     assert dialog.result_calibration is not None
-    assert dialog._worst_residual > 5.0
+    assert dialog.worst_residual > 5.0
 
 
 def test_calibrating_from_peaks_applies_the_result(qapp, tmp_path, monkeypatch):

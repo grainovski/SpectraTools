@@ -279,6 +279,9 @@ def _integer_counts(data):
     )
 
 
+INT32_MIN, INT32_MAX = -2**31, 2**31 - 1
+
+
 def save_spk(path: str, data) -> None:
     """Writes `data` as a single-spectrum, LC2-compressed .spk file --
     the modern MAT_LC format, version 2, the only writable .spk variant
@@ -288,6 +291,12 @@ def save_spk(path: str, data) -> None:
     after it, then the LC2-compressed payload."""
     values = [int(v) for v in _integer_counts(data)]
     columns = len(values)
+    if values and not (INT32_MIN <= min(values) and max(values) <= INT32_MAX):
+        # Its cells are 32-bit: another reader would get a wrong, negative
+        # count (7.5.0; a .mtx refuses the same).
+        raise ValueError(
+            f"Counts from {min(values)} to {max(values)} do not fit a .spk "
+            f"file, whose cells are 32-bit integers ({INT32_MIN} to {INT32_MAX})")
     if not (1 <= columns <= MAT_COLMAX):
         raise ValueError(
             f"Channel count {columns} is out of range for a .spk file (must be 1-{MAT_COLMAX})"

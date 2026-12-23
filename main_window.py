@@ -35,12 +35,13 @@ from PySide6.QtWidgets import (
 )
 
 from calibration import turning_point
+from atomic_write import write_atomically
 from channel_axis import (
     axis_of, compose, describe as describe_axis, fit_marks_onto_axis, rebinned, same_axis,
     to_channel, to_index, width_to_channel,
 )
 from calibration_plot_dialog import CalibrationPlotDialog
-from dialog_utils import close_previous
+from dialog_utils import close_previous, release
 from calibration_view import (
     CalibrationViewMixin,
     SpectrumViewMixin,
@@ -71,13 +72,14 @@ from spectrum import (
     LoadedSpectrum, active_spectrum, next_color, pan_button_is_active,
 )
 from spectrum_align import (
+    DRIFT_BAND,
     SEARCH_HALF_WIDTH_FWHM, AlignError, affine_floor, affine_rebin, find_line,
     gain_factor_with_error, linear_map, poly_floor, poly_rebin, quadratic_map,
     stretch, stretched_floor,
 )
 from spectrum_operations import (
     add, combined_floor, combined_variance, multiply, normalize_factors, rebin, rebinned_variance,
-    rebinned_floor, reference_value, scaled_floor, scaled_variance, subtract,
+    counts_between, rebinned_floor, reference_value, scaled_floor, scaled_variance, subtract,
 )
 from spectrum_files import SPECTRUM_FILTER, load_spectrum_file_with_notes
 from spk_io import save_spk
@@ -176,7 +178,7 @@ ALIGN_WIDTH_MATCH = (0.67, 1.5)
 #: Stretch factors outside this band are refused: a gain drift between
 #: runs of one detector is a few percent, so a factor this far from 1
 #: means a different line was taken.
-ALIGN_FACTOR_BAND = (0.8, 1.25)
+ALIGN_FACTOR_BAND = DRIFT_BAND
 #: With two or more regions, Align refuses outright if two of their lines
 #: in the active spectrum are closer than this many of the larger FWHM:
 #: a gain and an offset fixed by two nearly coincident points are not
@@ -456,9 +458,7 @@ class _TrimmedNavigationToolbar(NavigationToolbar2QT):
 class _MatrixLoadWorker(QThread):
     """Decodes a matrix off the GUI thread.
 
-    The decode is several seconds of pure-Python CPU that cannot be
-    vectorised (the tag stream's variable-length encoding forces a
-    sequential scan -- see lc_codec.decode_row). Run on the GUI thread it
+    The decode is several seconds of CPU. Run on the GUI thread it
     froze the whole window: no repaint, no menu, an unresponsive title
     bar, which is what made a merely-slow operation feel broken.
 
@@ -517,11 +517,11 @@ class _MatrixLoadWorker(QThread):
                 f"matrix ({type(exc).__name__}: {exc}).")
 
     def _run(self):
-        # A JSON matrix reads in well under a second, so it skips the
-        # cache below entirely: the cache exists for the .mtx decode, and
-        # caching a fast read would only add a copy to keep in step with
-        # the file. Still read here rather than on the GUI thread -- one
-        # code path, and a much larger export stays responsive.
+        # A JSON matrix skips the cache below, which exists for the .mtx
+        # decode. A 4096 x 4096 file takes several seconds, so it is read
+        # here, and in pieces: one json.load call would hold the
+        # interpreter, and with it the window, for all of that time (see
+        # json_matrix_io._read_document).
         if os.path.splitext(self._path)[1].lower() == ".json":
             self._load_json()
             return
@@ -532,6 +532,10 @@ class _MatrixLoadWorker(QThread):
         # does. No progress is reported for a hit: it is a single array
         # read, and a bar that jumps straight to done says less than no
         # bar at all.
+        try:
+            target = matrix_cache.cached_path(self._path)
+        except OSError:
+            target = None       # load_mtx below says what is wrong
         cached = matrix_cache.load(self._path)
         if cached is not None:
             self.loaded.emit(cached)
@@ -550,7 +554,9 @@ class _MatrixLoadWorker(QThread):
         # to parse is never cached as if it had worked. store() reports
         # failure rather than raising -- a cache that cannot be written is
         # not something to interrupt the user for.
-        matrix_cache.store(self._path, matrix)
+        # Filed under the file as it was before the decode: one rewritten
+        # meanwhile must not get the old array (7.5.0).
+        matrix_cache.store(self._path, matrix, target=target)
         self.loaded.emit(matrix)
 
     def _load_json(self):
@@ -1166,6 +1172,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 panel.channel_to_display(old_bounds[1]),
             )
             panel._plot_data(xlim_override=panel_new_xlim)
+            panel.fit_controller.refresh_parameters_panel_calibration()
 
     def _ask_factor_for_active(self, title, parse, validate, apply):
         """Multiply/Rebin by Factor: ask for the factor, then
@@ -1174,7 +1181,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         if active is None:
             return
         dialog = FactorDialog(self, title, "Factor:", parse=parse, validate=validate)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        release(dialog)
+        if accepted:
             apply(active, dialog.result_factor)
 
     def _open_multiply_dialog(self):
@@ -1271,15 +1280,22 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         values = []
         for s in visible:
             if region is not None:
-                values.append(reference_value(
-                    s.data, region=(own_bins(s, region[0]), own_bins(s, region[1]))))
+                if same_axis(axis_of(s), mark_axis):
+                    values.append(reference_value(s.data, region=region))
+                else:
+                    # The same channels exactly (7.5.0), a partly covered
+                    # bin by its covered part: whole bins would sum 32
+                    # channels of one spectrum against 16 of another.
+                    lo, hi = sorted(int(round(b)) for b in region)
+                    values.append(counts_between(
+                        s.data, own_bins(s, lo - 0.5), own_bins(s, hi + 0.5)))
             else:
                 value = reference_value(s.data, channel=own_bins(s, channel))
                 width = width_to_channel(axis_of(s), 1.0)
                 values.append(value if width == 1.0 else value / width)
-        if all(v == 0 for v in values):
+        if all(v <= 0 for v in values):
             self.fit_controller._show_status_message(
-                "Nothing to normalize -- every visible spectrum reads zero at the marked channel/region.",
+                "Nothing to normalize -- every visible spectrum reads zero or less at the marked channel/region.",
                 5000,
             )
             self.fit_controller.reset_marks()
@@ -1310,7 +1326,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
 
         if skipped:
             self.fit_controller._show_status_message(
-                f"Skipped (zero reference value): {', '.join(skipped)}", 5000
+                f"Skipped (zero or negative reference value): {', '.join(skipped)}", 5000
             )
 
     def _align_spectra(self, _checked=False):
@@ -1700,7 +1716,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             return
         active = active_spectrum(self.spectra)
         dialog = CombineDialog(self, self._COMBINE_WORDS[op][0], self.spectra, active)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        release(dialog)
+        if accepted:
             self._combine(op, dialog.result_spectrum_a, dialog.result_spectrum_b,
                           dialog.result_factor)
 
@@ -1732,10 +1750,17 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # Variance ADDS on subtraction too -- the factor is squared. Two
         # spectra that cancel to zero leave a result more uncertain than
         # either input, not less.
-        self._add_combined_spectrum(path, data, variance=combined_variance(
-            spectrum_a.data, spectrum_b.data, factor,
-            spectrum_a.variance, spectrum_b.variance,
-        ), axis=axis_of(spectrum_a),
+        if spectrum_a is spectrum_b:
+            # The same counts twice, not two measurements: A +/- f*A is
+            # (1 +/- f) A, with (1 +/- f)**2 of its variance (7.5.0).
+            variance = scaled_variance(
+                spectrum_a.variance, 1.0 + factor if op == "add" else 1.0 - factor,
+                spectrum_a.data)
+        else:
+            variance = combined_variance(
+                spectrum_a.data, spectrum_b.data, factor,
+                spectrum_a.variance, spectrum_b.variance)
+        self._add_combined_spectrum(path, data, variance=variance, axis=axis_of(spectrum_a),
             variance_floor=combined_floor(
                 getattr(spectrum_a, "variance_floor", 1.0),
                 getattr(spectrum_b, "variance_floor", 1.0), factor))
@@ -1746,7 +1771,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
     _apply_subtract = partialmethod(_combine, "subtract")
 
     def _add_combined_spectrum(self, path, data, variance=None, axis=None,
-                               variance_floor=1.0):
+                               variance_floor=1.0, redraw=True):
         # Shared by _combine (Add/Subtract) and by the matrix panel's
         # Activate Cut -- inserting a newly computed spectrum into the
         # loaded list and refreshing every UI surface that depends on it
@@ -1779,6 +1804,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # A matrix cut or projection, or an operation on a spectrum that
         # has one, keeps its bins on the detector's channel scale.
         spectrum.axis = axis
+        previous = active_spectrum(self.spectra)
         for s in self.spectra:
             s.active = False
         spectrum.active = True
@@ -1790,7 +1816,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # above just deactivated the one that had it.
         self._append_spectrum_row(spectrum)
         self._sync_active_radios()
-        self._plot_data(preserve_view=keep_view)
+        if redraw:
+            self._follow_active(previous)
+            self._plot_data(preserve_view=keep_view)
 
     def set_efficiency(self, result):
         """Remember a fitted efficiency so it can be reopened and reapplied.
@@ -1897,9 +1925,14 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
 
         # The calibration is a function of the CHANNEL; the correction
         # needs an energy per BIN of this spectrum.
-        out = _apply(spectrum.data, compose(self._calibration, axis_of(spectrum)),
-                     result, variance=getattr(spectrum, "variance", None),
-                     variance_floor=getattr(spectrum, "variance_floor", 1.0))
+        # Seconds for a 16k spectrum with 10,000 Monte Carlo draws.
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            out = _apply(spectrum.data, compose(self._calibration, axis_of(spectrum)),
+                         result, variance=getattr(spectrum, "variance", None),
+                         variance_floor=getattr(spectrum, "variance_floor", 1.0))
+        finally:
+            QApplication.restoreOverrideCursor()
         self._add_combined_spectrum(
             self.efficiency_label(spectrum, result), out.counts,
             variance=out.variance, axis=axis_of(spectrum),
@@ -1991,7 +2024,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         else:
             writer = save_histogram
         try:
-            writer(path, spectrum.data)
+            # Complete or not at all: a full disk no longer destroys the
+            # file being replaced (7.5.0).
+            write_atomically(path, lambda tmp: writer(tmp, spectrum.data))
         except OSError as exc:
             QMessageBox.warning(self, "Save Spectrum", f"Could not save: {exc}")
             return
@@ -2216,6 +2251,12 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             return None
         calibration = dialog.result_calibration
         self._apply_calibration_change(calibration, True)
+        if show_plot:
+            # By hand only: the automatic run says its own result.
+            count = len(dialog.fit_assignments()[0])
+            self.fit_controller._show_status_message(
+                f"Calibrated from {count} peaks, worst residual "
+                f"{dialog.worst_residual:.3g} keV.", 10000)
         if active is not None:
             self._store_energy_assignments(active, dialog)
             if show_plot:
@@ -2247,8 +2288,10 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             source_path=remembered.source_path if remembered is not None else None,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            release(dialog)
             return
         outcome = dialog.outcome
+        release(dialog)
         existing = len(active.fits)
         # Appended, never replacing: whatever was fitted by hand stays, and
         # the automatic fits join it in Fit Results. Committed through the
@@ -2274,10 +2317,14 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # alone, which is still worth remembering. Points the efficiency
         # test doubts open UNTICKED: assigned and visible, hollow on the
         # plot, but out of the fit until the user says otherwise.
+        # But a refusal never replaces energies already assigned (7.5.0):
+        # the fits they belong to are still there.
+        refused = not outcome.pairs and remembered is not None and remembered.pairs
         active.energy_assignments = EnergyAssignments(
             source_path=dialog.source_path(),
-            pairs=_pairs_in_channels(outcome.pairs, axis_of(active)),
-            excluded=outcome.suspect_energies,
+            pairs=(remembered.pairs if refused
+                   else _pairs_in_channels(outcome.pairs, axis_of(active))),
+            excluded=remembered.excluded if refused else outcome.suspect_energies,
         )
         calibration = self._assign_energies(
             active, self.fitted_peak_choices(), active.energy_assignments,
@@ -2606,6 +2653,11 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             QMessageBox.warning(self, "Could not reload", f"{os.path.basename(path)}: {exc}")
             return
 
+        # Aligned, multiplied or normalized here: the counts read back are not
+        # the ones the fits were made on, whose positions or areas would go on
+        # as if they were (7.5.0). Only an operation sets these two.
+        changed_here = (active.variance is not None and variance is None) or bool(
+            np.any(np.asarray(getattr(active, "variance_floor", 1.0)) != 1.0))
         active.data = data
         # What the file says, not what an operation left behind: an
         # aligned, multiplied or normalized spectrum carries a propagated
@@ -2625,7 +2677,7 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # match the data under them.
         length_changed = len(data) != previous_length
         axis_changed = not same_axis(axis, previous_axis)
-        if length_changed or axis_changed:
+        if length_changed or axis_changed or changed_here:
             active.fits.clear()
             self.fit_controller.reset_marks()
             self.fit_controller.update_results_list()
@@ -2634,6 +2686,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 changes.append(f"channel count changed {previous_length} -> {len(data)}")
             if axis_changed:
                 changes.append("the channel axis changed")
+            if changed_here and not changes:
+                changes.append("the counts changed in SpectraTools are the file's again")
             self.fit_controller._show_status_message(
                 f"Reloaded: {' and '.join(changes)}, "
                 "so fits and marks were cleared." + "".join(f" {n}." for n in notes), 8000,
@@ -2675,7 +2729,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             return
 
         dialog = RootObjectDialog(self, path, objects)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        release(dialog)
+        if not accepted:
             return
         self.settings.set_last_folder(os.path.dirname(path))
         if dialog.result_matrix is not None:
@@ -2697,9 +2753,11 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         keep_view = self._has_visible_spectrum()
         failures = []
         added = []
+        already = []
         for object_path in object_paths:
             display = f"{path}::{object_path.split(';')[0]}"
             if any(s.path == display for s in self.spectra):
+                already.append(display)
                 continue
             try:
                 data, axis = load_spectrum(path, object_path)
@@ -2727,10 +2785,19 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 self._append_spectrum_row(spectrum)
             self._sync_active_radios()
             self._plot_data(preserve_view=keep_view)
+        self._say_already_open(already)
         if failures:
             QMessageBox.warning(
                 self, "Could not open ROOT file", "\n".join(failures)
             )
+
+    def _say_already_open(self, paths):
+        """A file opened again is not read again; say so (7.5.0)."""
+        if paths:
+            names = _capped([os.path.basename(p) for p in paths], ", ")
+            self.fit_controller._show_status_message(
+                f"Already open: {names}. Reload Spectrum (F5) re-reads the "
+                f"active one from disk.", 8000)
 
     def _offer_listmode_operation(self, path):
         """If `path` is a CoMPASS list-mode file, offer to sort it and
@@ -2904,20 +2971,30 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
 
     def _apply_listmode_send(self, spectra, session, replace, sent, note):
         """One send of _add_listmode_spectra, applied now."""
-        if replace is not None and sent is not None:
-            for old in sent.get(replace, []):
-                if any(s is old for s in self.spectra):
-                    self._remove_spectrum(old.path)
+        # One redraw for the whole send, not one per spectrum (7.5.0), and
+        # the marks move once, from the spectrum active before it to the one
+        # active after it: in between the list can be empty.
+        previous = active_spectrum(self.spectra)
+        keep_view = self._has_visible_spectrum()
         added = []
-        for item in spectra:
-            # (name, counts), or (name, counts, axis) when the counts were
-            # rebinned like the matrix (7.4.1).
-            name, counts = item[0], item[1]
-            axis = item[2] if len(item) > 2 else None
-            self._add_combined_spectrum(
-                self._listmode_output_path(name, session, ".txt"),
-                np.asarray(counts), axis=axis)
-            added.append(self.spectra[-1])
+        try:
+            if replace is not None and sent is not None:
+                for old in sent.get(replace, []):
+                    if any(s is old for s in self.spectra):
+                        self._remove_spectrum(old.path, redraw=False)
+                keep_view = self._has_visible_spectrum()
+            for item in spectra:
+                # (name, counts), or (name, counts, axis) when the counts
+                # were rebinned like the matrix (7.4.1).
+                name, counts = item[0], item[1]
+                axis = item[2] if len(item) > 2 else None
+                self._add_combined_spectrum(
+                    self._listmode_output_path(name, session, ".txt"),
+                    np.asarray(counts), axis=axis, redraw=False)
+                added.append(self.spectra[-1])
+        finally:
+            self._follow_active(previous)
+            self._plot_data(preserve_view=keep_view)
         if replace is not None and sent is not None:
             sent[replace] = added
         self._update_operations_availability()
@@ -3135,8 +3212,17 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         pending_calibration = None
         added = []
         notes = []
+        already = []
         for path in paths:
-            if any(s.path == path for s in self.spectra):
+            listed = next((s for s in self.spectra if s.path == path), None)
+            if listed is not None:
+                if getattr(listed, "made_here", False):
+                    failures.append(
+                        f"{os.path.basename(path)}: a spectrum made in "
+                        f"SpectraTools already has this name. Close it, then "
+                        f"open the file.")
+                else:
+                    already.append(path)
                 continue
             spectrum, error, calibration = self._try_load_spectrum(path, notes)
             if error:
@@ -3168,6 +3254,8 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
                 self._plot_data(preserve_view=keep_view)
             # After the redraw, so nothing it shows replaces them.
             self._show_load_notes(notes)
+        if not notes:
+            self._say_already_open(already)
 
         if failures:
             QMessageBox.warning(self, "Some files could not be loaded", "\n".join(failures))
@@ -3191,13 +3279,15 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
         # limits, not the view the user ends up looking at, and would
         # drop fits that belong on screen.
         view_xlim = None
-        if visible:
+        # With everything hidden the view is still kept, or the next Show
+        # would open on matplotlib's empty 0 to 1 (7.5.0).
+        if self.spectra:
             if xlim_override is not None:
                 view_xlim = xlim_override
             elif saved_xlim is not None:
                 view_xlim = saved_xlim
             else:
-                view_xlim = self._full_display_limits(visible)
+                view_xlim = self._full_display_limits(visible or self.spectra)
         for spectrum in visible:
             # channel_indices rather than a fresh np.arange: this runs
             # for every visible spectrum on every replot, and the cached
@@ -3224,6 +3314,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             xlim = view_xlim
             self.axes.set_xlim(xlim)
             self._autoscale_y(xlim)
+        elif view_xlim is not None:
+            self.axes.set_xlim(view_xlim)
+        self.fit_controller.redraw_marks_after_replot()
         self.canvas.draw()
         # Our custom zoom bypasses the toolbar's usual box-zoom/pan path, so
         # without this the Home/Back/Forward buttons wouldn't know about
@@ -3468,8 +3561,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             path = item.data(Qt.ItemDataRole.UserRole)
             self._remove_spectrum(path)
 
-    def _remove_spectrum(self, path):
+    def _remove_spectrum(self, path, redraw=True):
         removed_was_active = any(s.path == path and s.active for s in self.spectra)
+        previous = active_spectrum(self.spectra)
         self.spectra = [s for s in self.spectra if s.path != path]
         # A closed spectrum cannot be un-aligned; Undo then covers the rest
         # (and is greyed out by _plot_data's availability update when
@@ -3484,7 +3578,9 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             self._sync_active_radios()
         else:
             self._update_spectrum_list()
-        self._plot_data(preserve_view=True)
+        if redraw:
+            self._follow_active(previous)
+            self._plot_data(preserve_view=True)
 
     def _close_active_spectrum(self):
         active = active_spectrum(self.spectra)
@@ -3727,7 +3823,28 @@ class MainWindow(CalibrationViewMixin, SpectrumViewMixin, GoToMixin, QMainWindow
             state.fit_region = (move(state.fit_region[0]), move(state.fit_region[1]))
         state.pending_fit_click = move(state.pending_fit_click)
         state.peak_positions = [move(p) for p in state.peak_positions]
+        # The table's values are in the old bins too; the next fit starts
+        # from the marks (7.5.0).
+        self.fit_controller._reset_parameters_panel()
         self.fit_controller._redraw_progress()
+
+    def _follow_active(self, previous):
+        """After a change of the active spectrum from `previous`: carry the
+        marks over to the new one's bins, or drop them when they lie outside
+        it (7.5.0 for a spectrum added or closed; the list's radio buttons
+        call _remap_marks themselves)."""
+        current = active_spectrum(self.spectra)
+        if previous is None or current is None or previous is current or same_axis(
+                axis_of(previous), axis_of(current)):
+            return
+        self._remap_marks(axis_of(previous), axis_of(current))
+        state = self.fit_controller.state
+        marks = [b for region in state.bg_regions for b in region]
+        marks += [b for b in (state.pending_bg_click, state.pending_fit_click)
+                  if b is not None]
+        marks += list(state.fit_region or ()) + list(state.peak_positions)
+        if any(not -0.5 <= b <= len(current.data) - 0.5 for b in marks):
+            self.fit_controller.reset_marks()
 
     # Show Full Spectrum (Ctrl+0). It, _pan_to, _autoscale_y and
     # _full_display_limits come from calibration_view.SpectrumViewMixin,

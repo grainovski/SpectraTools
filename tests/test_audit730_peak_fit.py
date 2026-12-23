@@ -188,21 +188,29 @@ def test_full_area_error_counts_the_background_once():
     exact = fit_peaks(X, y, LEFT_BG, RIGHT_BG, FIT_REGION, [150.0],
                       variance=_no_anchor_variance(y))
     real = fit_peaks(X, y, LEFT_BG, RIGHT_BG, FIT_REGION, [150.0])
-    # With exact anchors full_area_err reduces to the covariance part.
-    assert exact.peaks[0].full_area_err == pytest.approx(exact.peaks[0].area_err, rel=1e-9)
+    # With exact anchors only the covariance part is left (since 7.5.0 it
+    # includes the FWHM's own uncertainty, times the background level).
     p = exact.peaks[0]
     fwhm = p.fwhm
-    sens_area = _finite_difference_sensitivity(y, exact, lambda r: r.peaks[0].area)
+    level = (p.full_area - p.area) / fwhm
+    assert p.area_err < p.full_area_err < p.area_err + level * p.fwhm_err
+    # Net area plus the level under the peak times the FWHM, the level
+    # being that of the unshifted line: its direct move is added below.
+    sens_area = _finite_difference_sensitivity(
+        y, exact, lambda r: r.peaks[0].area + level * r.peaks[0].fwhm)
     (left_x, _), (right_x, _) = real.background_anchors
     t = (p.position - left_x) / (right_x - left_x)
     level_sens = (1.0 - t, t)
-    expected = math.sqrt(p.area_err ** 2 + sum(
+    expected = math.sqrt(p.full_area_err ** 2 + sum(
         (d + fwhm * dl) ** 2 * v for (d, v), dl in zip(sens_area, level_sens)
     ))
     assert real.peaks[0].full_area_err == pytest.approx(expected, rel=0.02)
-    double_counted = math.sqrt(real.peaks[0].area_err ** 2 + (
-        fwhm * real.background_level_error(p.position)) ** 2)
-    assert real.peaks[0].full_area_err < 0.95 * double_counted
+    # The must-fail control: the anchors' two effects added in quadrature.
+    in_quadrature = math.sqrt(p.full_area_err ** 2 + sum(
+        (d ** 2 + (fwhm * dl) ** 2) * v for (d, v), dl in zip(sens_area, level_sens)
+    ))
+    assert abs(real.peaks[0].full_area_err - in_quadrature) > 5 * abs(
+        real.peaks[0].full_area_err - expected)
 
 
 def test_fit_background_path_is_unchanged_by_the_anchor_variance():

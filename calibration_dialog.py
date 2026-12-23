@@ -33,6 +33,7 @@ class CalibrationDialog(QDialog):
         self.setWindowTitle("Calibration")
         self.result_calibration = None
         self.result_active = False
+        self._initial = initial
 
         self._linear_radio = QRadioButton("Linear")
         self._quadratic_radio = QRadioButton("Quadratic")
@@ -187,6 +188,11 @@ class CalibrationDialog(QDialog):
         calibration = self._calibration_from_fields()
         if calibration is None:
             return
+        # Nothing changed: the fitted calibration itself, with its
+        # covariance, which the fields do not show (7.5.0). Without it
+        # every keV uncertainty would lose the calibration's part.
+        if calibration == self._initial:
+            calibration = self._initial
         self.result_calibration = calibration
         self.result_active = self._active_checkbox.isChecked()
         self.accept()

@@ -40,6 +40,10 @@ from channel_axis import to_channel, to_index
 from peak_fit import channel_indices
 from spectrum_operations import poisson_variance, regridded_floor
 
+#: The gain change that can still be a drift of one detector: Align Spectra,
+#: list-mode gain-shift tracking and re-anchoring all doubt more than this.
+DRIFT_BAND = (0.8, 1.25)
+
 SEARCH_HALF_WIDTH_FWHM = 3.0     # without a window: +-3 FWHM about the mark
 # A fit that does not describe the peak it was seeded on would stretch a
 # spectrum by a wrong factor (audit 7.4.2 A1: a LaBr bump fitted 0.75 found

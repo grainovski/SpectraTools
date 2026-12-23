@@ -31,6 +31,7 @@ import re
 import numpy as np
 from PySide6.QtWidgets import QDialog
 
+from dialog_utils import release
 from calibration_dialog import CalibrationDialog
 from channel_axis import axis_of, to_channel, to_index
 from spectrum import active_spectrum, panned_xlim
@@ -107,7 +108,9 @@ class CalibrationViewMixin:
             self, initial=self._calibration, initially_active=self._calibration_active,
             default_path=self._calibration_default_path(),
         )
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        release(dialog)
+        if accepted:
             self._apply_calibration_change(dialog.result_calibration, dialog.result_active)
 
 

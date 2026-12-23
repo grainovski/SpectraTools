@@ -332,8 +332,10 @@ def test_fit_peaks_reports_full_area_per_peak():
     term in quadrature -- that would count the anchors twice. Each anchor's
     two effects (on the net area, through the fit, and on the background
     under the peak) add linearly first; the exact formula is checked in
-    tests/test_audit730_peak_fit.py. Here: it still exceeds the fit's own
-    covariance part, and stays below the double-counted quadrature.
+    tests/test_audit730_peak_fit.py.
+
+    7.5.0: the FWHM in level x FWHM carries its own uncertainty as well,
+    so even with exact anchors full_area_err exceeds area_err.
     """
     x, y = _make_spectrum(
         channels=200, peaks=[(500.0, 100.0, 3.0)], slope=0.0, intercept=20.0,
@@ -362,9 +364,12 @@ def test_fit_peaks_reports_full_area_per_peak():
         variance=exact_variance, **regions,
     )
     covariance_part = exact.peaks[0].area_err
-    assert exact.peaks[0].full_area_err == pytest.approx(covariance_part)
-    assert peak.full_area_err > covariance_part
-    assert peak.full_area_err < math.sqrt(peak.area_err ** 2 + expected_bg_err ** 2)
+    assert exact.peaks[0].full_area_err > covariance_part
+    assert peak.full_area_err > exact.peaks[0].full_area_err
+    # No larger than everything added with the worst sign.
+    level = background_under_peak / peak.fwhm
+    assert peak.full_area_err < (
+        peak.area_err + expected_bg_err + level * peak.fwhm_err)
 
 
 def test_fit_peaks_reports_reduced_chi2():
@@ -1407,7 +1412,11 @@ def test_integrate_region_background_moment_uncertainty_reuses_net_second_moment
     per-channel level and variance rather than one pooled density. The
     quirk itself is kept. 0.34706903627976 was derived independently with
     _hand_background_line (TV's formula, net M2, over the line's b/db);
-    the pooled density gave 0.3305131157646951."""
+    the pooled density gave 0.3305131157646951.
+
+    Since 7.5.0 it is derived in the test itself: the line's share of the
+    error is that of ONE line, and sigma's error is that of M2 over
+    2 sigma (TV leaves the 2 out). Still the net M2."""
     x = np.arange(60, dtype=float)
     y = np.full(60, 30.0)
     y[5] = 40.0
@@ -1419,7 +1428,20 @@ def test_integrate_region_background_moment_uncertainty_reuses_net_second_moment
         x, y, left_bg_region=(5.0, 6.0), right_bg_region=(50.0, 51.0),
         fit_region=(20.0, 36.0),
     )
-    assert result.background_fwhm_err == pytest.approx(0.34706903627976)
+    idx = np.arange(20.0, 37.0)
+    b, line_variance = _hand_background_line(x, y, ((5.0, 6.0), (50.0, 51.0)), idx)
+    net = y[20:37] - b
+    net_m1 = np.sum(idx * net) / np.sum(net)
+    net_m2 = np.sum((idx - net_m1) ** 2 * net) / np.sum(net)
+    bg_m1 = np.sum(idx * b) / np.sum(b)
+    bg_m2 = np.sum((idx - bg_m1) ** 2 * b) / np.sum(b)
+
+    def fwhm_err(m2_in_weights):
+        dm2 = math.sqrt(line_variance((idx - bg_m1) ** 2 - m2_in_weights)) / np.sum(b)
+        return FWHM_FACTOR * dm2 / (2.0 * math.sqrt(bg_m2))
+
+    assert result.background_fwhm_err == pytest.approx(fwhm_err(net_m2), rel=1e-9)
+    assert fwhm_err(bg_m2) != pytest.approx(fwhm_err(net_m2), rel=0.1)
 
 
 def _hand_background_line(x, y, regions, idx):
@@ -1428,7 +1450,9 @@ def _hand_background_line(x, y, regions, idx):
     each unit vector is pushed through np.polyfit with the weights held
     fixed (1/variance, the variance smoothed by its own straight line and
     floored at 1), giving H with level = H @ counts. Returns the level `b`
-    and its variance `db` = H**2 @ var in each channel of `idx` -- no
+    in each channel of `idx` and a function giving the variance of
+    sum_i w_i * b_i for weights w: ((w @ H)**2) @ var, the channels being
+    correlated because one line gives them all (audit 7.5.0) -- no
     covariance matrix involved, unlike the production code."""
     bm = np.zeros(x.shape, dtype=bool)
     for lo, hi in regions:
@@ -1437,7 +1461,7 @@ def _hand_background_line(x, y, regions, idx):
     smooth = np.polyval(np.polyfit(bx, by, 1), bx)
     w = np.sqrt(1.0 / np.maximum(smooth, 1.0))
     H = np.array([np.polyval(np.polyfit(bx, e, 1, w=w), idx) for e in np.eye(bx.size)]).T
-    return H @ by, (H ** 2) @ by
+    return H @ by, lambda weights: float(((weights @ H) ** 2) @ by)
 
 
 def _hand_compute_background_skewness_err(x, y, left_bg_region, right_bg_region, fit_region):
@@ -1459,10 +1483,9 @@ def _hand_compute_background_skewness_err(x, y, left_bg_region, right_bg_region,
     idx = x[mask]
     s = y[mask]
 
-    # Since S6 (audit 7.3.0) the background is a fitted line, so b and db
-    # are per channel; the M2 choice this helper exists to check is
-    # unchanged.
-    b, db = _hand_background_line(x, y, (left_bg_region, right_bg_region), idx)
+    # Since S6 (audit 7.3.0) the background is a fitted line; the M2 choice
+    # this helper exists to check is unchanged.
+    b, line_variance = _hand_background_line(x, y, (left_bg_region, right_bg_region), idx)
     bg_sum = float(np.sum(b))
 
     bgmom1_raw = float(np.sum(idx * b))
@@ -1476,8 +1499,7 @@ def _hand_compute_background_skewness_err(x, y, left_bg_region, right_bg_region,
     bg_M3 = bgmom3_raw / abs(bg_sum)
 
     termb = dltb * (dltb2 - 3.0 * bg_M2) - bg_M3  # bg_M2, not n_M2 -- the fix
-    dBgMom3 = float(np.sum((termb ** 2) * db))
-    bg_DM3 = math.sqrt(dBgMom3) / abs(bg_sum)
+    bg_DM3 = math.sqrt(line_variance(termb)) / abs(bg_sum)
     return bg_DM3  # == background_skewness_err (DM3 passes through _to_reported unchanged)
 
 
@@ -1532,8 +1554,18 @@ def test_integrate_region_net_second_moment_uses_abs_net_area():
     # the slope's uncertainty grows away from the centre) instead of the
     # pooled density's flat 50. Re-derived independently with
     # _hand_background_line; the sign, which is what this test is about,
-    # does not depend on it.
-    assert result.net_fwhm_err == pytest.approx(5.358387476264225)
+    # does not depend on it. Since 7.5.0 derived here: one line, and the
+    # factor 2 of d(sqrt(M2)).
+    idx = np.arange(13.0, 17.0)
+    b, line_variance = _hand_background_line(x, y, ((2.0, 2.0), (27.0, 27.0)), idx)
+    net = y[13:17] - b
+    m1 = np.sum(idx * net) / 380.0
+    m2 = np.sum((idx - m1) ** 2 * net) / 380.0
+    w = (idx - m1) ** 2 - m2
+    dm2 = math.sqrt(np.sum(w ** 2 * y[13:17]) + line_variance(w)) / 380.0
+    assert m2 < 0
+    assert result.net_fwhm_err == pytest.approx(
+        FWHM_FACTOR * dm2 / (2.0 * math.sqrt(-m2)), rel=1e-9)
 
 
 def test_integrate_region_raises_clear_error_on_negative_counts_in_fit_region():

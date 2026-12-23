@@ -55,6 +55,7 @@ import auto_calibrate
 import peak_search
 from matrix_symmetrize import DEFAULT_SEED
 from peak_search import expected_widths
+from spectrum_align import DRIFT_BAND
 
 #: The DT5780's 14-bit ADC, which is what the v7 sorter bins at.
 DEFAULT_NCHAN = 16384
@@ -135,6 +136,26 @@ MIN_PAIRS_QUADRATIC = 4
 #: A centroid error at or below zero (a fit whose covariance could not
 #: be estimated) is floored here rather than given infinite weight.
 _MIN_CENTROID_ERR = 1e-3
+
+
+def not_a_drift(line):
+    """Why the straight line `line` (a GainMatch) from one detector's peaks
+    to the same detector's own scale cannot be a gain drift, or None."""
+    slope = float(line.coefficients[1])
+    if DRIFT_BAND[0] <= slope <= DRIFT_BAND[1]:
+        return None
+    return (f"the lines give a gain change of ×{slope:.2f}, too large for a "
+            f"drift; the peaks were probably paired wrongly")
+
+
+def _centroid_errors(values):
+    """Centroid errors to weight with: at least _MIN_CENTROID_ERR, and an
+    unknown one (NaN, 0) taken as the largest known, never as the best
+    (7.5.0); all equal when none is known."""
+    e = np.array(values, dtype=float)
+    known = np.isfinite(e) & (e > 0)
+    e[~known] = e[known].max() if known.any() else 1.0
+    return np.maximum(e, _MIN_CENTROID_ERR)
 
 #: Iterations of the weighted fit. The weights depend on the slope, which
 #: depends on the weights; the slope is already right to a part in 1e4
@@ -912,10 +933,8 @@ def fit_gain(pairs, order=None, source=None, nchan=DEFAULT_NCHAN):
             f"there are {len(used)}. Use order 1.")
     x = np.array([p.ch1 for p in used], dtype=float)
     y = np.array([p.ch0 for p in used], dtype=float)
-    sx = np.maximum(np.nan_to_num(np.array([p.ch1_err for p in used], dtype=float),
-                                  nan=_MIN_CENTROID_ERR), _MIN_CENTROID_ERR)
-    sy = np.maximum(np.nan_to_num(np.array([p.ch0_err for p in used], dtype=float),
-                                  nan=_MIN_CENTROID_ERR), _MIN_CENTROID_ERR)
+    sx = _centroid_errors([p.ch1_err for p in used])
+    sy = _centroid_errors([p.ch0_err for p in used])
     if np.unique(x).size <= order:
         raise GainMatchError("The included pairs do not span enough distinct channels.")
 
@@ -1014,6 +1033,10 @@ def anchor_to_data(gain, ch1_counts, ch0_counts, sensitivity, cutoff, nchan):
         line = fit_gain(trusted, order=1, nchan=nchan)
     except GainMatchError as exc:
         return None, f"re-anchoring: {exc}"
+    # The CH1 peaks are on CH0's scale already, so what is left is a drift.
+    reason = not_a_drift(line)
+    if reason:
+        return None, f"re-anchoring: {reason}"
     pairs = []
     for m in trusted:
         raw = peaks1[int(np.argmin(np.abs(centres - m.ch1)))]

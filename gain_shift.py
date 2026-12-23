@@ -248,6 +248,11 @@ def measure_axis(spectrum, reference, sensitivity=peak_search.DEFAULT_SENSITIVIT
                                     nchan=nchan)
     except gain_match.GainMatchError as exc:
         return AxisShift(pairs=paired.pairs, reason=str(exc), n_found=len(found))
+    # The peaks of a spectrum that has lost a line can be paired one line
+    # off (Na-22's backscatter peak with 511 and 511 with 1274.5).
+    reason = gain_match.not_a_drift(shift)
+    if reason:
+        return AxisShift(pairs=list(shift.pairs), reason=reason, n_found=len(found))
     return AxisShift(shift=shift, pairs=list(shift.pairs), n_found=len(found))
 
 

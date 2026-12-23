@@ -52,7 +52,7 @@ class LoadedSpectrum:
         # Per-channel variance, or None for a spectrum read straight from
         # a file. None means "assume Poisson", which is correct for raw
         # counts and wrong for anything derived: a matrix cut or an
-        # Add/Subtract result has variance larger than its own counts and
+        # Add/Subtract result has a variance that is not its own counts, and
         # can go negative, where no Poisson error exists at all. Only the
         # operations that know the propagated variance set this; see
         # matrix_cut.compute_cut_with_variance and

@@ -11,7 +11,7 @@ import listmode_operation
 import listmode_output_dialog as out
 import listmode_sort
 from listmode_session import (
-    NEXT, REVIEW, InputFile, ListModeSession,
+    REVIEW, InputFile, ListModeSession,
 )
 from tests.synthetic_sdata import MULTI, MULTI_LINES, several_detectors, write_sdata
 

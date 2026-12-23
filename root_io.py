@@ -70,16 +70,24 @@ def list_objects(path):
     uproot = _require_uproot()
     try:
         with uproot.open(path) as handle:
-            found = []
+            found = {}
             for key, classname in handle.classnames(recursive=True).items():
                 kind = _kind_of(classname)
                 if kind is not None:
-                    found.append((key, classname, kind))
+                    # Of an object saved several times (h;1, h;2) only the
+                    # newest cycle, which is what ROOT returns for the bare
+                    # name (7.5.0; the cycle is not shown, so the oldest
+                    # one was opened, and reloaded, unnoticed).
+                    stem, _sep, cycle = key.rpartition(";")
+                    cycle = int(cycle) if stem and cycle.isdigit() else 0
+                    stem = stem or key
+                    if stem not in found or cycle > found[stem][0]:
+                        found[stem] = (cycle, (key, classname, kind))
     except RootError:
         raise
     except Exception as exc:
         raise RootError(f"Could not read ROOT file: {path} ({exc})") from exc
-    return sorted(found)
+    return sorted(entry for _cycle, entry in found.values())
 
 
 def _channel_axis(axis):

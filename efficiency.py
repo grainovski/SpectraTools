@@ -19,8 +19,10 @@ module-level scipy import here would put it straight back.
 
 from dataclasses import dataclass
 
+import os
 import warnings
 
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 #: Radford's own defaults in effit.c (freepars[2] = 0, freepars[6] = 0),
@@ -114,7 +116,9 @@ def f_radware(E, a1, a2, a3, a4, a5, a6, g):
         f2 = a4 + a5*y + a6*y**2      y = ln(E/1000)
         f  = min(f1, f2)              F = max(f1, f2)      r = f/F
 
-    f1 and f2 are LOG-efficiencies and are normally negative. They must not
+    f1 and f2 are LOG-efficiencies on the scale of the fit. The join is a
+    soft MINIMUM only where both are positive, which the fit's choice of
+    scale sees to; with both negative it returns the larger. They must not
     be clipped positive: the reference records that doing so made the loss
     landscape pathological and stalled the Monte Carlo.
     """
@@ -580,6 +584,50 @@ class EfficiencyMC:
                           fit.rw_birge, scale=fit.rw_scale)
 
 
+_DIFF_STEP = float(np.sqrt(np.finfo(float).eps))
+
+
+def _refit_radware(E, eff, weight, start):
+    """One Monte Carlo draw's Radware parameters, or None: the lower
+    chi-squared of the refits from the parset() seed and from `start`.
+    MINPACK directly, which is what curve_fit(method="lm") runs, without
+    the covariance nobody reads."""
+    from scipy.optimize import leastsq
+
+    def residual(p):
+        return weight * (f_radware_5p(E, *p) - eff)
+
+    def jacobian(p):
+        # MINPACK's own forward differences, all five in one array call
+        # instead of five calls: the same steps, about twice as fast.
+        step = np.where(p == 0.0, _DIFF_STEP, _DIFF_STEP * np.abs(p))
+        sets = np.vstack([p, p + np.diag(step)])
+        values = f_radware_5p(E, *(sets[:, i:i + 1] for i in range(5)))
+        return weight * (values[1:] - values[0]) / step[:, None]
+
+    best, best_chi2 = None, float("inf")
+    for seed in (radware_seed_5p, lambda _E, _eff: start):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                p, _cov, info, _message, status = leastsq(
+                    residual, np.asarray(seed(E, eff), dtype=float),
+                    Dfun=jacobian, col_deriv=True, full_output=True,
+                    maxfev=MC_MAXFEV,
+                    ftol=MC_TOL, xtol=MC_TOL, gtol=MC_TOL)
+        except Exception:
+            continue
+        if status not in (1, 2, 3, 4) or not (
+                np.all(np.isfinite(p)) and np.all(np.abs(p) < 500)):
+            continue
+        chi2 = float(np.dot(info["fvec"], info["fvec"]))
+        # The second start has to be better by a real margin: where the data
+        # leave a direction flat the two differ by rounding only.
+        if chi2 < best_chi2 * (1.0 - 1e-3):
+            best, best_chi2 = p, chi2
+    return best
+
+
 def run_monte_carlo(fit, N, dN, I, dI, iterations=N_MC_EFFICIENCY,
                     seed=EFFICIENCY_SEED, progress=None):
     """Resample N and I, refit both models, keep the parameter sets.
@@ -642,26 +690,22 @@ def run_monte_carlo(fit, N, dN, I, dI, iterations=N_MC_EFFICIENCY,
             # At the scale the deterministic fit settled on, so every stored
             # sample describes eff*rw_scale like fit.rw_params does and the
             # band can be evaluated with the one divisor.
+            #
+            # And from the deterministic fit's parameters too, the same for
+            # every draw, as KRF does; the better of the two is kept
+            # (7.5.0). The deterministic fit tries 30 starts, this tried
+            # one, and on a Ra-226 calibration it ended in a worse local
+            # minimum in 94% of the draws: the mean, which is the efficiency
+            # applied, was 11% high at 2448 keV.
+            #
+            # A dropped draw is counted through rw_accepted, not swallowed.
+            # Radware rejects more often than KRF because of the |p| < 500
+            # runaway guard, which is why the two counts are reported
+            # separately rather than as one total.
             eff_k, deff_k = eff_s * fit.rw_scale, deff * fit.rw_scale
-            try:
-                # Covariance discarded here too, and at 10,000 draws an
-                # un-suppressed warning is 10,000 lines of stderr.
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    pp_r, _ = curve_fit(f_radware_5p, E, eff_k,
-                                        p0=radware_seed_5p(E, eff_k),
-                                        sigma=deff_k, absolute_sigma=True,
-                                        maxfev=MC_MAXFEV, method="lm",
-                                        ftol=MC_TOL, xtol=MC_TOL,
-                                        gtol=MC_TOL)
-                if np.all(np.isfinite(pp_r)) and np.all(np.abs(pp_r) < 500):
-                    rw_store.append(pp_r)
-            except Exception:
-                # As above: a dropped draw is counted through rw_accepted,
-                # not swallowed. Radware rejects more often than KRF because
-                # of the |p| < 500 runaway guard, which is why the two counts
-                # are reported separately rather than as one total.
-                pass
+            pp_r = _refit_radware(E, eff_k, 1.0 / deff_k, fit.rw_params)
+            if pp_r is not None:
+                rw_store.append(pp_r)
 
     return EfficiencyMC(
         krf_samples=(np.asarray(krf_store, dtype=float) if krf_store
@@ -692,6 +736,9 @@ class EfficiencyResult:
         #: neither of which changes after construction, so it is computed
         #: once per model rather than on every switch.
         self._normalisation_cache = {}
+        #: model -> (energies, raw MC mean) of the last curve() call: "Apply
+        #: to all" asks for the same channels once per spectrum.
+        self._mean_cache = {}
         self.model = model
 
     @property
@@ -754,8 +801,10 @@ class EfficiencyResult:
         scale = 1.0 if model == "krf" else self.fit.rw_scale
         out = np.empty(grid.shape, dtype=float)
         step = max(1, 2000000 // max(len(samples), 1))
-        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            for start in range(0, len(grid), step):
+
+        def work(start):
+            # errstate here: it does not reach into a worker thread.
+            with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
                 chunk = grid[start:start + step]
                 family = func(chunk[None, :],
                               *[samples[:, i:i + 1]
@@ -766,6 +815,17 @@ class EfficiencyResult:
                 out[start:start + step] = np.where(
                     n_ok >= MIN_MC_SAMPLES, total / np.maximum(n_ok, 1),
                     np.nan)
+
+        # Each energy is its own column, so the chunks are independent and
+        # the result is the same whatever the order; numpy releases the GIL
+        # in them (7.5.0: about 2.5 times faster on four threads).
+        starts = range(0, len(grid), step)
+        if len(starts) > 1:
+            with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+                list(pool.map(work, starts))
+        else:
+            for start in starts:
+                work(start)
         return out
 
     def _compute_normalisation(self, model=None):
@@ -823,7 +883,12 @@ class EfficiencyResult:
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             if self.mc is None:
                 return self.best_fit_raw(grid, which) * self.normalisation
-            return self._mc_mean_raw(grid, which) * self.normalisation
+            grid = np.atleast_1d(np.asarray(grid, dtype=float))
+            kept = self._mean_cache.get(which)
+            if kept is None or not np.array_equal(kept[0], grid, equal_nan=True):
+                kept = self._mean_cache[which] = (
+                    grid.copy(), self._mc_mean_raw(grid, which))
+            return kept[1] * self.normalisation
 
     def band(self, grid, model=None, centre=None):
         """The normalised 1-sigma band, or (nan, nan) without a Monte Carlo.
@@ -848,7 +913,8 @@ class EfficiencyResult:
 
         The MC mean comes first because it is the reported efficiency; the
         best fit is returned beside it so the examine panel can show both,
-        as CalEnEff's does.
+        as CalEnEff's does. The sigma is Birge-scaled, as the band and the
+        saved files are (7.5.0: beside them it was several times smaller).
 
         `best_fit` must come from best_fit_raw and NOT from curve(): curve()
         returns the MC mean now, so reading it here would report the same
@@ -873,4 +939,6 @@ class EfficiencyResult:
                           *[samples[:, i]
                             for i in range(samples.shape[1])]) / scale
         mean, std = finite_mean_std(values, min_n=MIN_MC_SAMPLES)
+        birge = self.fit.krf_birge if which == "krf" else self.fit.rw_birge
+        std *= max(1.0, float(birge))
         return mean * self.normalisation, std * self.normalisation, best

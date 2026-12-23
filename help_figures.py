@@ -805,9 +805,9 @@ def efficiency_models_figure():
 
     The point of drawing both is that they were derived independently, so
     where they lie on top of each other the data have determined the curve
-    and where they separate they have not. On this source they agree
-    closely across the measured range and part company outside it, which is
-    exactly the region a user is most tempted to read off.
+    and where they separate they have not. On this source they agree to
+    about 3.5% between about 230 keV and the last line and part company
+    outside, which is exactly the region a user is most tempted to read off.
     """
     from efficiency import f_krf, f_radware_5p
 
@@ -849,9 +849,8 @@ def efficiency_band_figure():
     """The 1-sigma band from the 10,000-draw Monte Carlo, on the same fit.
 
     Drawn to show the one thing a band is for: it is narrow where the
-    points constrain the curve and flares where they do not. Here it is
-    about a tenth of a percent in the middle of the measured range and
-    several percent just outside either end -- the extrapolation looks like
+    points constrain the curve and flares where they do not (the numbers
+    are in the Knowledge Database beside it) -- the extrapolation looks like
     a perfectly ordinary curve, and the band is what says it is not.
     """
     E = np.array(_EFF_E)
@@ -866,7 +865,7 @@ def efficiency_band_figure():
 
     ax.fill_between(grid, lo, hi, color=_DATA_COLOR, alpha=0.25,
                     label="1-sigma band")
-    ax.plot(grid, centre, color=_DATA_COLOR, label="Monte Carlo mean")
+    ax.plot(grid, centre, color=_DATA_COLOR, label="Middle of the band")
     ax.errorbar(E, np.array(_EFF_Y), yerr=np.array(_EFF_DY), fmt="o", ms=4,
                 color="black", ecolor="0.4", capsize=2, zorder=3,
                 label="Measured points")
@@ -895,6 +894,7 @@ def efficiency_band_figure():
 # 227Ac-chain alphas; the detector numbers are round, illustrative values.
 _LA138_EC_FRACTION = 0.652
 _LA138_EC_GAMMA = 1435.8
+_LA138_K_CAPTURE = 0.69
 _LA138_BETA_GAMMA = 788.7
 _LA138_BETA_Q = 258.0
 _BA_K_BINDING = 37.4
@@ -977,7 +977,7 @@ def _labr_self_activity_example():
     # Electron capture: the relaxation (K: 37.4 keV, of which a K X-ray can
     # escape; L: about 5.6 keV) plus whatever the 1435.8 keV gamma ray leaves.
     n_ec = rng.binomial(n_la, _LA138_EC_FRACTION)
-    k_capture = rng.uniform(0.0, 1.0, n_ec) < 0.77
+    k_capture = rng.uniform(0.0, 1.0, n_ec) < _LA138_K_CAPTURE
     relax = np.where(k_capture, _BA_K_BINDING, _BA_L_RELAXATION)
     x_escape = k_capture & (rng.uniform(0.0, 1.0, n_ec) < 0.04)
     relax[x_escape] -= 32.1

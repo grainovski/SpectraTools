@@ -46,7 +46,8 @@ def test_matrix_heatmap_axes_are_labeled_in_original_channels_after_downsampling
     matrix = np.zeros((2048, 1024), dtype=np.int64)  # rows=Y=2048, cols=X=1024
     window = MatrixHeatmapWindow(matrix, "big.mtx", "light", _fake_panel())
 
-    assert _downsample_for_display(matrix).shape == (1024, 512)  # it DID downsample
+    # Only the axis that needs it is reduced (7.5.0).
+    assert _downsample_for_display(matrix).shape == (1024, 1024)
     assert tuple(window.image.get_extent()) == (0, 1024, 0, 2048)  # (left, right, bottom, top)
 
 

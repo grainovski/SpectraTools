@@ -77,6 +77,7 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import Qt
 
+from atomic_write import write_atomically as _write_atomically
 import gain_shift
 import listmode_multi
 from listmode_io import channel_label
@@ -674,23 +675,6 @@ def anchor_sentence(meta):
         return None
     rms = "" if a.get("rms") is None else f" (rms {a['rms']:.6g} channels)"
     return f"{a['description']}{rms}; the coefficients above are A after P"
-
-
-def _write_atomically(path, write):
-    """write(tmp_path), then rename onto `path`; the temporary file is
-    removed if anything fails, so `path` is either complete or untouched."""
-    path = Path(path)
-    tmp = path.with_name(path.name + ".partial")
-    try:
-        write(tmp)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
-    return path.stat().st_size
 
 
 def _sort_further_file(session, listmode, progress, pairs=True,

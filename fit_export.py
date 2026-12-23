@@ -5,6 +5,7 @@ import os
 import re
 
 from peak_fit import IntegrationResult
+from value_format import _scale
 
 
 # What may appear in a filename stem built from a ROOT object path. ROOT
@@ -494,15 +495,18 @@ def _latex_escape(text):
     return "".join(replacements.get(character, character) for character in text)
 
 
-def _latex_cell(value, err, digits=4):
+def _latex_cell(value, err):
     """A value with its uncertainty, or just the value when the
     uncertainty is undetermined -- writing "$\\pm$ nan" into a paper would
-    be worse than writing nothing."""
-    text = _number(value, digits)
-    if not text:
+    be worse than writing nothing. The uncertainty has two significant
+    digits and the value the same decimals, never an exponent (7.5.0: four
+    digits whatever the error made 1332.492 +- 0.012 read 1332)."""
+    if not _number(value):
         return "--"
-    err_text = _number(err, 2)
-    return f"${text} \\pm {err_text}$" if err_text else f"${text}$"
+    if not _number(err) or not math.isfinite(err) or err <= 0:
+        return f"${value:.2f}$"
+    decimals, rounded = _scale(err)
+    return f"${value:.{decimals}f} \\pm {rounded:.{decimals}f}$"
 
 
 def write_latex(path, results, spectrum_path, calibration=None):
@@ -532,8 +536,8 @@ def write_latex(path, results, spectrum_path, calibration=None):
                 f"    {fit_number} & {index}{mark} & "
                 f"{_latex_cell(position, position_err)} & "
                 f"{_latex_cell(fwhm, fwhm_err)} & "
-                f"{_latex_cell(area, area_err, digits=6)} & "
-                f"{_latex_cell(full_area, full_area_err, digits=6)} \\\\\n"
+                f"{_latex_cell(area, area_err)} & "
+                f"{_latex_cell(full_area, full_area_err)} \\\\\n"
             )
         f.write("    \\hline\n  \\end{tabular}\n")
         caption = "Fit results."

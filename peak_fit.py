@@ -728,7 +728,39 @@ def _make_model(free_names, fixed_params, n_peaks, link_widths, enable_left_tail
     (PolyBg::_Eval is a Horner scheme in x) and so does not do this, but it
     is inverting a small matrix per fit where we are stepping a Marquardt
     iteration.
+
+    The model is even in every sigma: the shapes are evaluated at |sigma|.
+    A Gaussian depends on sigma**2 only, but the tail and the step do not --
+    at a negative sigma they sit on the wrong side of the peak -- so a
+    solver that wandered through zero used to finish on that mirrored shape
+    while |sigma| was reported and drawn (audit 7.5.0).
+
+    The tail and step shapes are remembered by their exact parameters. A
+    numerical Jacobian moves one parameter at a time, so in a multiplet
+    nearly every shape it asks for has just been computed. The stored arrays
+    are the ones that would have been computed, so the fit is the same to
+    the last bit. The store belongs to this one model: fits may run on
+    worker threads.
     """
+    shapes = {}
+    shapes_x = None
+    shapes_max = 8 * n_peaks + 16
+
+    def shape_of(function, x, *parameters):
+        nonlocal shapes_x
+        if x is not shapes_x:
+            shapes.clear()
+            shapes_x = x
+        key = (function, *(float(value) for value in parameters))
+        shape = shapes.get(key)
+        if shape is None:
+            if len(shapes) >= shapes_max:
+                shapes.clear()
+            shape = np.asarray(function(x, *parameters))
+            shape.flags.writeable = False
+            shapes[key] = shape
+        return shape
+
     def model(x, *free_values):
         values_by_name = dict(fixed_params)
         values_by_name.update(zip(free_names, free_values))
@@ -738,15 +770,16 @@ def _make_model(free_names, fixed_params, n_peaks, link_widths, enable_left_tail
         step_fraction = values_by_name.get("step_fraction")
         result = np.zeros_like(x, dtype=float)
         for amplitude, position, sigma in zip(amplitudes, positions, sigmas):
+            sigma = abs(sigma)
             if enable_left_tail:
-                result = result + amplitude * hypermet_left_tail(
-                    x, position, sigma, tail_fraction, tail_beta
+                result = result + amplitude * shape_of(
+                    hypermet_left_tail, x, position, sigma, tail_fraction, tail_beta
                 )
             else:
                 result = result + amplitude * np.exp(-((x - position) ** 2) / (2 * sigma ** 2))
             if enable_step:
-                result = result + amplitude * hypermet_step(
-                    x, position, sigma, step_fraction
+                result = result + amplitude * shape_of(
+                    hypermet_step, x, position, sigma, step_fraction
                 )
         if background_reference is not None:
             result = result + (
@@ -1136,13 +1169,6 @@ def fit_peaks(
     # every parameter is fixed and nothing is solved.
     solver_status = {}
 
-    def bg_level_err_at(at):
-        """The background's own standard error, so a peak's
-        background-included area can carry it (see full_area_err below).
-        Rebound after the fit when the background was fitted jointly, so it
-        reports the fitted covariance instead of the two-point anchors."""
-        return anchor_error(bg_anchors, at)
-
     model_named = _make_model(
         free_names, fixed_params, n_peaks, link_widths, enable_left_tail,
         enable_step=enable_step,
@@ -1358,38 +1384,23 @@ def fit_peaks(
         c1 = values_by_name["bg_c1"]
         slope = float(c1)
         intercept = float(c0 - c1 * background_reference)
-        indices = [free_names.index(n) for n in ("bg_c0", "bg_c1") if n in free_names]
-        if pcov is not None and len(indices) == 2:
-            block = np.asarray(pcov)[np.ix_(indices, indices)]
-            if np.all(np.isfinite(block)):
-                # Stored with the reference channel, since the variances are
-                # for the CENTRED coefficients. This is HDTV's
-                # PolyBg::EvalError in the two-coefficient case: the error
-                # band is sqrt(v C v) with v = [1, x - reference].
-                background_covariance = (
-                    background_reference,
-                    float(block[0, 0]), float(block[0, 1]), float(block[1, 1]),
-                )
-
-    # Whichever error model applies, the per-peak full_area_err below must
-    # use it -- otherwise a jointly-fitted background would still be
-    # credited with the two-point regions' uncertainty.
-    _bg_error_model = FitResult(
-        left_bg_region=tuple(left_bg_region), right_bg_region=tuple(right_bg_region),
-        fit_region=tuple(fit_region), background_slope=slope,
-        background_intercept=intercept, peaks=[],
-        background_anchors=bg_anchors, background_covariance=background_covariance,
-    )
-
-    def bg_level_err_at(at):  # noqa: F811 -- deliberately rebound, see above
-        return _bg_error_model.background_level_error(at)
-
-    amplitudes, positions, sigmas, tail_fraction, tail_beta = _unpack_named(
-        values_by_name, n_peaks, link_widths, width_ties
-    )
-    amplitude_errs, position_errs, sigma_errs, tail_fraction_err, tail_beta_err = _unpack_named(
-        err_by_name, n_peaks, link_widths, width_ties
-    )
+        # A coefficient held fixed is exact: variance 0, no covariance. The
+        # two marked regions play no part in this line, so their error must
+        # not stand in for it (audit 7.5.0).
+        block = np.zeros((2, 2))
+        free_bg = [k for k, n in enumerate(("bg_c0", "bg_c1")) if n in free_names]
+        if free_bg:
+            at = [free_names.index(("bg_c0", "bg_c1")[k]) for k in free_bg]
+            block[np.ix_(free_bg, free_bg)] = np.asarray(pcov)[np.ix_(at, at)]
+        if np.all(np.isfinite(block)):
+            # Stored with the reference channel, since the variances are
+            # for the CENTRED coefficients. This is HDTV's
+            # PolyBg::EvalError in the two-coefficient case: the error
+            # band is sqrt(v C v) with v = [1, x - reference].
+            background_covariance = (
+                background_reference,
+                float(block[0, 0]), float(block[0, 1]), float(block[1, 1]),
+            )
 
     # S3 (audit 7.3.0): on the default path the peaks were fitted to data
     # with the two-point background already subtracted, as though that line
@@ -1407,6 +1418,44 @@ def fit_peaks(
     else:
         anchor_shifts = []
     (left_anchor_x, left_anchor_var), (right_anchor_x, right_anchor_var) = bg_anchors
+
+    # The parameters' own errors carry the anchors too (audit 7.5.0): the
+    # covariance is conditional on an exact line, and a width in particular
+    # moves with it (FWHM pulls 1.2-1.4 with narrow background regions).
+    # `pcov` itself is left alone, because the area errors below add the
+    # anchor term themselves.
+    for shift, anchor_variance in anchor_shifts:
+        for i, name in enumerate(free_names):
+            if math.isfinite(err_by_name[name]):
+                err_by_name[name] = math.hypot(
+                    err_by_name[name], float(shift[i]) * math.sqrt(anchor_variance))
+
+    amplitudes, positions, sigmas, tail_fraction, tail_beta = _unpack_named(
+        values_by_name, n_peaks, link_widths, width_ties
+    )
+    amplitude_errs, position_errs, sigma_errs, tail_fraction_err, tail_beta_err = _unpack_named(
+        err_by_name, n_peaks, link_widths, width_ties
+    )
+
+    def full_area_of(values, i):
+        """Peak i's background-included area as one function of the
+        parameters: its net area, plus the local background level at its
+        centre times its FWHM (see the loop below)."""
+        amplitude, position, sigma, r, beta = (
+            column[i] if isinstance(column, list) else column
+            for column in _unpack_named(values, n_peaks, link_widths, width_ties)
+        )
+        if fit_background:
+            level = values["bg_c0"] + values["bg_c1"] * (position - background_reference)
+        else:
+            level = slope * position + intercept
+        if enable_step:
+            level += amplitude * values["step_fraction"] / 2.0
+        return float(
+            hypermet_area(amplitude, abs(sigma), r if r is not None else 0.0,
+                          beta if beta is not None else 1.0)
+            + level * FWHM_FACTOR * abs(sigma)
+        )
 
     peaks = []
     for i in range(n_peaks):
@@ -1434,8 +1483,6 @@ def fit_peaks(
             area, area_err = _area_with_error(
                 amplitude, signed_sigma, r_value, beta_value, (), free_names, None,
             )
-            covariance_variance = 0.0
-            area_anchor_slopes = [0.0, 0.0]
         else:
             area, indices, gradient = _area_gradient(
                 amplitude, signed_sigma, r_value, beta_value,
@@ -1444,13 +1491,6 @@ def fit_peaks(
                 sigma_ratio=width_ties[i][1] if i in width_ties else 1.0,
             )
             area_err = _error_from_gradient(gradient, indices, pcov, anchor_shifts)
-            covariance_err = _error_from_gradient(gradient, indices, pcov)
-            covariance_variance = covariance_err ** 2
-            # d(area)/d(anchor level), per anchor.
-            area_anchor_slopes = (
-                [float(gradient @ shift[indices]) for shift, _var in anchor_shifts]
-                if indices and anchor_shifts else [0.0, 0.0]
-            )
         # Full (background-included) area for this one peak: its own net
         # area plus the background "under" it, using the standard
         # gamma-spectroscopy convention of the local linear-background
@@ -1464,19 +1504,17 @@ def fit_peaks(
         # counts and carry Poisson error, which background_error()
         # propagates exactly.
         #
-        # On the default path the anchors move BOTH halves of full_area:
-        # raising anchor k by da raises the background under the peak by
-        # fwhm * dL/da_k * da and, through the fit, changes the net area by
-        # d(area)/da_k * da (usually the other way). The two are added
-        # LINEARLY per anchor before squaring. Adding area_err -- which now
-        # carries the anchor term itself (S3) -- and the background term in
-        # quadrature would count the anchors twice. With the background
-        # fitted jointly the anchors play no part; the fitted line's own
-        # error is combined in quadrature with area_err, as HDTV does for
-        # its background-subtracted integral
-        # (TH1BgsubIntegral::GetBinError2 = eh**2 + eb**2). The second-order
-        # pieces -- the FWHM moving with the anchors, the step's share of
-        # the level -- are left out, as they always were.
+        # The uncertainty is that of the whole sum, taken as ONE function of
+        # the fitted parameters (full_area_of) and propagated through their
+        # covariance: d(full)/d(FWHM) is the background level itself, which
+        # is anything but small for a weak peak on a high background.
+        # Treating the FWHM as exact there made the error up to several
+        # times too small (audit 7.5.0; pulls 1.3-5 before, 1.0-1.1 after).
+        # On the default path raising anchor k by da also raises the level
+        # under the peak directly, by fwhm * dL/da_k * da; that and what the
+        # fit does in response are added LINEARLY per anchor before
+        # squaring. With the background fitted jointly its coefficients are
+        # in the gradient and the covariance, and the anchors play no part.
         # The step, when the fit carried one, is part of the local
         # background level and belongs in this term for the same reason
         # it is kept out of `area`: gf3 counts it as background. At the
@@ -1487,17 +1525,22 @@ def fit_peaks(
             local_background += amplitude * values_by_name["step_fraction"] / 2.0
         background_under_peak = local_background * fwhm
         full_area = area + background_under_peak
-        if fit_background:
-            background_area_err = float(fwhm * bg_level_err_at(position))
-            full_area_err = float(math.sqrt(area_err ** 2 + background_area_err ** 2))
-        else:
+        full_indices, full_gradient = [], np.zeros(0)
+        full_variance = 0.0
+        if pcov is not None:
+            full_indices, full_gradient = _central_gradient(
+                lambda values: full_area_of(values, i),
+                values_by_name, free_names, free_names, pcov,
+            )
+            full_variance = _error_from_gradient(full_gradient, full_indices, pcov) ** 2
+        if not fit_background:
             t = (position - left_anchor_x) / (right_anchor_x - left_anchor_x)
-            full_area_err = float(math.sqrt(covariance_variance + sum(
-                (area_slope + fwhm * level_slope) ** 2 * anchor_variance
-                for area_slope, level_slope, anchor_variance in zip(
-                    area_anchor_slopes, (1.0 - t, t), (left_anchor_var, right_anchor_var),
-                )
-            )))
+            for k, (level_slope, anchor_variance) in enumerate(
+                    ((1.0 - t, left_anchor_var), (t, right_anchor_var))):
+                through_fit = (float(full_gradient @ anchor_shifts[k][0][full_indices])
+                               if anchor_shifts and full_indices else 0.0)
+                full_variance += (through_fit + fwhm * level_slope) ** 2 * anchor_variance
+        full_area_err = math.sqrt(full_variance)
         peaks.append(
             PeakResult(
                 position=float(position), position_err=float(position_err),
@@ -1874,9 +1917,6 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
         # v_i = [1, x_i - reference]: the line's level in channel i is v_i.c
         V = np.column_stack([np.ones(n), idx - reference])
         b = V @ c
-        # Each channel's own level variance, v_i^T C v_i -- what the moment
-        # errors below read as TV's per-channel `db`.
-        db = np.einsum("ij,jk,ik->i", V, cov, V)
         background_area = float(np.sum(b))
         # The background area is ONE fitted line summed over the region, so
         # every channel's level is fully correlated with every other's: its
@@ -1890,9 +1930,17 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
         background_area_var = float(max(u @ cov @ u, 0.0))
         # The mean level under the region (the old flat density's meaning).
         bg_density = background_area / n
+
+        def line_variance(w):
+            """Variance of sum_i w_i * level_i: (wV) C (wV)^T, with every
+            channel's level correlated with every other's, as for the area."""
+            wv = w @ V
+            return float(max(wv @ cov @ wv, 0.0))
     else:
         b = 0.0
-        db = 0.0
+
+        def line_variance(w):
+            return 0.0
         background_area = 0.0
         background_area_var = 0.0
         bg_density = 0.0
@@ -1907,10 +1955,13 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
     bg_M1 = bg_DM1 = bg_M2 = bg_DM2 = bg_M3 = bg_DM3 = 0.0
     n_M1 = n_DM1 = n_M2 = n_DM2 = n_M3 = n_DM3 = 0.0
     if net_sum != 0.0 or background_area != 0.0:
-        # `b` and `db` are TV's background level and its variance, per
-        # channel. TV's are one flat number each; since S6 (audit 7.3.0)
-        # they are the fitted line's level and v_i^T C v_i in each channel
-        # of the region, which for a flat line are again one number each.
+        # `b` is TV's background level per channel: one flat number there,
+        # the fitted line's level here (S6, audit 7.3.0). TV adds the
+        # level's variance channel by channel, as though each channel had
+        # its own background measurement. It is one line, so its share of
+        # every moment's error is line_variance() of that moment's weights
+        # (audit 7.5.0: the background centroid's error was up to 1.9 times
+        # too small) -- the same correction the area had in 7.1.0.
         bg_sum = background_area
 
         mom1_raw = float(np.sum(idx * (s - b)))
@@ -1922,9 +1973,9 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
 
         dlt = idx - n_M1
         dltb = idx - bg_M1
-        dMom1 = float(np.sum((dlt ** 2) * (ds + db)))
+        dMom1 = float(np.sum((dlt ** 2) * ds)) + line_variance(dlt)
         mom2_raw = float(np.sum((dlt ** 2) * (s - b)))
-        dBgMom1 = float(np.sum((dltb ** 2) * db))
+        dBgMom1 = line_variance(dltb)
         bgmom2_raw = float(np.sum((dltb ** 2) * b))
         if bg_sum != 0.0:
             bg_DM1 = math.sqrt(dBgMom1) / abs(bg_sum)
@@ -1937,9 +1988,9 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
         dltb2 = dltb ** 2
         dDlt_m2 = dlt2 - n_M2
         dDltb_m2 = dltb2 - n_M2  # CONFIRMED TV QUIRK: net's M2, not bg's own
-        dMom2 = float(np.sum((dDlt_m2 ** 2) * (ds + db)))
+        dMom2 = float(np.sum((dDlt_m2 ** 2) * ds)) + line_variance(dDlt_m2)
         mom3_raw = float(np.sum((dlt2 * dlt) * (s - b)))
-        dBgMom2 = float(np.sum((dDltb_m2 ** 2) * db))
+        dBgMom2 = line_variance(dDltb_m2)
         bgmom3_raw = float(np.sum((dltb2 * dltb) * b))
         if bg_sum != 0.0:
             bg_DM2 = math.sqrt(dBgMom2) / abs(bg_sum)
@@ -1954,8 +2005,8 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
         # net's M2 -- the two lines are NOT the same quirk, despite an
         # earlier design-spec draft citing them together).
         termb = dltb * (dltb2 - 3.0 * bg_M2) - bg_M3
-        dMom3 = float(np.sum((term ** 2) * (ds + db)))
-        dBgMom3 = float(np.sum((termb ** 2) * db))
+        dMom3 = float(np.sum((term ** 2) * ds)) + line_variance(term)
+        dBgMom3 = line_variance(termb)
         if bg_sum != 0.0:
             bg_DM3 = math.sqrt(dBgMom3) / abs(bg_sum)
         if net_sum != 0.0:
@@ -1964,7 +2015,10 @@ def integrate_region(x, y, left_bg_region, right_bg_region, fit_region,
     def _to_reported(M1, DM1, M2, DM2, M3, DM3):
         centroid, centroid_err = M1, DM1
         sigma = math.sqrt(M2) if M2 >= 0.0 else -math.sqrt(-M2)
-        sigma_err = DM2 / abs(sigma) if sigma != 0.0 else 0.0
+        # d(sqrt(M2)) = dM2 / (2 sqrt(M2)). TV leaves the 2 out
+        # (vsFitFmt.c), which doubled every FWHM error; HDTV has it
+        # (Integral.cxx, GetStdDevError). Corrected here in 7.5.0.
+        sigma_err = DM2 / (2.0 * abs(sigma)) if sigma != 0.0 else 0.0
         fwhm = sigma * FWHM_FACTOR
         fwhm_err = sigma_err * FWHM_FACTOR
         return centroid, centroid_err, fwhm, fwhm_err, M3, DM3
@@ -2196,6 +2250,23 @@ def _apply_step_damping(p, delta, damping, fit_region_bounds):
     return delta
 
 
+def _pinned_at_limit(p, beta, damping):
+    """Indices of the tail and step fractions that sit exactly on a limit
+    (0 or their maximum) while `beta`, the downhill direction, points
+    outwards. tail_beta is left out: its limit moves with the width."""
+    pinned = []
+    for i, meta in enumerate(damping):
+        if meta.kind == "tail_fraction":
+            upper = TAIL_FRACTION_MAX
+        elif meta.kind == "step_fraction":
+            upper = STEP_FRACTION_MAX
+        else:
+            continue
+        if (p[i] <= 0.0 and beta[i] < 0.0) or (p[i] >= upper and beta[i] > 0.0):
+            pinned.append(i)
+    return pinned
+
+
 def _clamp_trial(p_try, damping):
     """Hard bound enforcement after damping -- this project's existing
     sigma/tail_fraction/tail_beta bounds (previously enforced via
@@ -2204,8 +2275,8 @@ def _clamp_trial(p_try, damping):
     p_try = p_try.copy()
     for i, meta in enumerate(damping):
         if meta.kind == "sigma":
-            # Bounds apply to |sigma|, sign kept: the model depends on
-            # sigma**2, so a negative width is the same peak.
+            # Bounds apply to |sigma|, sign kept: the model is even in
+            # sigma (see _make_model), so a negative width is the same peak.
             lower, upper = meta.bounds if meta.bounds is not None else (1e-6, math.inf)
             magnitude = min(max(abs(p_try[i]), lower), upper)
             p_try[i] = magnitude if p_try[i] >= 0 else -magnitude
@@ -2315,6 +2386,19 @@ def _marquardt_fit(model, x, y, y_err, p0, damping, fit_region_bounds=None, stat
         old_measure = measure
         alpha = J.T @ J
         beta = J.T @ r
+        # Audit 7.5.0, a departure from TV: a fraction that sits ON its
+        # limit while the gradient still pushes it outwards takes no part in
+        # this step. Solving for all parameters and clamping that one
+        # afterwards left the others with a step worked out for a move that
+        # did not happen, and the fit could stop well above the minimum the
+        # limits allow. A fit that never touches a limit is unchanged, and
+        # the covariance still comes from the full J^T J.
+        pinned = _pinned_at_limit(p, beta, damping)
+        if pinned:
+            alpha[pinned, :] = 0.0
+            alpha[:, pinned] = 0.0
+            alpha[pinned, pinned] = 1.0
+            beta[pinned] = 0.0
         accepted = False
 
         while not accepted:
@@ -2420,7 +2504,7 @@ def _central_gradient(function, values_by_name, names, free_names, pcov):
     The step is 1e-6 of the value (or of 1e-3, near zero). Only tail_beta
     needs a domain guard: it is strictly positive and erfcx(y) changes
     character across zero. sigma needs none, because every area function
-    here takes abs(sigma) itself -- the model depends on sigma**2, so the
+    here takes abs(sigma) itself -- the model is even in sigma, so the
     solver may legitimately finish at a negative sigma, and the partial
     must be taken with respect to that SIGNED parameter for g^T C g to use
     the covariance's cross terms with the right sign.

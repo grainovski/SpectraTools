@@ -409,6 +409,134 @@ def save_json_matrix(path, matrix, meta, layout="sparse", variance=None):
 # --- reading --------------------------------------------------------------
 
 
+#: Characters of a big array parsed per json.loads call. The parser holds
+#: the interpreter lock for the whole of each call, and the window cannot
+#: repaint meanwhile, so this is what bounds its longest pause (measured
+#: 0.05-0.1 s; one json.load of a 100 MB file held it for 4-6 s). It also
+#: keeps the number of Python objects alive at once small.
+_PARSE_CHUNK = 1 << 20
+#: The members that can be big. ``variance`` is an array or an object with
+#: arrays x, y and v of its own.
+_BIG_MEMBERS = frozenset(("data", "variance", "x", "y", "v"))
+_JSON_SPACE = re.compile(r"[ \t\n\r]*")
+_ROWS_END = re.compile(r"\][ \t\n\r]*\]")
+
+
+class _Unusual(Exception):
+    """The text is not laid out the way the piecewise reader expects."""
+
+
+def _read_document(text):
+    """json.loads(text), except that the big arrays of plain numbers come
+    back as numpy arrays (int64 or float64) and are parsed in pieces.
+    Anything out of the ordinary -- other nesting, rows of different
+    lengths, a true or a null among the numbers, a syntax error -- is left
+    to json.loads itself, so it is reported exactly as it always was."""
+    try:
+        document, at = _read_object(text, _skip_space(text, 0), json.JSONDecoder())
+        if _skip_space(text, at) == len(text):
+            return document
+    except (_Unusual, ValueError, OverflowError):
+        pass
+    document = None             # let go of the partial arrays first
+    return json.loads(text)
+
+
+def _skip_space(text, at):
+    return _JSON_SPACE.match(text, at).end()
+
+
+def _read_object(text, at, decoder):
+    """(dict, position after it) of the object that starts at `at`. A
+    repeated key keeps its last value, as in json.loads."""
+    if text[at:at + 1] != "{":
+        raise _Unusual
+    out = {}
+    at = _skip_space(text, at + 1)
+    if text[at:at + 1] == "}":
+        return out, at + 1
+    while True:
+        if text[at:at + 1] != '"':
+            raise _Unusual
+        key, at = decoder.raw_decode(text, at)
+        at = _skip_space(text, at)
+        if text[at:at + 1] != ":":
+            raise _Unusual
+        at = _skip_space(text, at + 1)
+        opening = text[at:at + 1]
+        if key in _BIG_MEMBERS and opening == "[":
+            out[key], at = _read_numbers(text, at)
+        elif key == "variance" and opening == "{":
+            out[key], at = _read_object(text, at, decoder)
+        else:
+            out[key], at = decoder.raw_decode(text, at)
+        at = _skip_space(text, at)
+        after = text[at:at + 1]
+        if after == "}":
+            return out, at + 1
+        if after != ",":
+            raise _Unusual
+        at = _skip_space(text, at + 1)
+
+
+def _number_piece(piece, ndim):
+    # A letter t or f only occurs in true, false and Infinity: numpy would
+    # take a true among numbers for a 1 (it is refused later, from the
+    # parsed values, which are gone here).
+    if "t" in piece or "f" in piece:
+        raise _Unusual
+    values = np.asarray(json.loads(piece))
+    if values.ndim != ndim or not values.size or values.dtype not in (np.int64, np.float64):
+        raise _Unusual
+    return values
+
+
+def _read_numbers(text, at):
+    """(array, position after it) of the flat or 2-D array of numbers that
+    starts at `at`."""
+    start = _skip_space(text, at + 1)
+    pieces = []
+    if text[start:start + 1] == "[":
+        while True:
+            cut = text.find("]", start + _PARSE_CHUNK)
+            end = _ROWS_END.search(text, start, len(text) if cut < 0 else cut + 1)
+            if end is not None:
+                pieces.append(_number_piece("[" + text[start:end.start() + 1] + "]", 2))
+                at = end.end()
+                break
+            if cut < 0:
+                raise _Unusual
+            pieces.append(_number_piece("[" + text[start:cut + 1] + "]", 2))
+            start = _skip_space(text, cut + 1)
+            if text[start:start + 1] == "]":
+                at = start + 1
+                break
+            if text[start:start + 1] != ",":
+                raise _Unusual
+            start += 1
+        if len({piece.shape[1] for piece in pieces}) != 1:
+            raise _Unusual
+    else:
+        end = text.find("]", start)
+        if end < 0:
+            raise _Unusual
+        while True:
+            cut = text.find(",", start + _PARSE_CHUNK, end)
+            stop = end if cut < 0 else cut
+            pieces.append(_number_piece("[" + text[start:stop] + "]", 1))
+            if cut < 0:
+                break
+            start = cut + 1
+        at = end + 1
+    return (pieces[0] if len(pieces) == 1 else np.concatenate(pieces)), at
+
+
+def _has_bool(values):
+    """Whether a parsed list holds true or false. An array comes from
+    _read_numbers, which has already refused them."""
+    return not isinstance(values, np.ndarray) and bool in set(map(type, values))
+
+
 def load_json_matrix(path):
     """Read a JSON matrix as an array indexed [y][x].
 
@@ -448,7 +576,7 @@ def load_json_matrix_full(path):
     """
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            document = json.load(fh)
+            document = _read_document(fh.read())
     except OSError as exc:
         raise ParseError(f"Could not read {path}: {exc}") from exc
     except (ValueError, UnicodeDecodeError) as exc:
@@ -574,7 +702,7 @@ def _sparse_from_document(document, path):
     # any(v is True or v is False ...) -- bool cannot be subclassed -- at
     # about a third of the cost (0.09 vs 0.24 s for 3*10**6 values).
     # Not `True in v`: 1 == True, so that would refuse every count of 1.
-    if vs.size and vs.dtype.kind not in "iuf" or bool in set(map(type, document["v"])):
+    if vs.size and vs.dtype.kind not in "iuf" or _has_bool(document["v"]):
         raise ParseError(f"JSON matrix holds entries that are not plain numbers: {path}")
     flat = ys.astype(np.int64) * nx + xs.astype(np.int64)
     _ny, _nx, idx, vals = coalesce_sparse((ny, nx), flat, vs.astype(np.float64))
@@ -703,7 +831,8 @@ def _dense_from_document(document, path):
     # matrix, and the load runs off the GUI thread.
     # bool among the element types: same answer as the old per-value
     # `v is True or v is False` scan (bool cannot be subclassed), cheaper.
-    if any(bool in set(map(type, row)) for row in document["data"]):
+    if not isinstance(document["data"], np.ndarray) and any(
+            _has_bool(row) for row in document["data"]):
         raise ParseError(
             f"JSON matrix holds entries that are not plain numbers: {path}"
         )

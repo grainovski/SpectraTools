@@ -90,10 +90,11 @@ def file_incompatibility(first, other, channels=()):
                 f"{first.stream}")
     if not other.granularity_ps:
         return "all its timestamps are zero"
-    if other.granularity_ps != first.granularity_ps:
-        return (f"its timestamp granularity is {format_ps(other.granularity_ps)}"
+    mine, its = _tick(first, channels), _tick(other, channels)
+    if its != mine:
+        return (f"its timestamp granularity is {format_ps(its)}"
                 f", the first file's is "
-                f"{'unknown' if not first.granularity_ps else format_ps(first.granularity_ps)}")
+                f"{'unknown' if not mine else format_ps(mine)}")
     if not other.is_sorted:
         return "its events are not in time order"
     missing = [c for c in channels if c not in other.events_per_channel]
@@ -101,6 +102,15 @@ def file_incompatibility(first, other, channels=()):
         return "it has no events on " + " or ".join(
             listmode_io.channel_label(c) for c in missing)
     return None
+
+
+def _tick(listmode, channels):
+    """The tick of the time differences of `channels` in `listmode`: their
+    own grid (ListModeFile.time_grid), so a finer channel that is not
+    sorted does not matter; the whole file's when none are given."""
+    if channels and hasattr(listmode, "time_grid"):
+        return listmode.time_grid(channels)[0]
+    return listmode.granularity_ps
 
 
 def incompatible_message(name, reason):
@@ -162,12 +172,15 @@ def _read_failure(path, error):
 
 def _live_totals(files):
     """Each channel's live time summed over `files` (InputFile), from
-    their info.txt; 'unknown' when any file lacks it for a channel."""
+    their info.txt; 'unknown' when any file lacks it for a channel. The
+    subrun files of one run share its info.txt, which gives the whole
+    run's live time, so each info.txt is counted once (7.5.0)."""
     infos = [f.run_info for f in files]
     missing = sum(1 for ri in infos if ri is None)
     if missing:
         return (f"unknown ({missing} file{'s' if missing > 1 else ''} without "
                 f"<run>_info.txt)")
+    infos = list({str(ri.path): ri for ri in infos}.values())
     channels = sorted(set().union(*(ri.channels for ri in infos)))
     parts = []
     for c in channels:
@@ -462,7 +475,10 @@ class ListModeInputDialog(StepDialog):
         raise KeyError(f"No flags value 0x{int(value):X} in the table")
 
     def granularity_ps(self):
-        return None if self.listmode is None else self.listmode.granularity_ps
+        """The tick of the time differences of the detectors chosen."""
+        if self.listmode is None:
+            return None
+        return _tick(self.listmode, self._channels())
 
     def max_dt_ps(self):
         """The spin box's value in ps, snapped to the timestamp tick."""
@@ -895,9 +911,13 @@ class ListModeInputDialog(StepDialog):
                     f"{channel_label(c)}: {_format_seconds(ch.live_time_s)} live, "
                     f"{_format_seconds(ch.real_time_s)} real"
                     for c, ch in sorted(ri.channels.items())) or "—")
+                if len({ch.board for ch in ri.channels.values()}) > 1:
+                    # info.txt names its boards, the data number them.
+                    info["live"].setText(info["live"].text() + " (boards B0, B1... taken "
+                                         "in the order the info.txt lists them)")
             if several:
                 info["live"].setText(
-                    f"{info['live'].text()}; all {len(files)} files: "
+                    f"{info['live'].text()}; all runs in the {len(files)} files: "
                     f"{_live_totals(files)}")
 
         self._fill_files()
@@ -1134,6 +1154,8 @@ class ListModeInputDialog(StepDialog):
                 text = "X and Y must be different detectors."
         self.channel_label.setText(text)
         self.channel_label.setVisible(bool(text))
+        # Other detectors can have another tick (7.5.0).
+        self._snap_spin()
         # A further file may lack a channel just chosen.
         self._update_warnings()
         # The ratio is CH(X)/CH(Y). Also a slot (the combos' index).

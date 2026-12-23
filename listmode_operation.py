@@ -102,7 +102,8 @@ def input_key(session):
     away the first file's sort, gain match and windows."""
     return (session.path, first_file_exclusions(session), session.x_channel,
             session.y_channel, int(session.max_dt_ps), int(session.nchan),
-            tuple(session.detectors), bool(session.align_times))
+            tuple(session.detectors), bool(session.align_times),
+            getattr(session.listmode, "stamp", None))
 
 
 def first_file_exclusions(session):
@@ -123,7 +124,8 @@ def more_files_key(session):
     exclusion only a later file is affected by -- makes only step 5's
     results stale, never the first file's singles, pairs, gain or
     windows."""
-    return (tuple(f.path for f in session.more_files), session.exclude_values)
+    return (tuple((f.path, getattr(f.listmode, "stamp", None))
+                  for f in session.more_files), session.exclude_values)
 
 
 def _counted(chunks, progress, done, total):
@@ -172,25 +174,40 @@ def sort_singles_and_pairs(session, progress=lambda done, total: None,
         acc = listmode_sort.SinglesAccumulator(
             session.sorted_channels, nchan=session.nchan, exclude_flags=exclude)
         chunks = acc.feed(chunks)
+    # A constant offset between the detectors' clocks smaller than a tick
+    # (ListModeFile.time_grid) is taken off, each file's own, so that every
+    # dt lies on the tick grid the windows count bins on (7.5.0).
+    tick, phases = ((None, (0,) * max(2, len(session.detectors)))
+                    if lm is None or not lm.granularity_ps
+                    else session.time_grid(lm))
     if session.multi:
-        # A later file takes the offsets the first file was paired with:
+        # A later file takes the offsets the first file was aligned with:
         # the time windows are placed once, on the first file.
-        offsets = None if listmode is None else session.time_offsets
+        alignment = (None if listmode is None
+                     else getattr(session.pairs, "alignment", None))
+        whole = (0,) * len(phases) if alignment is None else alignment.offsets
+        offsets = tuple(o + p for o, p in zip(whole, phases))
         pairs = listmode_sort.pair_detectors(
             chunks, session.max_dt_ps, session.detectors, exclude_flags=exclude,
             offsets=offsets)
-        if measure and lm is not None and lm.granularity_ps:
+        if measure and tick:
             import listmode_multi
-            found = listmode_multi.align_times(pairs, lm.granularity_ps,
+            found = listmode_multi.align_times(pairs, tick,
                                                session.max_dt_ps)
             if any(found.offsets):
                 del pairs
                 pairs = listmode_sort.pair_detectors(
                     _counted(listmode_io.iter_events(source), progress, n, total),
                     session.max_dt_ps, session.detectors, exclude_flags=exclude,
-                    offsets=found.offsets)
+                    offsets=tuple(o + p for o, p in zip(found.offsets, phases)))
             pairs = pairs._replace(alignment=found)
         return (None if acc is None else acc.singles()), pairs
+    if any(phases):
+        shifted = listmode_sort.pair_detectors(
+            chunks, session.max_dt_ps, (session.y_channel, session.x_channel),
+            exclude_flags=exclude, offsets=phases)
+        return (None if acc is None else acc.singles()), listmode_sort.Pairs(
+            shifted.dt, shifted.ex, shifted.ey)
     pairs = listmode_sort.pair_events(
         chunks, session.max_dt_ps, x_channel=session.x_channel,
         y_channel=session.y_channel, exclude_flags=exclude)

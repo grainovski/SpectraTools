@@ -259,7 +259,7 @@ key -- <kbd>B</kbd>, <kbd>R</kbd> or <kbd>P</kbd> -- the left button
 places marks and does not pan, so a slightly unsteady hand cannot nudge
 the view mid-mark. The right button pans regardless, which is useful for
 scrolling along while keeping a marking key held. Left-drag also stands
-aside while the plot toolbar's own Pan or Zoom tool is switched on, since
+aside while the plot toolbar's own Pan tool is switched on, since
 that tool drives the left button itself.</p>
 
 <h3>Fitting</h3>
@@ -272,7 +272,7 @@ that tool drives the left button itself.</p>
 <tr><td><kbd>Ctrl+B</kbd></td><td>Preview the background fit from the two background regions alone (no fit region or peaks needed); press again to hide</td></tr>
 <tr><td><kbd>Ctrl+2</kbd></td><td>Toggle the Fit Results panel</td></tr>
 <tr><td><kbd>Ctrl+3</kbd></td><td>Toggle the Fit Parameters panel</td></tr>
-<tr><td><kbd>Ctrl+C</kbd></td><td>Clear in-progress marks and hide committed fits (not delete)</td></tr>
+<tr><td><kbd>Ctrl+C</kbd></td><td>Clear in-progress marks and hide the committed fits of all spectra (not delete)</td></tr>
 <tr><td><kbd>Ctrl+Shift+C</kbd></td><td>Permanently delete the active spectrum's committed fits (in-progress marks untouched)</td></tr>
 <tr><td><kbd>Ctrl+E</kbd></td><td>Export the active spectrum's fits</td></tr>
 <tr><td><kbd>Ctrl+I</kbd></td><td>Integrate</td></tr>
@@ -360,7 +360,9 @@ marks -- useful for watching a measurement that is still counting. It
 brings back the file's own binning too, so it undoes a Rebin. If the
 length or the binning changes, the fits and marks are cleared and the
 status bar says so: they are anchored to bin numbers, which may then no
-longer point at the same thing. A spectrum made in
+longer point at the same thing. They are also cleared if the spectrum was
+aligned, multiplied or normalized, because the file has the unchanged counts.
+A spectrum made in
 the program rather than read from a file -- a sum or difference, a matrix
 cut, an efficiency-corrected copy, or singles from Sort List-Mode γγ Data
 -- has no file behind it, even though its name looks like a file name; for
@@ -387,7 +389,11 @@ spectrum, prompting you to choose one of three formats (.txt/.spe/.spk);
 spectrum with fractional counts (a scaled, added or subtracted spectrum,
 or a matrix cut) is saved to .txt and .spk rounded to the nearest whole
 count, because those formats hold whole counts only; .spe keeps the values
-as they are, and they are rounded when the file is loaded again.</p>
+as they are, and they are rounded when the file is loaded again. No format
+holds uncertainties: a cut, a sum or difference, or a scaled, normalized,
+aligned or efficiency-corrected spectrum carries propagated ones, and reopened from a file it gets
+errors from its counts instead. Fit it before you save it; the program says so
+when you save such a spectrum.</p>
 <p>All three formats hold one count per bin and <b>no channel scale</b>. A
 spectrum whose bins are not one channel wide -- rebinned, cut from a ROOT or
 rebinned matrix, or read from a coarsely binned ROOT histogram -- therefore
@@ -403,7 +409,9 @@ quadratic (<i>E = a + b&middot;channel + c&middot;channel<sup>2</sup></i>)
 calibration. The toolbar's <b>Load Calibration...</b> button opens the
 same dialog. Once set, <kbd>Ctrl+T</kbd> (or the toolbar's <b>Calibration
 Active</b> button) toggles
-whether it's actually applied -- with it active, the plot's X axis and
+whether it's actually applied, as does the dialog's <b>Active</b> box. That
+box is unticked the first time: tick it, or the axis stays in channels after
+OK. With it active, the plot's X axis and
 every fit parameter that has units (position, FWHM) switch from raw
 channels to keV. Calibration is shared across every loaded spectrum.</p>
 
@@ -457,7 +465,12 @@ Spectra</b> (<kbd>Ctrl+N</kbd>) needs a reference point marked first --
 hold <kbd>R</kbd> and click once for a single channel, or twice for a
 region -- then scales every <i>visible</i> spectrum (at least two must
 be visible) so they all read the same value there, useful for visually
-comparing spectra taken with different live times. Multiply keeps the
+comparing spectra taken with different live times. The value is that of the
+spectrum which reads highest there; one that reads zero or less is skipped and
+named in the status bar. Multiply and Normalize clear the marks and the fits of
+each spectrum they change, as Rebin does (the spectrum which reads highest is
+not changed by Normalize and keeps its fits): save them first
+(<b>File &gt; Save Fits...</b>) if you need them. Multiply keeps the
 scaled counts exactly, fractions included.</p>
 
 <p><b>Align Spectra to Peak</b> (<kbd>Ctrl+J</kbd>) corrects a drift
@@ -706,11 +719,15 @@ from the new number. Check a row's "Fix" box to hold that parameter
 at its current Value for the next fit instead of letting the
 optimizer adjust it. Leave a row unchecked and its Value is used only
 as that parameter's starting guess -- the fit can still move it.</p>
+<p>Double-click a row in Fit Results to bring that fit back for another try:
+its regions, peak marks, checkboxes and parameter values (with their Fix
+boxes) are restored, and <kbd>Ctrl+F</kbd> refits. For an integration only the
+regions come back.</p>
 <p>The panel also carries five checkboxes. <b>Independent widths</b>
 fits each peak its own width instead of one shared FWHM. <b>Left tail</b>
 adds a low-channel tail to the peak shape. <b>Step</b> adds the smoothed
-shelf that sits under every real peak, left by photons that scattered in
-the detector before depositing the rest of their energy elsewhere; it is
+shelf that sits under every real peak, left mainly by gamma rays that lost a
+little energy by scattering before they entered the crystal; it is
 fitted as background, so it is not counted in the peak&rsquo;s volume.
 <b>Fit background</b> fits the background line together with the peaks
 rather than subtracting it first -- peak uncertainties grow when it is
@@ -748,8 +765,8 @@ preview only: nothing is added to Fit Results, logged, or exported.
 Press <kbd>Ctrl+B</kbd> again to hide it.</p>
 <p>See the Knowledge Database page for exactly what's being computed
 here, and what each fit parameter means.</p>
-<p><kbd>Ctrl+C</kbd> clears the active spectrum's in-progress B/R/P
-marks and hides its already-committed fits (grayed out in Fit
+<p><kbd>Ctrl+C</kbd> clears the in-progress B/R/P marks and the Go To
+mark, and hides the committed fits of every loaded spectrum (grayed out in Fit
 Results, removed from the plot, but not deleted).
 <kbd>Ctrl+Shift+C</kbd> permanently deletes the active spectrum's
 committed fits, leaving any in-progress marks alone; it is <b>Clear All
@@ -784,7 +801,8 @@ This happens automatically every time -- there's nothing to trigger and
 nothing to configure.</p>
 <p>To save a human-readable report instead, press <kbd>Ctrl+E</kbd>
 (<b>Export All Fits...</b>): a save dialog opens, defaulting to the
-spectrum's filename with <code>_fits_report.txt</code> appended, and
+spectrum's filename with <code>_fits_report.txt</code> appended
+(<code>_fit1_report.txt</code> when it has a single fit), and
 writes every committed fit and integration on the active spectrum as
 one plain-text report. To export just one instead, right-click its row
 in the Fit Results panel and choose <b>Export This Fit...</b> (defaults
@@ -894,12 +912,12 @@ are separate actions.</p>
 <p><b>The fit opens in its own window</b> showing the assigned points
 with their uncertainties, the calibration curve across the whole
 spectrum, a residual strip, the coefficients with their errors, and the
-reduced chi-squared. It appears as soon as there are enough assignments
-to fit a calibration and <b>redraws after every change</b> -- a typed
+reduced chi-squared. It appears with the first energy you assign (until there
+are enough for a fit it shows the points and says what is missing) and <b>redraws after every change</b> -- a typed
 energy, a loaded source, a suggestion accepted -- so a misidentified
 line shows in the residuals while you can still correct it, rather than
 only after the calibration has been applied. Unticking a point redraws
-it too. Clearing the assignments takes it down again. <b>Finish and save for CalEnEff...</b> writes a
+it too. It stays open until you close the dialog. <b>Finish and save for CalEnEff...</b> writes a
 seven-column file for the efficiency-calibration program: channel and
 its error, net area and its error, energy, and relative intensity with
 its error. The area's error is the fit's own, widened where the fit
@@ -1071,11 +1089,13 @@ place in the spectrum. Type an <b>energy in keV</b> when a calibration is
 active, or a <b>channel</b> when one is not -- the dialog asks for whichever
 the x-axis is currently showing, and states the range the spectrum covers so
 you know what is available before typing.</p>
-<p>The view centres on what you entered, zoomed to a 100-channel window, and
+<p>The view centres on what you entered, zoomed to a window of 100 bins (100
+channels for an ordinary spectrum; on a rebinned one, a matrix cut or a coarse
+ROOT histogram, 100 times the bin width), and
 the Y axis rescales to whatever is now on screen. A dotted purple line marks
 the spot. <kbd>Ctrl+=</kbd> and <kbd>Ctrl+-</kbd> widen or narrow the view
 from there.</p>
-<p>The window is 100 <i>channels</i> rather than a fixed keV span on purpose:
+<p>The window is 100 <i>bins</i> rather than a fixed keV span on purpose:
 it means the same thing whether or not a calibration is active, and stays
 sensible across coarse and fine binning where a fixed energy span would be
 far too wide on one and far too narrow on the other. Near either end of the
@@ -1149,7 +1169,7 @@ the gate -- because that keeps a <b>self-coincidence</b> peak (two gamma
 rays of the same energy in one cascade) at its true intensity. Counting
 them once cost a simulated self-coincidence peak about 11% of its area and
 flattened its top. The doubled diagonal is allowed for in the error bars of
-every cut, so those come out right too. In the symmetrized window the X
+every cut and projection, so those come out right too. In the symmetrized window the X
 and Y projections are identical, so the projection choice is fixed.
 A matrix holding negative or fractional counts -- background-subtracted or
 scaled, such as the random-subtracted matrix from <b>Sort List-Mode γγ
@@ -1587,7 +1607,9 @@ source, and the step's text and the review window's introduction say which
 are in use:</p>
 <ul>
 <li>With <b>This run</b>, those of the ticked pairs, where the gain match
-has them (the first file's own, unless coefficients were loaded). A
+has them, which are the first file's own. With loaded coefficients, whose
+lines are where another run had them, the reference is file 1's own lines, as
+with Calibration run below. A
 re-anchored map loaded with <b>This run</b> selected is measured like one
 made with Calibration run, since its pairs are a calibration run's.</li>
 <li>With <b>Calibration run</b>, file 1's own lines: the peaks found in file
@@ -1602,8 +1624,10 @@ gains, which nothing checks.</li>
 and CH1 (positive: the line sits lower in that file than in the first), the
 two straight lines and the status, and a plot shows the shift at each line
 against the file number. Untick <b>Use</b> to sort a file uncorrected. A file
-whose lines cannot be found or paired is shown as failed and is sorted
-uncorrected; <b>Remove file from the sort</b> leaves it out instead. An
+whose lines cannot be found or paired, or whose lines would mean a gain change
+outside &times;0.8 to &times;1.25 (too large for a drift, so the peaks were
+probably paired wrongly; re-anchoring has the same limits), is shown as failed
+and is sorted uncorrected; <b>Remove file from the sort</b> leaves it out instead. An
 unexpected error in <b>Measure and review...</b>, <b>Measure all again</b> or
 <b>Remove file</b> is reported, in the review window's status line or in a
 message box. Sorting and measuring run behind a progress bar, file by file,
@@ -1878,7 +1902,8 @@ models at once -- <b>KRF</b> and <b>Radware</b> -- and the window that
 opens shows both, each with its 1-sigma band, over the measured points,
 with a residual strip underneath.</p>
 <p>Type an energy and press <b>Examine</b> to read both models at that
-energy. Each reports the Monte Carlo mean, its uncertainty, and the
+energy. Each reports the Monte Carlo mean, its uncertainty (widened by the
+Birge ratio when the points scatter too much, like the band), and the
 best-fit value beside it; the two differ slightly, and seeing by how much
 is the reason both are shown.</p>
 <p>The <b>Apply:</b> radio buttons choose which curve is used. That choice
@@ -1937,7 +1962,7 @@ yourself.</p>
 <p>What comes back is the curve that was applied when you saved it, not a
 refit. It is read from the saved curve rather than rebuilt from the saved
 parameters, because the two are not the same: the program applies the
-Monte Carlo mean, and for Radware the single best fit can sit ten percent
+Monte Carlo mean, and for Radware the single best fit can sit several percent
 away from that mean inside the fitted range. Only the finished curve is
 saved -- not the measured points or the Monte Carlo behind it -- so a
 loaded efficiency can be applied but not shown as a fit, and bins beyond
@@ -2012,9 +2037,12 @@ from <code>gf3</code>:</p>
 <p style="text-align:center"><code>step&middot;erfc(w)/2</code></p>
 <p>a smoothed shelf that is <code>step</code> of the peak&rsquo;s own
 height far below the peak, half that at the centroid, and nothing above
-it. Physically it is what photons leave behind when they scatter in the
-detector and carry part of their energy away: every real peak sits on
-one. It is <b>background</b> and not part of the peak, which is
+it. Physically it comes mainly from gamma rays that lost a little energy by
+scattering at small angles in the material around the crystal before they
+entered it, and from events in which an electron escaped from the crystal:
+both leave slightly less than the full energy. (A gamma ray that scatters once
+in the crystal and leaves gives the Compton continuum, which ends well below
+the peak.) The step is <b>background</b> and not part of the peak, which is
 <code>gf3</code>&rsquo;s own reading -- the branch of <code>gf3</code>
 that evaluates the background alone includes this term and nothing else
 from the peak -- so it is excluded from the reported volume exactly as
@@ -2052,8 +2080,8 @@ parameter or narrowing the fit region usually helps.</p>
 give it. A <i>strong</i> peak routinely gives tens or hundreds, and that
 is not a failed fit. It is arithmetic: the reduced chi-squared compares
 how far the model misses the data against how well the data are known,
-and a peak with a million counts is known to about a tenth of a percent
-per channel. No peak-shape model describes a real detector that well, so
+and a peak with a million counts is known to about a tenth of a percent as a
+whole, and to a few tenths of a percent in each channel near its top. No peak-shape model describes a real detector that well, so
 the mismatch that a weak peak hides inside its own counting noise stands
 out by tens of standard deviations in a strong one.</p>
 <p>That is why the number rises with peak strength and not with anything
@@ -2153,9 +2181,14 @@ resolve.</p>
 <h2>Position, volume, and uncertainties (fitting)</h2>
 <p>Position and &sigma; are fit directly by the optimizer, alongside
 amplitude and (if enabled) the tail parameters. Their uncertainties --
-<code>position_err</code>, <code>sigma_err</code> -- come straight from
-the diagonal of the fit's covariance matrix, the standard uncertainty
-estimate for a nonlinear least-squares fit. FWHM's own uncertainty
+<code>position_err</code>, <code>sigma_err</code> -- come from the
+diagonal of the fit's covariance matrix, the standard uncertainty
+estimate for a nonlinear least-squares fit, together with what the
+uncertainty of the two background regions does to each of them: the
+program works out how far a parameter moves when either region's level
+moves by its own error, and adds that in quadrature. It matters most for
+the FWHM when the background regions are narrow. With <b>Fit background</b>
+on, the covariance matrix holds all of it. FWHM's own uncertainty
 follows the same conversion as FWHM itself (see "Sigma and FWHM"
 above): <code>fwhm_err = 2.3548 &middot; sigma_err</code>.</p>
 <p>A parameter checked "Fix" in the Fit Parameters panel (see the
@@ -2193,7 +2226,10 @@ both ends are averages of real counts. Moving either background region
 moves both the net volume (the peak is fitted against what is left after
 the line is subtracted) and the background under the peak, so
 <code>full_area_err</code> adds those two effects of each region before
-combining them with the fit's own uncertainty. See "How certain is the
+combining them with the fit's own uncertainty. The fit's part is worked out
+for the whole expression at once, the uncertainty of the FWHM included: for a
+weak peak on a high background, the background level times the FWHM's
+uncertainty is most of it. See "How certain is the
 background?" below.</p>
 <p>Region-level full/net totals for the whole fit work the same way --
 the region's full total is the sum of the raw, observed counts across
@@ -2257,8 +2293,10 @@ line. It is narrowest <i>between</i> the two background regions and
 widens outward from there, which is worth watching: it shows directly
 that a background <i>interpolated</i> between two regions is far better
 determined than one <i>extrapolated</i> beyond them. If the band is wide
-where your peak sits, moving the background regions closer to the peak
-will tighten it.</p>
+where your peak sits, place the two regions so that the peak lies between
+them, near the middle of the narrow part, or widen them. Moving both closer by the same amount
+does not change the band, but it does reduce the error from a background that
+is not straight, which the band does not show.</p>
 <p>Note that the narrowest point is between the regions rather than at
 either one. Averaging two independent measurements beats either on its
 own, so the line is best known somewhere in the middle: for two regions
@@ -2847,11 +2885,14 @@ calibration source's range.</p>
 
   ln &epsilon;(E) = f &middot; (1 + r<sup>G</sup>)<sup>-1/G</sup></pre>
 
-<p>Both branches are <i>log</i>-efficiencies and are normally negative. The
-last line is a soft minimum: where one branch is far below the other,
-r is small, the bracket is almost 1, and the result is just that
+<p>Both branches are logarithms of the efficiency, on the scale the fit is
+made at. The program tries several scales and keeps the best, because the
+join needs the branches to be positive where they meet. There the last line is
+a soft minimum: where one branch is far below the other, r is small (or
+negative, and then taken as 0), the bracket is 1, and the result is just that
 branch; where the two approach each other the bracket rounds the corner
-between them. <b>G</b> controls how sharp that corner is.</p>
+between them. <b>G</b> controls how sharp that corner is. (With both branches
+negative, r would be above 1 and the formula would give the larger one.)</p>
 
 <p>Five free parameters, not seven: <b>C = 0</b> and <b>G = 15</b> are held
 at Radford's own defaults, which is what makes the fit stable on ordinary
@@ -2867,9 +2908,10 @@ how much.</p>
 with the percentage difference between them underneath">
 
 <p>Both curves above are fits to the same 23 Ra-226 lines, 186 to 2448 keV
-(shaded). Across the measured range they lie within a fraction of a percent
-of each other. Outside it they part company, and neither is more right than
-the other there -- the data simply stopped.</p>
+(shaded). From about 230 keV to the last line they agree within about 3.5%,
+mostly within 2%; just above the lowest line, near 200 keV, they differ by up
+to 7%. Outside the range they part company, at 120 keV completely, and neither
+is more right than the other there -- the data simply stopped.</p>
 
 <h3>The Monte Carlo, and what number is reported</h3>
 <p>The uncertainty comes from resampling rather than from a formula.
@@ -2923,10 +2965,10 @@ half-width plotted underneath as a percentage">
 
 <p>The upper panel is that band on the same Ra-226 fit; the lower one is
 its half-width as a percentage of the curve. The shape is the point. Across
-the measured range the band is a fraction of a percent -- about a tenth of
-one at 600 keV. Beyond the lowest and highest lines (dotted) it flares
-quickly: roughly 6% just 60 keV below the first point, and similar above
-the last. The extrapolated curve looks perfectly ordinary; the band is the
+the measured range the band is between about 0.1% (near 600 keV) and about 3%
+to 3.5% (at the two ends); at 1.3 MeV it is about 1.5%. Beyond the lowest and highest
+lines (dotted) it flares: about 6% at 120 keV, only 66 keV below the first
+point, and about 8% at 3200 keV. The extrapolated curve looks perfectly ordinary; the band is the
 only thing that says it is guesswork.</p>
 
 <p>Two practical consequences. An efficiency read off outside the range of
@@ -3174,7 +3216,9 @@ versions keep opening.</p>
 is still running, so fits and marks stay. They are anchored to bin numbers,
 though: if the length or the binning changes (the file has grown, or the
 spectrum had been rebinned), those may no longer point at the same thing,
-and the fits and marks are cleared. A spectrum the program made, such as a
+and the fits and marks are cleared. The same happens after Align, Multiply or
+Normalize: the file still has the counts from before, and a position or an area
+fitted on the changed ones is not theirs. A spectrum the program made, such as a
 sum, a matrix cut or sorted singles, was never read from a file, so there is
 nothing to re-read.</p>
 
@@ -3270,8 +3314,9 @@ these carries its own uncertainty, propagated from the counting
 statistics of each individual channel.</p>
 <p>For a spectrum read from a file those statistics are Poisson -- a
 channel holding <i>N</i> counts has variance <i>N</i>. A spectrum this
-program <i>derived</i> is different: a matrix cut, or an Add/Subtract
-result, has a variance larger than its own counts (see "Why a cut's
+program <i>derived</i> is different: its variance need not equal its
+counts. In a background-subtracted cut or a difference it is larger, and in a
+sum with a factor below 1 it is smaller (see "Why a cut's
 uncertainty is not &radic;N" below), and Integration uses that real
 variance instead. This is also why such a spectrum can be integrated
 even where its counts have gone negative, while a file-backed one
@@ -3293,14 +3338,21 @@ summed over the fit region as a whole rather than channel by channel,
 since every channel's level comes from the same two numbers.</p>
 <p>TV, and SpectraTools before 7.4.0, pooled a <i>flat</i> density
 across both regions (total background counts over total background
-channels). On a sloping background that is exact only when the two
-regions are equally wide: with one region of 5 channels and the other of
+channels). On a sloping background that is right only when the background
+channels, taken together, are centred on the fit region, as with two equally
+wide regions at equal distances from it: with one region of 5 channels and the other of
 20 on a slope of 1% per channel, the net area came out 25% wrong. The
 fitted line has no such dependence, and on a flat background it agrees
 closely with the pooled density. (Before 7.1.0 the flat density's
 variance was also scaled by <i>n</i> rather than <i>n</i>&sup2;, which
 made the net-area error too small; the line's summed uncertainty
 includes that correlation by construction.)</p>
+<p>The centroid, FWHM and skewness errors use the same rule: the line is one
+measurement for all channels, not one per channel. And since
+&sigma; = &radic;M<sub>2</sub>, the error of &sigma; is that of M<sub>2</sub>
+divided by <i>2</i>&sigma;. TV, and SpectraTools before 7.5.0, leave the 2
+out, so Integration's FWHM errors from earlier versions are about twice too
+large.</p>
 
 <h2>Calibration</h2>
 <figure>
@@ -3881,7 +3933,7 @@ about 1.0&times;10<sup>11</sup> y; measurements give 1.01 to
 every spectrum the detector records, with or without a source, and the
 structures below belong to it, not to the source.</p>
 <p><b>The two decay branches.</b> The evaluation of the Decay Data
-Evaluation Project (DDEP; Bé <i>et al.</i> 2015) gives two:</p>
+Evaluation Project (DDEP; Bé <i>et al.</i>) gives two:</p>
 <ul>
 <li><b>Electron capture</b>, 65.2(6) %, to <sup>138</sup>Ba, followed by a
 1435.8 keV gamma ray.</li>
@@ -4012,12 +4064,14 @@ subtraction. Gain matching puts both detectors on one scale first (see
 "Gain matching two detectors"); a drift between runs is corrected as in
 "Aligning spectra".</li>
 </ul>
-<p><b>Sources.</b> Decay data: the DDEP evaluation (M.-M. Bé <i>et al.</i>,
-2015) as used by F. G. A. Quarati <i>et al.</i>, <i>Appl. Radiat. Isot.</i>
-<b>108</b> (2016) 30, doi:10.1016/j.apradiso.2016.01.017. Activity and lines:
+<p><b>Sources.</b> Decay data: the DDEP evaluation of <sup>138</sup>La
+(X. Mougeot and M.-M. Bé, LNHB); see also F. G. A. Quarati, P. Dorenbos and
+X. Mougeot, <i>Appl. Radiat. Isot.</i> <b>108</b> (2016) 30,
+doi:10.1016/j.apradiso.2015.11.080. Activity and lines: A. Camp, A. Vargas and
+J. M. Fern&aacute;ndez-Varea,
 &ldquo;Determination of LaBr<sub>3</sub>(Ce) internal background using a HPGe
 detector and Monte Carlo simulations&rdquo;, <i>Applied Radiation and
-Isotopes</i> (published online 22 December 2015),
+Isotopes</i> <b>109</b> (2016) 512, doi:10.1016/j.apradiso.2015.11.093,
 ScienceDirect article S0969804315303328.
 The <sup>227</sup>Ac chain and the 35 keV peak: arXiv:2007.07552.</p>
 
