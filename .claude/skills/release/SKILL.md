@@ -13,7 +13,8 @@ a stage failed, and then read only the tail of the log the failure names.
 
 Run every stage as
 `.venv/Scripts/python.exe scripts/release.py <stage> X.Y.Z` from the repo
-root (`C:\Users\RIG\Documents\Claude\PeakFinderFitting`).
+root, on any computer (the assistant memory's folder follows from the
+repository path).
 
 Push, tag, publish and Drive changes only happen because the user asked for
 a release in this conversation (standing rule: no GitHub or Drive without an

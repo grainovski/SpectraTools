@@ -28,6 +28,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -38,7 +39,15 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 PAYLOAD = Path(os.environ.get("SPECTRATOOLS_PAYLOAD", r"G:\My Drive\spectratools-move"))
-MEMORY = Path.home() / ".claude" / "projects" / "C--Users-RIG-Documents-Claude-PeakFinderFitting" / "memory"
+
+
+def memory_dir(repo: Path, home: Path) -> Path:
+    """Where Claude Code keeps this checkout's memory: a folder named after
+    the repository path, every character but letters and digits as '-'."""
+    return home / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(repo)) / "memory"
+
+
+MEMORY = memory_dir(REPO, Path.home())
 LOGROOT = Path(tempfile.gettempdir()) / "spectratools-release"
 WIN_OUT = REPO / "packaging" / "windows" / "output"
 LIN_OUT = REPO / "packaging" / "linux" / "output"
@@ -412,6 +421,14 @@ def _same_tar_contents(a: Path, b: Path) -> bool:
     return a.exists() and b.exists() and digest(a) == digest(b)
 
 
+def head_state(v: str, commit: str, tagged: str, after: int) -> str:
+    """What master is, for the payload's texts."""
+    if after == 0:
+        return f"`master` == `origin/master` == tag **`v{v}`** (`{commit}`), Latest on GitHub"
+    return (f"`master` == `origin/master` == **`{commit}`** = tag **`v{v}`** (`{tagged}`, Latest on GitHub) "
+            f"plus {after} later commit{'s' if after > 1 else ''} that {'are' if after > 1 else 'is'} not a release")
+
+
 def st_payload(a) -> None:
     global PAYLOAD
     v = a.version
@@ -425,10 +442,19 @@ def st_payload(a) -> None:
     if not PAYLOAD.exists():
         raise Fail(f"payload folder {PAYLOAD} not found (set SPECTRATOOLS_PAYLOAD)")
     commit = git("rev-parse", "--short", "HEAD")
-    if git("rev-parse", "--short", f"v{v}^{{}}", check=False) != commit:
-        raise Fail(f"HEAD {commit} is not tag v{v}; payload must describe the released state")
+    if not git("tag", "--list", f"v{v}"):
+        raise Fail(f"there is no tag v{v}")
+    tagged = git("rev-parse", "--short", f"v{v}^{{}}")
+    newest = git("describe", "--tags", "--abbrev=0")
+    if newest != f"v{v}":
+        raise Fail(f"the newest tag on this branch is {newest}, not v{v}")
+    after = int(git("rev-list", "--count", f"v{v}..HEAD"))
+    if git("rev-parse", "--abbrev-ref", "HEAD") != "master":
+        raise Fail("not on master")
     if git("rev-list", "--count", "origin/master..master") != "0":
         raise Fail("master has unpushed commits")
+    if not (MEMORY / "MEMORY.md").exists():
+        raise Fail(f"no assistant memory at {MEMORY}; restore it from the payload first")
     now = dt.datetime.now().strftime("%Y-%m-%dT%H:%M")
     m = json.loads((PAYLOAD / "MIGRATION-MANIFEST.json").read_text(encoding="utf-8"))
     changed = []
@@ -454,15 +480,25 @@ def st_payload(a) -> None:
              and rn.exists() and p.stat().st_mtime > rn.stat().st_mtime]
     prev_commit = m["git"].get("commit")
     prev_tag = m["git"].get("newest_tag")
-    tests = re.search(r"Tests: (\d+)", changelog_section(v))
-    m["created"] = now
+    if after:       # the CHANGELOG counts the release, not what came after it
+        out = run([str(VENV_PY), "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
+                  log=logdir(v) / "payload-count.log", check=False)
+        tests = re.search(r"(\d+) tests? collected", out)
+        if not tests:
+            raise Fail(f"could not read the collected count; see {logdir(v) / 'payload-count.log'}")
+    else:
+        tests = re.search(r"Tests: (\d+)", changelog_section(v))
+    state = head_state(v, commit, tagged, after)
+    m["created"], m["source_machine"], m["source_path"] = now, platform.node(), str(REPO)
     same_release = prev_tag == f"v{v}" and prev_commit == commit
     m["git"].update(commit=commit, newest_tag=f"v{v}", branch="master", all_pushed=True)
     if not same_release:
-        m["git"]["note"] = (f"master == origin/master == tag v{v} ({commit}), the current release (Latest on GitHub). "
+        m["git"]["note"] = (f"{state.replace('`', '').replace('**', '')}. "
                             f"See CHANGELOG.md [{v}] for what changed. Previous payload: {prev_tag} ({prev_commit}).")
     if tests and not same_release:
-        m["baseline"]["result"] = f"master {commit} (v{v}): {tests.group(1)} tests collected (CHANGELOG [{v}] 'Tests:' line)."
+        earlier = m["baseline"].get("result", "") if prev_tag == f"v{v}" else ""
+        m["baseline"]["result"] = (f"master {commit} (v{v}{f' + {after}' if after else ''}): {tests.group(1)} tests collected."
+                                   + (f" At {prev_commit}: {earlier}" if earlier else ""))
     if prev_tag and prev_tag != f"v{v}":
         m["previous_payload"] = f"{now[:10]} before: {prev_tag} ({prev_commit}). " + m.get("previous_payload", "")
     (PAYLOAD / "MIGRATION-MANIFEST.json").write_text(json.dumps(m, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
@@ -478,7 +514,7 @@ def st_payload(a) -> None:
     sh = PAYLOAD / "START-HERE.md"
     s = rd(sh)
     block = (f"{BEGIN}\n**Current state (updated {now.replace('T', ' ')} by `scripts/release.py payload`):** "
-             f"`master` == `origin/master` == tag **`v{v}`** (`{commit}`), Latest on GitHub "
+             f"{state} "
              f"(https://github.com/{GH_REPO}/releases/tag/v{v}). "
              f"Expect **{tests.group(1) if tests else '?'}** tests collected. What changed: `CHANGELOG.md` [{v}]. "
              f"Where this block and older prose below disagree, this block is right.\n{END}")
