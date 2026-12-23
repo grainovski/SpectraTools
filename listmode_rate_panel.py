@@ -114,13 +114,26 @@ def ratio_text(rate, all_rates, exclude, x_channel, y_channel):
             b += kept.get(y, 0)
         return channel_ratio(a, b)
 
-    text = f"CH{x}/CH{y} = {format_ratio(ratio([rate]))} (this file)"
+    name = f"{listmode_io.channel_label(x)}/{listmode_io.channel_label(y)}"
+    text = f"{name} = {format_ratio(ratio([rate]))} (this file)"
     if len(all_rates) > 1:
         whole = (None if any(r is None for r in all_rates)
                  else ratio(all_rates))
-        text += (f"\nCH{x}/CH{y} = {format_ratio(whole)} "
+        text += (f"\n{name} = {format_ratio(whole)} "
                  f"(all {len(all_rates)} files)")
     return text
+
+
+def reference_ratios_text(rate, all_rates, exclude, detectors, reference):
+    """(label, tooltip) for several detectors (7.5.0): every detector's
+    events over the reference's, in this file; the tooltip adds the ratios
+    over all files."""
+    if rate is None:
+        return "", ""
+    others = [d for d in detectors if d != reference]
+    lines = [ratio_text(rate, [rate], exclude, d, reference) for d in others]
+    whole = [ratio_text(rate, all_rates, exclude, d, reference) for d in others]
+    return "\n".join(lines), "\n".join(whole)
 
 
 def autoscale_top(curves, bin_s):
@@ -159,6 +172,7 @@ class RatePanel(QWidget):
         self._all_rates = []
         self._exclude = set()
         self._x = self._y = None
+        self._detectors = ()        # several detectors: all of them (7.5.0)
         self.curves = None          # RateCurves last drawn, or None
         self.lines = {}             # channel -> Line2D
         self.span = None            # the shaded file span
@@ -199,10 +213,11 @@ class RatePanel(QWidget):
         self.ratio_label = QLabel("")
         self.ratio_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.ratio_label.setToolTip(
+        self._ratio_tip = (
             "Events of the X detector over events of the Y detector (the "
             "gain reference), counting only the events the Flags table "
             "keeps; ± is the Poisson uncertainty.")
+        self.ratio_label.setToolTip(self._ratio_tip)
         controls.addWidget(self.ratio_label)
         controls.addStretch(1)
 
@@ -218,7 +233,7 @@ class RatePanel(QWidget):
 
     # ------------------------------------------------------------- input
     def set_data(self, rate, path=None, run_id=None, all_rates=(),
-                 exclude=(), x_channel=None, y_channel=None):
+                 exclude=(), x_channel=None, y_channel=None, detectors=()):
         """Show `rate` (the file's RateHistogram, or None for no file)
         and redraw. `all_rates`: every listed file's RateHistogram, for
         the all-files ratio; `exclude`: the Flags values excluded;
@@ -229,6 +244,7 @@ class RatePanel(QWidget):
         self._all_rates = list(all_rates)
         self._exclude = {int(v) for v in exclude}
         self._x, self._y = x_channel, y_channel
+        self._detectors = tuple(detectors)
         self.redraw()
 
     def bin_s(self):
@@ -248,8 +264,15 @@ class RatePanel(QWidget):
     # ----------------------------------------------------------- drawing
     def redraw(self):
         rate = self._rate
-        self.ratio_label.setText(ratio_text(
-            rate, self._all_rates, self._exclude, self._x, self._y))
+        if self._detectors:
+            text, tip = reference_ratios_text(
+                rate, self._all_rates, self._exclude, self._detectors, self._y)
+            self.ratio_label.setText(text)
+            self.ratio_label.setToolTip(f"{self._ratio_tip}\n\n{tip}")
+        else:
+            self.ratio_label.setText(ratio_text(
+                rate, self._all_rates, self._exclude, self._x, self._y))
+            self.ratio_label.setToolTip(self._ratio_tip)
         axes = self.axes
         axes.clear()
         style_axes(axes, self._theme)
@@ -279,9 +302,12 @@ class RatePanel(QWidget):
         palette = CHANNEL_COLOURS.get(self._theme, CHANNEL_COLOURS["light"])
         for row, c in enumerate(curves.channels):
             y = curves.rates[row]
-            colour = palette[c] if c < len(palette) else f"C{c % 10}"
+            # By channel number for the first eight, so CH0 is always red;
+            # beyond them by order, so two detectors never share a colour
+            # before the palette runs out.
+            colour = palette[c] if c < len(palette) else f"C{row % 10}"
             (line,) = axes.plot(x, np.append(y, y[-1]), drawstyle="steps-post",
-                                color=colour, lw=1.0, label=f"CH{c}")
+                                color=colour, lw=1.0, label=listmode_io.channel_label(c))
             self.lines[c] = line
         t0, t1 = rate.t_first_s / scale, rate.t_last_s / scale
         self.span = axes.axvspan(t0, t1, color=fg, alpha=0.08, lw=0,

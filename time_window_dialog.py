@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
 import plot_zoom
 import theme
 from fit_mode import HeldKeyFilter
+from listmode_io import channel_label
 from listmode_session import StepDialog, step_title
 from listmode_sort import (
     SortError, dt_bin_index, dt_histogram, window_bins, window_weight,
@@ -279,9 +280,16 @@ class TimeWindowDialog(StepDialog):
         line_color = DARK_LINE_COLOR if self._theme == "dark" else LIGHT_LINE_COLOR
         self.axes.step(self._centres / 1000.0, self._counts, where="mid",
                        color=line_color, linewidth=0.9)
-        x_name = f"CH{int(self.session.x_channel)}"
-        y_name = f"CH{int(self.session.y_channel)}"
-        self.axes.set_xlabel(f"Δt = t({x_name}) − t({y_name})  [ns]")
+        if self.session.multi:
+            n = len(self.session.detectors)
+            aligned = any(self.session.time_offsets or ())
+            self.axes.set_xlabel(
+                f"Δt of every two of the {n} detectors"
+                + (", times aligned" if aligned else "") + "  [ns]")
+        else:
+            x_name = channel_label(self.session.x_channel)
+            y_name = channel_label(self.session.y_channel)
+            self.axes.set_xlabel(f"Δt = t({x_name}) − t({y_name})  [ns]")
         width = self._g * self._display_ticks
         self.axes.set_ylabel(f"Pairs / {width / 1000:g} ns")
         self.axes.set_xlim(-self._max / 1000.0 - self._g / 2000.0,

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import QMessageBox, QWidget
 
 from dialog_utils import start_flow
 from listmode_session import (
-    BACK, CANCEL, NEXT, ListModeSession, progress_job,
+    BACK, CANCEL, NEXT, REVIEW, ListModeSession, progress_job,
 )
 
 TITLE = "Sort List-Mode γγ Data"
@@ -47,6 +47,9 @@ def _singles_step(session, parent):
 
 
 def _gain_step(session, parent):
+    if session.multi:
+        from listmode_multi_gain_dialog import MultiGainDialog
+        return MultiGainDialog(session, parent)
     from gain_match_dialog import GainMatchDialog
     return GainMatchDialog(session, parent)
 
@@ -98,7 +101,8 @@ def input_key(session):
     default if it is pile-up or saturation), and that must not throw
     away the first file's sort, gain match and windows."""
     return (session.path, first_file_exclusions(session), session.x_channel,
-            session.y_channel, int(session.max_dt_ps), int(session.nchan))
+            session.y_channel, int(session.max_dt_ps), int(session.nchan),
+            tuple(session.detectors), bool(session.align_times))
 
 
 def first_file_exclusions(session):
@@ -157,13 +161,36 @@ def sort_singles_and_pairs(session, progress=lambda done, total: None,
     n = lm.n_entries if lm is not None else 0
     total = max(1, n)
     exclude = session.exclude_values
+    # Several detectors: the first file is read again when its prompt peaks
+    # ask for time offsets, so its bar counts the entries twice.
+    measure = session.multi and listmode is None and session.align_times
+    if measure:
+        total *= 2
     chunks = _counted(listmode_io.iter_events(source), progress, 0, total)
     acc = None
     if with_singles:
         acc = listmode_sort.SinglesAccumulator(
-            listmode_sort.detector_channels(session.x_channel, session.y_channel),
-            nchan=session.nchan, exclude_flags=exclude)
+            session.sorted_channels, nchan=session.nchan, exclude_flags=exclude)
         chunks = acc.feed(chunks)
+    if session.multi:
+        # A later file takes the offsets the first file was paired with:
+        # the time windows are placed once, on the first file.
+        offsets = None if listmode is None else session.time_offsets
+        pairs = listmode_sort.pair_detectors(
+            chunks, session.max_dt_ps, session.detectors, exclude_flags=exclude,
+            offsets=offsets)
+        if measure and lm is not None and lm.granularity_ps:
+            import listmode_multi
+            found = listmode_multi.align_times(pairs, lm.granularity_ps,
+                                               session.max_dt_ps)
+            if any(found.offsets):
+                del pairs
+                pairs = listmode_sort.pair_detectors(
+                    _counted(listmode_io.iter_events(source), progress, n, total),
+                    session.max_dt_ps, session.detectors, exclude_flags=exclude,
+                    offsets=found.offsets)
+            pairs = pairs._replace(alignment=found)
+        return (None if acc is None else acc.singles()), pairs
     pairs = listmode_sort.pair_events(
         chunks, session.max_dt_ps, x_channel=session.x_channel,
         y_channel=session.y_channel, exclude_flags=exclude)
@@ -207,9 +234,12 @@ def send_gain_matched_singles(session, parent):
 
     if session.send_spectra is None or session.singles is None:
         return False
-    if session.gain is None and not session.gain_skipped:
+    if session.gain is None and not session.gain_skipped and not session.gains:
         return False
-    made_from = (session.gain, bool(session.gain_skipped), session.singles)
+    # Several detectors: a new match replaces the whole `gains` dict, so
+    # the dict stands for the maps as the GainMatch does for one.
+    made_from = (session.gains if session.multi else session.gain,
+                 bool(session.gain_skipped), session.singles)
     previous = session.gain_matched_sent_for
     if (previous is not None and previous[0] is made_from[0]
             and previous[1] == made_from[1] and previous[2] is made_from[2]):
@@ -268,6 +298,32 @@ def _show_step(factory, session, parent):
         dialog.deleteLater()
 
 
+def _review_detector(session, parent, detector):
+    """Step 3 for several detectors, Review...: the two-detector step 3 on
+    `detector` and the reference, and its outcome put back. A step of a
+    flow. Next takes the map (or the skip) over, Back and Cancel leave
+    what there was. The controller then shows the step's table again."""
+    from listmode_multi_gain_dialog import review_session, store_review
+    review = review_session(session, detector)
+
+    def factory(sub, owner):
+        from gain_match_dialog import GainMatchDialog
+        from listmode_io import channel_label
+        dialog = GainMatchDialog(sub, owner)
+        dialog.setWindowTitle(
+            f"{dialog.windowTitle()} — {channel_label(detector)} onto "
+            f"{channel_label(session.y_channel)}")
+        dialog.next_button.setText("Use this match")
+        dialog.back_button.setText("< All detectors")
+        dialog.cancel_button.hide()
+        return dialog
+
+    result = yield from _show_step(factory, review, parent)
+    if result == NEXT:
+        store_review(session, review, detector)
+    return result
+
+
 def listmode_flow(parent, send_spectra=None, open_matrix=None,
                   initial_path=None, steps=None, open_path=None,
                   session=None, open_paths=None):
@@ -294,6 +350,11 @@ def listmode_flow(parent, send_spectra=None, open_matrix=None,
             result = yield from _show_step(steps[index], session, parent)
             if result == CANCEL:
                 return None
+            if isinstance(result, tuple) and result[0] == REVIEW:
+                review = yield from _review_detector(session, parent, result[1])
+                if review == CANCEL and getattr(parent, "_closed", False):
+                    return None     # the main window is closing its windows
+                continue            # the step again, showing the outcome
             if result == BACK:
                 index = max(0, index - 1)
                 continue

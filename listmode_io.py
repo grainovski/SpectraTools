@@ -49,9 +49,33 @@ REQUIRED_BRANCHES = {
     "Flags": np.dtype(np.uint32),
 }
 
-# What iter_events reads. CalibEnergy (= C0 + C1*Energy, recomputable) and
-# Board (one board here) are not needed to sort, so they are not read.
-_EVENT_BRANCHES = ["Channel", "Timestamp", "Energy", "Flags"]
+# What iter_events reads. CalibEnergy (= C0 + C1*Energy, recomputable) is
+# not needed to sort, so it is not read. Board is (7.5.0): Channel counts
+# from 0 on every digitizer board, so without it channel 0 of two boards
+# would be sorted as one detector.
+_EVENT_BRANCHES = ["Channel", "Timestamp", "Energy", "Flags", "Board"]
+
+# ----------------------------------------------------------------- detectors
+#
+# A detector is one digitizer input: (board, channel), carried through the
+# whole sort as ONE integer, board * CHANNELS_PER_BOARD + channel. On board
+# 0, the only one of a single-board setup, that is the channel number
+# itself, so nothing changes for such data (7.5.0).
+
+#: Inputs an id leaves room for per board (CAEN's largest have 64).
+CHANNELS_PER_BOARD = 256
+
+
+def detector_id(board, channel):
+    """The one integer that stands for input `channel` of `board`."""
+    return int(board) * CHANNELS_PER_BOARD + int(channel)
+
+
+def channel_label(detector):
+    """The name a detector goes by everywhere: 'CH3' on board 0, 'B1CH3'
+    on board 1."""
+    board, channel = divmod(int(detector), CHANNELS_PER_BOARD)
+    return f"B{board}CH{channel}" if board else f"CH{channel}"
 
 DEFAULT_STEP_SIZE = 1_000_000          # entries per chunk (~19 MB of arrays)
 DEFAULT_GRANULARITY_SAMPLE = 200_000   # events feeding the timestamp gcd
@@ -127,7 +151,7 @@ class EventChunk(NamedTuple):
     that time differences can be taken directly without wrap-around.
     Consumers rely on exactly these four field names.
     """
-    channel: np.ndarray    # uint16
+    channel: np.ndarray    # uint16, the detector id (detector_id)
     timestamp: np.ndarray  # int64, ps
     energy: np.ndarray     # uint16, ADC channel
     flags: np.ndarray      # uint32
@@ -332,12 +356,19 @@ class _RateAccumulator:
             counts[rows, :n_channels, start:start + hist.shape[2]] += hist
         return counts
 
-    def result(self):
-        """The RateHistogram, or None when no event was seen."""
+    def result(self, ids=None):
+        """The RateHistogram, or None when no event was seen. `ids`
+        gives the detector id of each channel index the chunks were added
+        with (open_listmode numbers them in order of first sight, so a
+        second board's ids, from 256 up, do not make the histogram 256
+        rows long); None when the indices are the ids."""
         if self.t_min is None:
             return None
         order = np.argsort(self.flags)
         present = np.flatnonzero(self.totals.sum(axis=0))
+        names = present if ids is None else np.asarray(ids)[present]
+        by_id = np.argsort(names, kind="stable")
+        present, names = present[by_id], names[by_id]
         totals = self.totals[order][:, present]
         counts = self._counts()
         if counts is not None:
@@ -347,7 +378,7 @@ class _RateAccumulator:
             t_first_s=self.t_min / PS_PER_S,
             t_last_s=self.t_max / PS_PER_S,
             flag_values=tuple(int(self.flags[i]) for i in order),
-            channels=tuple(int(c) for c in present),
+            channels=tuple(int(c) for c in names),
             counts=counts, totals=totals)
 
 
@@ -510,8 +541,21 @@ def _to_chunk(arrays, path):
         raise ParseError(
             f"Timestamp {int(ts.max())} ps is out of int64 range (corrupt "
             f"event?): {path}")
+    channel = arrays["Channel"].astype(np.uint16, copy=False)
+    board = arrays["Board"]
+    if board.any():
+        top_b, top_c = int(board.max()), int(channel.max())
+        if top_b >= 65536 // CHANNELS_PER_BOARD or top_c >= CHANNELS_PER_BOARD:
+            raise ParseError(
+                f"Board {top_b}, channel {top_c} is beyond any digitizer "
+                f"(corrupt event?): {path}")
+        channel = board.astype(np.uint16) * np.uint16(CHANNELS_PER_BOARD) + channel
+    elif channel.size and int(channel.max()) >= CHANNELS_PER_BOARD:
+        raise ParseError(
+            f"Channel {int(channel.max())} is beyond any digitizer (corrupt "
+            f"event?): {path}")
     return EventChunk(
-        channel=arrays["Channel"].astype(np.uint16, copy=False),
+        channel=channel,
         timestamp=ts.astype(np.int64),
         energy=arrays["Energy"].astype(np.uint16, copy=False),
         flags=arrays["Flags"].astype(np.uint32, copy=False),
@@ -601,11 +645,16 @@ def open_listmode(path, step_size=DEFAULT_STEP_SIZE,
     gcd = 0
     sampled = 0
     rate = _RateAccumulator()
+    ids = []                        # detector ids, in order of first sight
+    index_of = np.zeros(65536, dtype=np.uint16)
     with handle:
         n_entries = int(handle[tree_name].num_entries)
         for chunk in _iterate(handle, tree_name, path, step_size):
             counts = np.bincount(chunk.channel)
-            n_channels = counts.size
+            for c in np.flatnonzero(counts).tolist():
+                if c not in ids:
+                    index_of[c] = len(ids)
+                    ids.append(c)
             if counts.size > channel_counts.size:
                 counts[:channel_counts.size] += channel_counts
                 channel_counts = counts
@@ -625,7 +674,11 @@ def open_listmode(path, step_size=DEFAULT_STEP_SIZE,
                 else:
                     chunk_sorted = True
                 last_ts = ts[-1]
-            rate.add(chunk, values, index, n_channels, chunk_sorted)
+            if ids == list(range(len(ids))):
+                indexed = chunk
+            else:
+                indexed = chunk._replace(channel=index_of[chunk.channel])
+            rate.add(indexed, values, index, len(ids), chunk_sorted)
             if sampled < granularity_sample:
                 take = ts[:granularity_sample - sampled]
                 sampled += take.size
@@ -637,7 +690,7 @@ def open_listmode(path, step_size=DEFAULT_STEP_SIZE,
     return ListModeFile(
         path, tree_name, n_entries, events_per_channel,
         dict(sorted(flag_counts.items())), gcd or None, is_sorted,
-        rate=rate.result())
+        rate=rate.result(ids))
 
 
 # ------------------------------------------------------------------ run info
@@ -695,6 +748,12 @@ def _number(text):
 def _parse_info(text, path):
     head = {}
     blocks = {}
+    # Several digitizers: CoMPASS lists each input as CH<n>@<board name>,
+    # so CH0 comes once per board. The boards are numbered in the order
+    # they are listed, like the Board branch (7.5.0); before, the second
+    # board's inputs were dropped. Only the live times shown in step 1 use
+    # this, never the sort.
+    boards = []
     current = None
     for raw in text.splitlines():
         line = raw.strip()
@@ -703,7 +762,10 @@ def _parse_info(text, path):
         m = _CH_HEADER.match(raw.rstrip())
         if m and not raw[:1].isspace():
             current = {"label": line, "board": m.group(2), "counts": {}}
-            blocks.setdefault(int(m.group(1)), current)
+            if m.group(2) not in boards:
+                boards.append(m.group(2))
+            blocks.setdefault(detector_id(boards.index(m.group(2)),
+                                          int(m.group(1))), current)
             continue
         if current is None:
             key, sep, value = line.partition("=")

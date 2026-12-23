@@ -36,15 +36,17 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import listmode_io
 from dialog_utils import start_flow
+from listmode_io import channel_label
 from listmode_rate_panel import RatePanel
 from listmode_session import InputFile, StepDialog, progress_job, step_title
+from listmode_sort import MAX_DETECTORS
 
 FILE_FILTER = "CoMPASS list-mode data (*.root);;All files (*)"
 
@@ -71,6 +73,9 @@ NO_TIMESTAMPS_ERROR = (
 # Flags table columns. "All files" is shown only with several files.
 COL_EXCLUDE, COL_VALUE, COL_COUNT, COL_MEANING, COL_ALL = range(5)
 
+#: The X detector combo's entry for "every detector with every other one".
+ALL_DETECTORS = -1
+
 # Files table columns.
 FCOL_FILE, FCOL_ENTRIES, FCOL_LIVE = range(3)
 
@@ -93,7 +98,8 @@ def file_incompatibility(first, other, channels=()):
         return "its events are not in time order"
     missing = [c for c in channels if c not in other.events_per_channel]
     if missing:
-        return "it has no events on " + " or ".join(f"CH{int(c)}" for c in missing)
+        return "it has no events on " + " or ".join(
+            listmode_io.channel_label(c) for c in missing)
     return None
 
 
@@ -167,7 +173,7 @@ def _live_totals(files):
     for c in channels:
         values = [ri.channels[c].live_time_s if c in ri.channels else None
                   for ri in infos]
-        parts.append(f"CH{c}: " + ("unknown" if any(v is None for v in values)
+        parts.append(f"{channel_label(c)}: " + ("unknown" if any(v is None for v in values)
                                    else f"{_format_seconds(sum(values))} live"))
     return ", ".join(parts) or "—"
 
@@ -333,6 +339,14 @@ class ListModeInputDialog(StepDialog):
         # Detectors and pairing range.
         pair_box = QGroupBox("Pairing")
         pair_form = QFormLayout(pair_box)
+        # Three or more detectors in the data (7.5.0): which of them to
+        # sort, all of them unless the user says otherwise.
+        self.detectors_widget = QWidget()
+        self.detectors_grid = QGridLayout(self.detectors_widget)
+        self.detectors_grid.setContentsMargins(0, 0, 0, 0)
+        self.detector_checks = {}
+        self.detectors_label = QLabel("Detectors to sort:")
+        pair_form.addRow(self.detectors_label, self.detectors_widget)
         self.x_combo = QComboBox()
         self.y_combo = QComboBox()
         self.x_combo.currentIndexChanged.connect(self._update_channel_check)
@@ -340,6 +354,16 @@ class ListModeInputDialog(StepDialog):
         pair_form.addRow("X detector (matrix x axis):", self.x_combo)
         pair_form.addRow("Y detector (matrix y axis, gain reference):",
                          self.y_combo)
+        self.align_check = QCheckBox(
+            "Align the detectors' times (whole timestamp ticks)")
+        self.align_check.setToolTip(
+            "Each detector has its own cable and electronics delay. With this "
+            "ticked, every detector pair's prompt peak in the first file gives "
+            "the detectors' time offsets against the reference; they are taken "
+            "off before pairing, in every file, so that one prompt window fits "
+            "all detector pairs. Step 2 lists them.")
+        self.align_check.setChecked(bool(session.align_times))
+        pair_form.addRow("", self.align_check)
         self.channel_label = QLabel()
         self.channel_label.setStyleSheet(f"color: {colour};")
         self.channel_label.hide()
@@ -371,8 +395,12 @@ class ListModeInputDialog(StepDialog):
         self.max_dt_spin.setValue(s.max_dt_ps / 1000.0)
         self._show_file(exclude=s.exclude_flags if s.listmode else None)
         if s.listmode is not None:
-            self._select_channel(self.x_combo, s.x_channel)
+            if s.detectors:
+                self._tick_detectors(s.detectors)
+            self._select_channel(self.x_combo,
+                                 ALL_DETECTORS if s.multi else s.x_channel)
             self._select_channel(self.y_combo, s.y_channel)
+        self.align_check.setChecked(bool(s.align_times))
         self._snap_spin()
         if self._open_paths and s.listmode is None:
             paths, self._open_paths = self._open_paths, None
@@ -394,14 +422,23 @@ class ListModeInputDialog(StepDialog):
         problem = self.files_problem()
         if problem:
             return problem
+        if x == ALL_DETECTORS and len(self.ticked_detectors()) > MAX_DETECTORS:
+            return f"At most {MAX_DETECTORS} detectors can be sorted together."
         s = self.session
         s.path = str(self.path)
         s.listmode = self.listmode
         s.run_info = self.run_info
         s.more_files = list(self.more)
         s.exclude_flags = self.excluded_flag_values()
-        s.x_channel = int(x)
         s.y_channel = int(y)
+        if x == ALL_DETECTORS:
+            from listmode_multi import detector_order
+            s.detectors = detector_order(self.ticked_detectors(), y)
+            s.x_channel = s.detectors[1]
+        else:
+            s.detectors = ()
+            s.x_channel = int(x)
+        s.align_times = self.align_check.isChecked()
         s.max_dt_ps = self.max_dt_ps()
         return None
 
@@ -702,7 +739,9 @@ class ListModeInputDialog(StepDialog):
             all_rates=[getattr(g.listmode, "rate", None) for g in files],
             exclude=self.excluded_flag_values(),
             x_channel=self.x_combo.currentData(),
-            y_channel=self.y_combo.currentData())
+            y_channel=self.y_combo.currentData(),
+            detectors=(self.ticked_detectors()
+                       if self.x_combo.currentData() == ALL_DETECTORS else ()))
 
     def _on_file_selected(self):
         try:
@@ -734,6 +773,8 @@ class ListModeInputDialog(StepDialog):
                                 f"{type(exc).__name__}: {exc}")
 
     def _channels(self):
+        if self.x_combo.currentData() == ALL_DETECTORS:
+            return self.ticked_detectors()
         return tuple(c for c in (self.x_combo.currentData(),
                                  self.y_combo.currentData()) if c is not None)
 
@@ -765,10 +806,13 @@ class ListModeInputDialog(StepDialog):
             state[int(item.data(Qt.ItemDataRole.UserRole))] = (
                 item.checkState() == Qt.CheckState.Checked)
         x, y = self.x_combo.currentData(), self.y_combo.currentData()
+        unticked = {c for c, b in self.detector_checks.items() if not b.isChecked()}
         counts = self._flag_counts_all()
         defaults = listmode_io.default_excluded_flags(counts)
         exclude = {v for v in counts if state.get(v, v in defaults)}
         self._show_file(error=error, exclude=exclude)
+        if unticked & set(self.detector_checks):
+            self._tick_detectors(set(self.detector_checks) - unticked)
         if x is not None and y is not None and x != y \
                 and self.x_combo.findData(x) >= 0 and self.y_combo.findData(y) >= 0:
             self._select_channel(self.x_combo, x)
@@ -820,7 +864,7 @@ class ListModeInputDialog(StepDialog):
                             f"{sum(f.listmode.n_entries for f in files):,})")
             info["entries"].setText(entries)
             channels = ", ".join(
-                f"CH{c}: {n:,}" for c, n in sorted(
+                f"{channel_label(c)}: {n:,}" for c, n in sorted(
                     lm.events_per_channel.items())) or "none"
             if several:
                 totals = {}
@@ -828,7 +872,8 @@ class ListModeInputDialog(StepDialog):
                     for c, n in f.listmode.events_per_channel.items():
                         totals[c] = totals.get(c, 0) + int(n)
                 channels += " (all files: " + ", ".join(
-                    f"CH{c}: {n:,}" for c, n in sorted(totals.items())) + ")"
+                    f"{channel_label(c)}: {n:,}"
+                    for c, n in sorted(totals.items())) + ")"
             info["channels"].setText(channels)
             info["granularity"].setText(
                 "unknown (all timestamps are zero)" if not lm.granularity_ps
@@ -847,7 +892,7 @@ class ListModeInputDialog(StepDialog):
                 info["start"].setText(ri.start or "—")
                 info["stop"].setText(ri.stop or "—")
                 info["live"].setText(", ".join(
-                    f"CH{c}: {_format_seconds(ch.live_time_s)} live, "
+                    f"{channel_label(c)}: {_format_seconds(ch.live_time_s)} live, "
                     f"{_format_seconds(ch.real_time_s)} real"
                     for c, ch in sorted(ri.channels.items())) or "—")
             if several:
@@ -918,7 +963,7 @@ class ListModeInputDialog(StepDialog):
             if ri is None or not ri.channels:
                 live = "no <run>_info.txt"
             else:
-                live = ", ".join(f"CH{c} {_format_seconds(ch.live_time_s)}"
+                live = ", ".join(f"{channel_label(c)} {_format_seconds(ch.live_time_s)}"
                                  for c, ch in sorted(ri.channels.items()))
             texts = {FCOL_FILE: f"{i + 1}. {os.path.basename(str(path))}"
                                 + ("  (reference)" if i == 0 else ""),
@@ -992,22 +1037,84 @@ class ListModeInputDialog(StepDialog):
     def _fill_channels(self):
         lm = self.listmode
         channels = [] if lm is None else sorted(lm.events_per_channel)
-        for combo in (self.x_combo, self.y_combo):
-            combo.blockSignals(True)
-            combo.clear()
-            for c in channels:
-                combo.addItem(f"CH{c} ({lm.events_per_channel[c]:,} events)",
-                              int(c))
-            combo.blockSignals(False)
+        self._fill_detectors(channels)
+        self._fill_combos(channels)
         # Defaults: X = CH1, Y = CH0 (CoMPASS's orientation), else the
         # first two channels present.
         if len(channels) >= 2:
             x = 1 if 1 in channels else channels[1]
             y = 0 if 0 in channels and x != 0 else next(
                 c for c in channels if c != x)
-            self._select_channel(self.x_combo, x)
+            self._select_channel(self.x_combo,
+                                 ALL_DETECTORS if len(channels) > 2 else x)
             self._select_channel(self.y_combo, y)
         self._update_channel_check()
+
+    # ------------------------------------------- three or more detectors
+    def _fill_detectors(self, channels):
+        """One ticked box per detector the first file has events of; shown
+        with three or more of them (7.5.0). The data say how many there
+        are; the user is never asked."""
+        for box in self.detector_checks.values():
+            self.detectors_grid.removeWidget(box)
+            box.hide()
+            box.deleteLater()
+        self.detector_checks = {}
+        for k, c in enumerate(channels):
+            box = QCheckBox(channel_label(c))
+            box.setToolTip(f"{self.listmode.events_per_channel[c]:,} events")
+            box.setChecked(True)
+            box.toggled.connect(self._on_detector_toggled)
+            self.detectors_grid.addWidget(box, k // 8, k % 8)
+            self.detector_checks[int(c)] = box
+        several = len(channels) > 2
+        self.detectors_widget.setVisible(several)
+        self.detectors_label.setVisible(several)
+
+    def ticked_detectors(self):
+        return tuple(c for c, box in self.detector_checks.items() if box.isChecked())
+
+    def _tick_detectors(self, detectors):
+        """Tick exactly `detectors` (those the file has)."""
+        wanted = {int(d) for d in detectors}
+        for c, box in self.detector_checks.items():
+            box.blockSignals(True)
+            box.setChecked(c in wanted)
+            box.blockSignals(False)
+        self._on_detector_toggled()
+
+    def _on_detector_toggled(self, *_):
+        try:
+            keep = self.x_combo.currentData(), self.y_combo.currentData()
+            ticked = list(self.ticked_detectors())
+            self._fill_combos(ticked)
+            for combo, c in zip((self.x_combo, self.y_combo), keep):
+                if c is not None:
+                    self._select_channel(combo, c)
+            x, y = self.x_combo.currentData(), self.y_combo.currentData()
+            if x == y and len(ticked) > 1:
+                # The detector shown before was unticked, or two are left:
+                # the first two, X the later one, as for two detectors.
+                other = next(c for c in reversed(ticked) if c != y)
+                self._select_channel(self.x_combo, other)
+            self._update_channel_check()
+        except Exception as exc:  # a slot must never swallow it
+            QMessageBox.warning(self, self.windowTitle(),
+                                f"{type(exc).__name__}: {exc}")
+
+    def _fill_combos(self, channels):
+        lm = self.listmode
+        for combo in (self.x_combo, self.y_combo):
+            combo.blockSignals(True)
+            combo.clear()
+            if combo is self.x_combo and len(channels) > 2:
+                combo.addItem(f"All {len(channels)} detectors, every pair",
+                              ALL_DETECTORS)
+            for c in channels:
+                combo.addItem(
+                    f"{channel_label(c)} ({lm.events_per_channel[c]:,} events)",
+                    int(c))
+            combo.blockSignals(False)
 
     @staticmethod
     def _select_channel(combo, channel):
@@ -1017,6 +1124,7 @@ class ListModeInputDialog(StepDialog):
 
     def _update_channel_check(self, *_):
         x, y = self.x_combo.currentData(), self.y_combo.currentData()
+        self.align_check.setVisible(x == ALL_DETECTORS)
         text = ""
         if self.listmode is not None:
             if x is None or y is None or len(

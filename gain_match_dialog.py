@@ -75,6 +75,7 @@ import plot_zoom
 from bundled_sources import bundled_source_files
 from histogram_io import ParseError
 from dialog_utils import pick_source_file, start_flow
+from listmode_io import channel_label
 from listmode_session import StepDialog, progress_job, step_title
 from settings import Settings
 from sou_io import load_sou
@@ -124,8 +125,10 @@ def relabel(text, x_channel=1, y_channel=0):
     The lowercase formula notation (``ch0 = P(ch1)``, the plot titles and
     the fit summary) is renamed the same way and keeps its case (7.0.1;
     before, only the uppercase labels followed the session)."""
-    names = {"1": int(x_channel), "0": int(y_channel)}
-    return _CHANNEL_TOKEN.sub(lambda m: f"{m.group(1)}{names[m.group(2)]}", text)
+    names = {"1": channel_label(x_channel), "0": channel_label(y_channel)}
+    return _CHANNEL_TOKEN.sub(
+        lambda m: (names[m.group(2)] if m.group(1) == "CH"
+                   else names[m.group(2)].lower()), text)
 
 
 def _load_1d(path, notes=None):

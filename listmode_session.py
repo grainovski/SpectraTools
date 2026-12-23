@@ -40,6 +40,9 @@ from PySide6.QtWidgets import (
 NEXT = "next"
 BACK = "back"
 CANCEL = "cancel"
+#: step_result (REVIEW, detector): step 3 of several detectors asks the
+#: controller for the two-detector gain step on that detector (7.5.0).
+REVIEW = "review"
 
 DEFAULT_MAX_DT_PS = 2_000_000  # +-2 us, the plan's default pairing range
 
@@ -126,6 +129,14 @@ class ListModeSession:
     y_channel: int = 0              # Y = CH0, the gain reference
     max_dt_ps: int = DEFAULT_MAX_DT_PS
     nchan: int = 16384
+    # Step 1, three or more detectors (7.5.0): every detector of the sort,
+    # the gain reference first (== y_channel), the others in order of
+    # their id. Empty, or two long, for the X / Y sort of two detectors;
+    # `multi` tells which. x_channel is then only the first of the others.
+    detectors: tuple = ()
+    # Take each detector's time offset, measured on the first file's
+    # prompt peaks, off its timestamps before pairing (several detectors).
+    align_times: bool = True
     # Step 1, several files: the files sorted together with the one above
     # (InputFile each, in order). `path` / `listmode` / `run_info` stay
     # the FIRST file, the reference: steps 2-4 and every setting are
@@ -183,6 +194,18 @@ class ListModeSession:
     calibration_description: Optional[str] = None
     gain_anchor_box: bool = True
 
+    # Step 3, three or more detectors (7.5.0): each detector's map onto the
+    # reference (detector id -> GainMatch), the detectors the user keeps on
+    # their own scale, and what the step shows again on a later visit
+    # (listmode_multi_gain_dialog). `gain` stays None; `gain_skipped` is
+    # True when any detector is skipped, since the axes are then mixed.
+    gains: dict = field(default_factory=dict)
+    gain_skips: set = field(default_factory=set)
+    gain_notes: dict = field(default_factory=dict)
+    multi_gain_state: dict = field(default_factory=dict)
+    # Gain shifts of the later files: path -> listmode_multi.FileShifts.
+    detector_shifts: dict = field(default_factory=dict)
+
     # Step 4: time windows, in ps, inclusive; widths and weight from
     # listmode_sort.window_weight.
     prompt_window: Optional[tuple] = None
@@ -213,6 +236,25 @@ class ListModeSession:
     # falls back to the defaults for another file (a base name made from
     # one run's ID must not be offered for the next run). None = defaults.
     output_options: Optional[dict] = None
+
+    @property
+    def multi(self):
+        """True when the sort takes three or more detectors (7.5.0)."""
+        return len(self.detectors) > 2
+
+    @property
+    def sorted_channels(self):
+        """Every detector whose singles the sort keeps, ascending."""
+        from listmode_sort import detector_channels
+        if self.multi:
+            return tuple(sorted(int(d) for d in self.detectors))
+        return detector_channels(self.x_channel, self.y_channel)
+
+    @property
+    def time_offsets(self):
+        """The time offsets (ps) of `detectors` in use: those the first
+        file's pairs were made with, None before they are."""
+        return getattr(self.pairs, "offsets", None)
 
     @property
     def paths(self):
@@ -273,13 +315,14 @@ class ListModeSession:
         self.shift_singles = {}
         self.gain_shifts = {}
         self.shift_pairs = {}
+        self.detector_shifts = {}
 
     def pairing_key(self):
         """Every step-1 choice a later file's pairs depend on. Step 5
         uses cached pairs only under an equal key, whatever route
         changed a choice without clearing the cache (P5)."""
         return (int(self.max_dt_ps), int(self.x_channel), int(self.y_channel),
-                self.exclude_values)
+                self.exclude_values, tuple(self.detectors), self.time_offsets)
 
     def cached_pairs(self, path):
         """The listmode_sort.Pairs step 3 made for later file `path` with
@@ -329,6 +372,11 @@ class ListModeSession:
             self.gain_skipped = False
             # Measured against the gain match's pairs (7.0.2).
             self.gain_shifts = {}
+            self.gains = {}
+            self.gain_skips = set()
+            self.gain_notes = {}
+            self.multi_gain_state = {}
+            self.detector_shifts = {}
             # Sorted with step 1's flags, channels and channel count, like
             # the gain match made from it (7.4.1).
             self.calibration_spectra = None

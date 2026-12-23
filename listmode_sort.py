@@ -189,14 +189,21 @@ class PackedPairs(NamedTuple):
     ey: np.ndarray
     dtypes: tuple
     key: Any = None
+    # A DetectorPairs' (ix, iy, detectors, offsets), None for a Pairs.
+    detectors: Any = None
 
     @property
     def nbytes(self):
-        return int(self.dt.nbytes + self.ex.nbytes + self.ey.nbytes)
+        own = 0 if self.detectors is None else (
+            self.detectors[0].nbytes + self.detectors[1].nbytes)
+        return int(self.dt.nbytes + self.ex.nbytes + self.ey.nbytes + own)
 
     def unpack(self):
-        return Pairs(*(a.astype(d) for a, d in
-                       zip((self.dt, self.ex, self.ey), self.dtypes)))
+        arrays = [a.astype(d) for a, d in
+                  zip((self.dt, self.ex, self.ey), self.dtypes)]
+        if self.detectors is None:
+            return Pairs(*arrays)
+        return DetectorPairs(*arrays, *self.detectors)
 
 
 def _narrowest(a):
@@ -215,10 +222,41 @@ def pack_pairs(pairs, key=None):
     65536 take 8 bytes a pair instead of 24)."""
     arrays = (pairs.dt, pairs.ex, pairs.ey)
     return PackedPairs(*(_narrowest(np.asarray(a)) for a in arrays),
-                       dtypes=tuple(np.asarray(a).dtype for a in arrays), key=key)
+                       dtypes=tuple(np.asarray(a).dtype for a in arrays), key=key,
+                       detectors=(tuple(pairs[3:]) if isinstance(pairs, DetectorPairs)
+                                  else None))
+
+
+class DetectorPairs(NamedTuple):
+    """The pairs of three or more detectors (7.5.0), every detector with
+    every other one: Pairs' three arrays plus, per pair, which detector is
+    X and which Y, as positions in `detectors`. X is always the detector
+    that comes later in `detectors`, so with (CH0, CH1) this is Pairs'
+    X = CH1, Y = CH0. `offsets` are the time offsets (ps, one per
+    detector) already taken off dt = (t_X - o_X) - (t_Y - o_Y)."""
+    dt: np.ndarray
+    ex: np.ndarray
+    ey: np.ndarray
+    ix: np.ndarray          # uint8, position of the X detector
+    iy: np.ndarray          # uint8, position of the Y detector
+    detectors: tuple
+    offsets: tuple
+    # listmode_multi.TimeAlignment the offsets came from, or None.
+    alignment: Any = None
+
+
+#: The most detectors one sort takes: positions are kept in a uint8.
+MAX_DETECTORS = 255
 
 
 def _pairs_in_buffer(t, ch, e, n_old, max_dt_ps, x_channel, y_channel):
+    """(dt, ex, ey) of the X-Y pairs in one buffer (_ranked_pairs)."""
+    rank = (ch == x_channel).astype(np.uint8)
+    dt, ex, ey, _ix, _iy = _ranked_pairs(t, rank, e, n_old, max_dt_ps)
+    return dt, ex, ey
+
+
+def _ranked_pairs(t, rank, e, n_old, max_dt_ps):
     """Pairs in one buffer of events where at least one member is new.
 
     The buffer is the carried-over events (the first `n_old`) followed by
@@ -234,10 +272,13 @@ def _pairs_in_buffer(t, ch, e, n_old, max_dt_ps, x_channel, y_channel):
     random numbers in -- by Y event, then by X event, both in buffer
     order -- which one lexsort restores; the output, order included, is
     what the bisection version gave.
+
+    `rank` is each event's detector as its position in the sort's detector
+    list; two events pair when their ranks differ, and the higher one is X
+    (7.5.0; with two detectors, Y is 0 and X is 1). Returns
+    (dt, ex, ey, rank of X, rank of Y).
     """
     n = len(t)
-    is_x = ch == x_channel
-    is_y = ch == y_channel
     first, second = [], []
     alive = np.arange(n - 1) if n > 1 else np.zeros(0, dtype=np.intp)
     k = 1
@@ -250,7 +291,7 @@ def _pairs_in_buffer(t, ch, e, n_old, max_dt_ps, x_channel, y_channel):
         alive, j = alive[near], j[near]
         if not alive.size:
             break
-        pair = (is_x[alive] & is_y[j]) | (is_y[alive] & is_x[j])
+        pair = rank[alive] != rank[j]
         if n_old:
             pair &= j >= n_old          # j > i: at least one new member
         if pair.any():
@@ -259,15 +300,17 @@ def _pairs_in_buffer(t, ch, e, n_old, max_dt_ps, x_channel, y_channel):
         k += 1
     if not first:
         empty = np.zeros(0, dtype=np.int64)
-        return empty, empty.copy(), empty.copy()
+        none = np.zeros(0, dtype=rank.dtype)
+        return empty, empty.copy(), empty.copy(), none, none.copy()
     i_ = np.concatenate(first)
     j_ = np.concatenate(second)
-    i_is_x = is_x[i_]
+    i_is_x = rank[i_] > rank[j_]
     x_of_pair = np.where(i_is_x, i_, j_)
     y_of_pair = np.where(i_is_x, j_, i_)
     order = np.lexsort((x_of_pair, y_of_pair))
     x_of_pair, y_of_pair = x_of_pair[order], y_of_pair[order]
-    return t[x_of_pair] - t[y_of_pair], e[x_of_pair], e[y_of_pair]
+    return (t[x_of_pair] - t[y_of_pair], e[x_of_pair], e[y_of_pair],
+            rank[x_of_pair], rank[y_of_pair])
 
 
 def pair_events(chunks, max_dt_ps, x_channel=1, y_channel=0, exclude_flags=0):
@@ -321,6 +364,70 @@ def pair_events(chunks, max_dt_ps, x_channel=1, y_channel=0, exclude_flags=0):
         return Pairs(empty, empty.copy(), empty.copy())
     return Pairs(np.concatenate(out_dt), np.concatenate(out_ex),
                  np.concatenate(out_ey))
+
+
+def pair_detectors(chunks, max_dt_ps, detectors, exclude_flags=0, offsets=None):
+    """pair_events for any number of detectors (7.5.0): every event of one
+    detector with every event of every other one within |dt| <= max_dt_ps,
+    as DetectorPairs. Two events of the SAME detector never pair.
+
+    `offsets` (ps, one per detector; None = all 0) are each detector's
+    time offset. The events are paired in recorded time within a range
+    widened by the largest difference of two offsets, the offsets are
+    taken off dt, and only then is |dt| <= max_dt_ps applied -- so every
+    detector pair covers the whole range, and the random windows mean the
+    same number of bins for each."""
+    max_dt_ps = int(max_dt_ps)
+    if max_dt_ps < 0:
+        raise SortError("The maximum time difference must not be negative.")
+    detectors = tuple(int(d) for d in detectors)
+    if len(set(detectors)) != len(detectors) or len(detectors) < 2:
+        raise SortError("Pairing needs at least two different detectors.")
+    if len(detectors) > MAX_DETECTORS:
+        raise SortError(f"At most {MAX_DETECTORS} detectors can be sorted together.")
+    offsets = (tuple(0 for _ in detectors) if offsets is None
+               else tuple(int(o) for o in offsets))
+    if len(offsets) != len(detectors):
+        raise SortError("There must be one time offset per detector.")
+    reach = max_dt_ps + max(offsets) - min(offsets)
+    off = np.array(offsets, dtype=np.int64)
+    none = len(detectors)
+    rank_of = np.full(65536, none, dtype=np.uint8)
+    rank_of[list(detectors)] = np.arange(len(detectors), dtype=np.uint8)
+    parts = []
+    carry = (np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.uint8),
+             np.zeros(0, dtype=np.int64))
+    last_t = None
+    for chunk in chunks:
+        ch, t, e = _chunk_arrays(chunk, exclude_flags)
+        if len(t) == 0:
+            continue
+        if np.any(np.diff(t) < 0) or (last_t is not None and t[0] < last_t):
+            raise SortError(
+                "The events are not in time order. Sort the list-mode data "
+                "by timestamp before pairing.")
+        last_t = int(t[-1])
+        rank = rank_of[ch]
+        sel = rank != none
+        n_old = len(carry[0])
+        bt = np.concatenate([carry[0], t[sel]])
+        br = np.concatenate([carry[1], rank[sel]])
+        be = np.concatenate([carry[2], e[sel]])
+        dt, ex, ey, ix, iy = _ranked_pairs(bt, br, be, n_old, reach)
+        if len(dt):
+            if reach != max_dt_ps:
+                dt = dt - (off[ix] - off[iy])
+                keep = np.abs(dt) <= max_dt_ps
+                dt, ex, ey, ix, iy = (a[keep] for a in (dt, ex, ey, ix, iy))
+            parts.append((dt, ex, ey, ix, iy))
+        if len(bt):
+            keep_from = int(np.searchsorted(bt, bt[-1] - reach, side="left"))
+            carry = (bt[keep_from:], br[keep_from:], be[keep_from:])
+    if not parts:
+        e64, e8 = np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.uint8)
+        parts = [(e64, e64, e64, e8, e8)]
+    return DetectorPairs(*(np.concatenate(a) for a in zip(*parts)),
+                         detectors=detectors, offsets=offsets)
 
 
 # ----------------------------------------------------------------------

@@ -78,6 +78,8 @@ import numpy as np
 from PySide6.QtCore import Qt
 
 import gain_shift
+import listmode_multi
+from listmode_io import channel_label
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout,
@@ -287,6 +289,20 @@ class OutputChoice:
     write_sparse: bool = True
     dense_factor: object = None     # int or (fx, fy), or None for no dense JSON
     rebin: tuple = (1, 1)           # (fx, fy) of the .mtx, sparse JSON, Open result
+    # Several detectors (7.5.0): the (X, Y) detector pairs to write a
+    # matrix of their own for, beside their sum. Empty for none.
+    detector_pairs: tuple = ()
+
+    def pair_files(self, pair):
+        """files() of one detector pair: the same formats under
+        <base>_<X>-<Y>."""
+        return replace(self, detector_pairs=(),
+                       base=f"{self.base}_{listmode_multi.pair_label(*pair)}").files()
+
+    def all_files(self):
+        """Every file the sort writes, the detector pairs' ones last."""
+        return self.files() + [f for p in self.detector_pairs
+                               for f in self.pair_files(p)]
 
     def files(self):
         """[(kind, Path)] in writing order; kind is 'mtx', 'sparse' or
@@ -328,6 +344,9 @@ class SortOutcome:
     # why it could not be written (the sort itself still stands).
     log_path: object = None
     log_error: str = None
+    # {(X, Y): (P MatrixSort, R MatrixSort)} when a matrix per detector
+    # pair is written (7.5.0).
+    pair_sorts: dict = field(default_factory=dict)
 
     @property
     def dropped(self):
@@ -347,8 +366,15 @@ def _x_map(session, seed):
 
 
 def channel_name(channel):
-    """'CH<n>', the name a detector channel goes by in labels and metadata."""
-    return f"CH{int(channel)}"
+    """'CH<n>', the name a detector channel goes by in labels and metadata
+    (listmode_io.channel_label, which names the board too when it is not
+    the first)."""
+    return channel_label(channel)
+
+
+def all_detectors_label(session):
+    """'CH0, CH1, CH2' -- the detectors of a sort of several."""
+    return ", ".join(channel_label(d) for d in session.detectors)
 
 
 @dataclass
@@ -371,6 +397,10 @@ class GainMatchedSingles:
     axis: object = None
     # (fx, fy) of the matrix the singles were asked to follow (7.4.1).
     rebin: tuple = (1, 1)
+    # Several detectors (7.5.0): how many, and which stayed on their own
+    # scale (names). 0 for the two-detector singles.
+    n_detectors: int = 0
+    skipped_names: tuple = ()
 
     def rebin_text(self):
         """Whether and why the singles were rebinned, for the summary."""
@@ -384,6 +414,15 @@ class GainMatchedSingles:
 
     def dropped_text(self):
         """What the gain map dropped, as a sentence."""
+        if self.n_detectors:
+            text = (f"The gain maps sent {self.above:,} counts above channel "
+                    f"{self.nchan - 1} and {self.below:,} below channel 0; they "
+                    f"were dropped." if self.above or self.below else
+                    f"No count fell outside channels 0–{self.nchan - 1}.")
+            if self.skipped_names:
+                text = (f"On their own scale: {', '.join(self.skipped_names)}. "
+                        + text)
+            return text
         if self.skipped:
             return (f"Gain matching was skipped: {self.x_name} is on its own "
                     f"scale and nothing was dropped.")
@@ -396,6 +435,9 @@ class GainMatchedSingles:
 
     def note(self):
         """One line for the main window's status bar."""
+        if self.n_detectors:
+            return (f"Singles of {self.n_detectors} detectors added, on "
+                    f"{self.y_name}'s scale. {self.dropped_text()}")
         if self.skipped:
             return (f"Singles added: {self.y_name}, and {self.x_name} on its "
                     f"own scale (gain matching was skipped).")
@@ -412,6 +454,9 @@ def gain_matched_tag(session, kind, n_summed=None):
     in the same app run replaces the first one's spectra rather than
     adding "(2)" copies beside them (7.0.1)."""
     s = session
+    if s.multi:
+        return (str(kind), str(default_folder(s)), run_id(s),
+                tuple(s.detectors), int(n_summed or 0))
     return (str(kind), str(default_folder(s)), run_id(s),
             int(s.x_channel), int(s.y_channel), int(n_summed or 0))
 
@@ -424,6 +469,18 @@ def gain_matched_names(session, n_summed=None):
     x_name, y_name = channel_name(s.x_channel), channel_name(s.y_channel)
     tail = "" if not n_summed else f" ({int(n_summed)} files summed)"
     rid = run_id(s)
+    if s.multi:
+        # The reference, every other detector, and -- when all are on one
+        # scale -- their sum (7.5.0).
+        names = [f"{rid} {y_name} singles (gain reference){tail}"]
+        names += [f"{rid} {channel_name(d)} singles (gain match skipped){tail}"
+                  if d in s.gain_skips else
+                  f"{rid} {channel_name(d)} singles gain-matched to {y_name}{tail}"
+                  for d in s.detectors[1:]]
+        if not s.gain_skips:
+            names.append(f"{rid} all {len(s.detectors)} detectors singles "
+                         f"gain-matched to {y_name}{tail}")
+        return tuple(names)
     if s.gain_skipped:
         return (f"{rid} {y_name} singles (gain reference){tail}",
                 f"{rid} {x_name} singles (gain match skipped){tail}")
@@ -442,6 +499,18 @@ def gain_matched_singles(session, singles, seed=DEFAULT_SEED, n_summed=None):
     Pure: no widgets, so the controller, the output step and the tests
     share it."""
     s = session
+    if s.multi:
+        listmode_multi.check_gains(s)
+        matched, below, above = listmode_multi.matched_spectra(s, singles, int(seed))
+        counts = [c for _d, c in matched]
+        if not s.gain_skips:
+            counts.append(np.sum(counts, axis=0))
+        return GainMatchedSingles(
+            list(zip(gain_matched_names(s, n_summed), counts)), below=below,
+            above=above, nchan=int(s.nchan), y_name=channel_name(s.y_channel),
+            n_detectors=len(s.detectors),
+            skipped_names=tuple(channel_name(d) for d in s.detectors
+                                if d in s.gain_skips))
     x, y = int(s.x_channel), int(s.y_channel)
     x_name, y_name = channel_name(x), channel_name(y)
     nchan = int(s.nchan)
@@ -521,7 +590,9 @@ def _meta(session, outcome, compression, compression_y=None):
         "dropped": {"prompt": int(outcome.prompt.dropped),
                     "random": int(outcome.random.dropped)},
     }
-    anchor = _anchor_meta(s, x_name, y_name)
+    if s.multi:
+        _multi_meta(s, outcome, meta)
+    anchor = None if s.multi else _anchor_meta(s, x_name, y_name)
     if anchor is not None:
         meta["gain_anchor"] = anchor
     if len(outcome.per_file) > 1:
@@ -532,18 +603,54 @@ def _meta(session, outcome, compression, compression_y=None):
         meta["input_files"] = [dict(f) for f in outcome.per_file]
         # 7.0.2: whether each later file was put back onto the first
         # file's scales; the per-file maps are in input_files.
-        meta["gain_shift_tracking"] = bool(s.track_gain_shift and not s.gain_skipped)
+        meta["gain_shift_tracking"] = bool(
+            s.track_gain_shift and (s.multi or not s.gain_skipped))
     return meta
 
 
-def _anchor_meta(session, x_name, y_name):
+def _multi_meta(session, outcome, meta):
+    """The metadata of a sort of three or more detectors (7.5.0), in
+    place of the X / Y entries of `meta`: every detector with its map and
+    time offset, what the axes hold, and the seeds."""
+    s = session
+    ref = channel_name(s.y_channel)
+    offsets = s.time_offsets or (0,) * len(s.detectors)
+    detectors = []
+    for d, o in zip(s.detectors, offsets):
+        gain = None if d in s.gain_skips else s.gains.get(d)
+        entry = {"name": channel_name(d), "id": int(d), "time_offset_ps": int(o),
+                 "gain": ("reference" if d == s.y_channel else
+                          "skipped" if gain is None else f"mapped onto {ref}"),
+                 "gain_coefficients": None if gain is None else list(gain.coefficients)}
+        anchor = None if gain is None else _anchor_meta(
+            s, channel_name(d), ref, gain=gain)
+        if anchor is not None:
+            entry["gain_anchor"] = anchor
+        detectors.append(entry)
+    meta["detectors"] = detectors
+    meta["detector_pairs"] = {
+        name: {k: sum(f["detector_pairs"][name][k] for f in outcome.per_file)
+               for k in ("prompt", "random")}
+        for name in (outcome.per_file[0]["detector_pairs"] if outcome.per_file else ())}
+    meta["gain_coefficients"] = None
+    meta["gain"] = (f"each detector mapped onto {ref}" if not s.gain_skips else
+                    f"skipped for {', '.join(channel_name(d) for d in s.detectors if d in s.gain_skips)}"
+                    f"; the others mapped onto {ref}")
+    label = f"{len(s.detectors)} detectors, every pair"
+    meta["axes"] = {"x": label, "y": label,
+                    "convention": "in each detector pair, x is the detector listed later"}
+    meta["seeds"] = {"streams": "[seed, 1, file, window (0 prompt, 1 random), axis (0 x, 1 y), detector]",
+                     "mtx_stochastic_round": int(outcome.seed) + 2}
+
+
+def _anchor_meta(session, x_name, y_name, gain=None):
     """The re-anchoring of a calibration-run gain match (7.4.1) as JSON
     metadata, or None when the gain carries none (or is skipped):
     A's two coefficients, its rms, the file-1 lines it was fitted to
     (raw X centroid, Y centroid) and a one-line description. The
     "gain_coefficients" are already the map A after P."""
     s = session
-    g = None if s.gain_skipped else s.gain
+    g = gain if gain is not None else None if s.gain_skipped else s.gain
     a = getattr(g, "anchor", None)
     if a is None:
         return None
@@ -599,11 +706,10 @@ def _sort_further_file(session, listmode, progress, pairs=True,
     file is not read at all (7.3.0 audit, P5)."""
     from listmode_operation import sort_singles_and_pairs
     import listmode_io
-    from listmode_sort import detector_channels
 
     if not pairs:
-        channels = detector_channels(session.x_channel, session.y_channel)
-        return sort_singles(listmode_io.iter_events(listmode), channels=channels,
+        return sort_singles(listmode_io.iter_events(listmode),
+                            channels=session.sorted_channels,
                             nchan=session.nchan,
                             exclude_flags=session.exclude_values), None
     progress = progress or (lambda d, t: None)
@@ -697,10 +803,14 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
     # Every later file's gain shift is checked before anything is sorted
     # (7.0.2): a missing measurement found after an hour of sorting
     # would waste the hour.
+    if s.multi:
+        listmode_multi.check_gains(s)
+    tracked = ((lambda path: listmode_multi.tracked_shifts(s, path)) if s.multi
+               else s.tracked_shift)
     for extra in s.more_files:
-        s.tracked_shift(extra.path)
+        tracked(extra.path)
     sort_units = 100 * count
-    total = sort_units + sum(800 if k == "mtx" else 50 for k, _ in files)
+    total = sort_units + sum(800 if k == "mtx" else 50 for k, _ in choice.all_files())
     progress(0, total)
 
     outcome = SortOutcome(w=float(s.weight), seed=int(seed))
@@ -725,12 +835,28 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
                     base + (80 * d // max(t, 1)), total),
                 cached_singles=cached,
                 cached_pairs=None if cached is None else s.cached_pairs(extra.path))
-        shift = None if index == 0 else s.tracked_shift(path)
+        shift = None if index == 0 else tracked(path)
         seeds = file_seeds(seed, index)
-        P, R, counts = _sort_file_pairs(s, pairs, shape, seeds,
-                                        progress, base, total, shift=shift)
+        if s.multi:
+            start = base + (0 if index == 0 else 80)
+            P, R, counts, parts = listmode_multi.sort_file_pairs(
+                s, pairs, int(seed), index, shift, bool(choice.detector_pairs),
+                lambda f, start=start, end=base + 100: progress(
+                    int(start + f * (end - start)), total))
+            for pair, (p, r) in parts.items():
+                old = outcome.pair_sorts.get(pair)
+                outcome.pair_sorts[pair] = (p, r) if old is None else (
+                    listmode_multi.add_sorts(old[0], p),
+                    listmode_multi.add_sorts(old[1], r))
+            del parts
+        else:
+            P, R, counts = _sort_file_pairs(s, pairs, shape, seeds,
+                                            progress, base, total, shift=shift)
         del pairs                    # one file's pairs in memory at a time
-        if shift is not None and singles is not None:
+        if s.multi and shift is not None and singles is not None:
+            singles = listmode_multi.corrected_singles(s, singles, shift,
+                                                       int(seed), index)
+        elif shift is not None and singles is not None:
             singles = gain_shift.corrected_singles(
                 singles, shift, s.x_channel, s.y_channel, nchan,
                 singles_shift_seeds(seeds)[0])
@@ -738,7 +864,11 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
                        "run_id": file_run_id(path, info),
                        "entries": None if entries is None else int(entries)},
                       **counts)
-        if index > 0 and s.track_gain_shift and not s.gain_skipped:
+        if s.multi and shift is not None:
+            counts["gain_shift"] = {
+                channel_name(d): None if shift.axis(d) is None
+                else list(shift.axis(d).coefficients) for d in s.detectors}
+        elif index > 0 and s.track_gain_shift and not s.gain_skipped:
             counts["gain_shift"] = gain_shift.to_meta(
                 s.gain_shifts.get(str(path)))
         outcome.per_file.append(counts)
@@ -772,13 +902,51 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
     outcome.meta = _meta(s, outcome, 1)
     progress(sort_units, total)
 
-    done = sort_units
+    done = _write_files(s, choice, outcome, files, outcome.meta, outcome.result,
+                        outcome.variance, seed, progress, sort_units, total)
+    # Several detectors: each pair's own matrix, subtracted with the same w
+    # and written like the sum (7.5.0).
+    for pair, (p, r) in outcome.pair_sorts.items():
+        if outcome.error:
+            break
+        result, variance = subtract_with_variance(p.matrix, r.matrix, outcome.w)
+        meta = _pair_meta(outcome.meta, pair, p, r, result, variance)
+        done = _write_files(s, choice, outcome, choice.pair_files(pair), meta,
+                            result, variance, seed, progress, done, total)
+    outcome.pair_sorts = {}
+    append_sort_log(s, outcome, choice)
+    return outcome
+
+
+def _pair_meta(meta, pair, prompt, random, result, variance):
+    """The metadata of one detector pair's own matrix: the sum's, with the
+    pair's axes and counts."""
+    x, y = (channel_name(d) for d in pair)
+    counts = meta["detector_pairs"][listmode_multi.pair_label(*pair)]
+    out = {k: v for k, v in meta.items() if k not in ("detector_pairs", "input_files")}
+    out.update(axes={"x": x, "y": y}, pairs_in_windows=dict(counts),
+               totals={"prompt": int(prompt.matrix.total()),
+                       "random": int(random.matrix.total()),
+                       "net": float(result.total()),
+                       "variance": float(variance.total())},
+               dropped={"prompt": int(prompt.dropped), "random": int(random.dropped)})
+    return out
+
+
+def _write_files(session, choice, outcome, files, meta, result, variance, seed,
+                 progress, done, total):
+    """Write `files` ([(kind, path)]) of the matrix `result` with its
+    `variance`; each one finished is added to outcome.written, and the
+    first failure is put in outcome.error and ends it. `meta` is the
+    full-resolution metadata. Returns the progress reached."""
     fx, fy = (int(v) for v in choice.rebin)
     # The .mtx and the sparse JSON at the chosen binning: block sums of
     # the sparse S and Var, exact, never dense.
-    S = rebin_result(outcome.result, fx, fy)
-    V = rebin_result(outcome.variance, fx, fy)
-    binned_meta = _meta(s, outcome, fx, fy)
+    S = rebin_result(result, fx, fy)
+    V = rebin_result(variance, fx, fy)
+
+    def binned(x, y):
+        return dict(meta, compression=x, compression_x=x, compression_y=y)
     for kind, path in files:
         try:
             if kind == "mtx":
@@ -792,29 +960,27 @@ def sort_and_write(session, choice, progress=lambda d, t: None, seed=DEFAULT_SEE
                 done += 800
             elif kind == "sparse":
                 size = _write_atomically(path, lambda p: save_json_matrix(
-                    p, (S.shape, S.index, S.values), binned_meta, layout="sparse",
+                    p, (S.shape, S.index, S.values), binned(fx, fy), layout="sparse",
                     variance=(V.shape, V.index, V.values)))
                 done += 50
             else:
                 dfx, dfy = factor_pair(choice.dense_factor)
-                full = outcome.result
-                dense = compress_matrix((shape, full.index, full.values), dfx, dfy)
-                var = outcome.variance
+                dense = compress_matrix((result.shape, result.index, result.values),
+                                        dfx, dfy)
                 # Var is float64 already, and so is its compression: no copies.
                 dense_var = compress_matrix(
-                    (shape, var.index, var.values.astype(np.float64, copy=False)),
+                    (variance.shape, variance.index,
+                     variance.values.astype(np.float64, copy=False)),
                     dfx, dfy).astype(np.float64, copy=False)
-                meta = _meta(s, outcome, dfx, dfy)
                 size = _write_atomically(path, lambda p: save_json_matrix(
-                    p, dense, meta, layout="dense", variance=dense_var))
+                    p, dense, binned(dfx, dfy), layout="dense", variance=dense_var))
                 done += 50
         except Exception as exc:
             outcome.error = f"Writing {path.name} failed: {exc}"
             break
         outcome.written.append((Path(path), int(size)))
         progress(done, total)
-    append_sort_log(s, outcome, choice)
-    return outcome
+    return done
 
 
 def _size(n):
@@ -889,15 +1055,44 @@ def sort_log_text(session, outcome, choice, when=None):
         add(f"     run id: {f['run_id']}; entries: {entries}")
 
     add("Detectors and pairing:")
-    add(f"  X axis: {x_name} (mapped onto {y_name}'s scale); "
-        f"Y axis: {y_name} (gain reference)")
+    if s.multi:
+        add(f"  {len(s.detectors)} detectors found in the data and sorted, every one "
+            f"with every other: {all_detectors_label(s)}")
+        add(f"  gain reference: {channel_name(s.y_channel)}; in each detector pair "
+            f"X is the detector listed later")
+    else:
+        add(f"  X axis: {x_name} (mapped onto {y_name}'s scale); "
+            f"Y axis: {y_name} (gain reference)")
     add(f"  channels per axis (nchan): {m['nchan']}")
     flags = ", ".join(f"0x{v:X}" for v in sorted(s.exclude_values)) or "none"
     add(f"  excluded flag values: {flags}")
     add(f"  pairing: coincidence max |dt| = {int(s.max_dt_ps)} ps")
 
+    if s.multi:
+        add("Time offsets taken off before pairing (ps): " + ", ".join(
+            f"{d['name']} {d['time_offset_ps']}" for d in m["detectors"]))
+        alignment = getattr(s.pairs, "alignment", None)
+        add("  " + (alignment.text() if alignment is not None
+                    else "alignment not asked for (step 1)"))
+
     add("Gain matching:")
-    if m["gain_coefficients"] is None:
+    if s.multi:
+        for d in s.detectors[1:]:
+            name, g = channel_name(d), s.gains.get(d)
+            if d in s.gain_skips or g is None:
+                add(f"  {name}: skipped, sorted on its own scale (identity)")
+                continue
+            add(f"  {name} -> {channel_name(s.y_channel)}: order {g.order}, "
+                + ", ".join(f"c{k} = {_num(c)}" for k, c in enumerate(g.coefficients))
+                + (f"; rms residual {g.rms:.6g} channels" if g.rms == g.rms else "")
+                + f"; {sum(p.included for p in g.pairs)} of {len(g.pairs)} pairs used"
+                + (f"; source: {g.source}" if g.source else ""))
+            for p in g.pairs:
+                energy = "" if p.energy is None else f", E = {float(p.energy):g} keV"
+                add(f"    {'included' if p.included else 'excluded'}: "
+                    f"{p.ch1:.4f} +/- {p.ch1_err:.4f} -> "
+                    f"{p.ch0:.4f} +/- {p.ch0_err:.4f}{energy}")
+    elif m["gain_coefficients"] is None:
         add(f"  skipped: {x_name} sorted on its own scale (identity)")
     else:
         g = s.gain
@@ -942,6 +1137,13 @@ def sort_log_text(session, outcome, choice, when=None):
     elif not m.get("gain_shift_tracking"):
         add("  off" + (" (gain matching skipped)" if s.gain_skipped
                        and s.track_gain_shift else ""))
+    elif s.multi:
+        add("  on, every detector against itself in file 1")
+        for i, f in enumerate(o.per_file[1:], 2):
+            add(f"  {i}. {Path(f['path']).name}: " + "; ".join(
+                f"{name} " + ("not corrected" if c is None else
+                              "coefficients " + ", ".join(_num(v) for v in c))
+                for name, c in f["gain_shift"].items()))
     else:
         add("  on")
         for i, f in enumerate(o.per_file[1:], 2):
@@ -987,7 +1189,7 @@ def sort_log_text(session, outcome, choice, when=None):
         human = "" if int(size) < 1024 else f", {_size(int(size))}"
         add(f"    {path}  ({int(size)} bytes{human})")
     written = {Path(p) for p, _n in o.written}
-    missing = [p for _k, p in choice.files() if Path(p) not in written]
+    missing = [p for _k, p in choice.all_files() if Path(p) not in written]
     if missing:
         add("  NOT written:")
         for p in missing:
@@ -1006,6 +1208,10 @@ def sort_log_text(session, outcome, choice, when=None):
     add(f"  total: prompt {piw['prompt']} in the window, {tot['prompt']} sorted, "
         f"{drop['prompt']} dropped; random {piw['random']} in the windows, "
         f"{tot['random']} sorted, {drop['random']} dropped")
+    if s.multi:
+        add("  by detector pair, in the windows (X-Y: prompt, random):")
+        for name, c in m["detector_pairs"].items():
+            add(f"    {name}: {c['prompt']}, {c['random']}")
 
     add("Subtraction:")
     add(f"  {m['subtraction']}: P = {tot['prompt']}, R = {tot['random']}, "
@@ -1015,7 +1221,10 @@ def sort_log_text(session, outcome, choice, when=None):
     add("Seeds:")
     add(f"  base seed: {m['seed']}; .mtx stochastic rounding: "
         f"{m['seeds']['mtx_stochastic_round']}; gain-matched singles: "
-        f"{int(m['seed']) + SINGLES_SEED_OFFSET}")
+        + (f"[{m['seed']}, 3, detector]" if s.multi
+           else f"{int(m['seed']) + SINGLES_SEED_OFFSET}"))
+    if s.multi:
+        add(f"  gain dithers: {m['seeds']['streams']}")
     for i, f in enumerate(o.per_file, 1):
         add(f"  file {i}: " + ", ".join(f"{k} {v}" for k, v in f["seeds"].items()))
 
@@ -1096,8 +1305,11 @@ class ListModeOutputDialog(StepDialog):
         nchan = int(self.session.nchan)
         x_name = channel_name(self.session.x_channel)
         y_name = channel_name(self.session.y_channel)
-        formats = QGroupBox(f"Files (asymmetric matrix, X = {x_name}, "
-                            f"Y = {y_name}, {nchan} × {nchan} channels)")
+        multi = self.session.multi
+        what = (f"every pair of {len(self.session.detectors)} detectors" if multi
+                else f"X = {x_name}, Y = {y_name}")
+        formats = QGroupBox(f"Files (asymmetric matrix, {what}, "
+                            f"{nchan} × {nchan} channels)")
         fl = QVBoxLayout(formats)
         # Rebinning, X and Y independently (7.0.1): the .mtx, the sparse
         # JSON and Open result are written / opened at this binning.
@@ -1157,6 +1369,14 @@ class ListModeOutputDialog(StepDialog):
         dense_row.addWidget(self.dense_y_combo)
         dense_row.addStretch(1)
         fl.addLayout(dense_row)
+        # Several detectors (7.5.0): the matrix is the sum of all detector
+        # pairs; each can have a matrix of its own as well.
+        n_pairs = len(listmode_multi.detector_pairs(self.session.detectors))
+        self.pairs_check = QCheckBox(
+            f"Also a matrix for each of the {n_pairs} detector pairs, in the "
+            f"formats ticked above")
+        self.pairs_check.setVisible(multi)
+        fl.addWidget(self.pairs_check)
         self.body.addWidget(formats)
 
         where = QGroupBox("Where")
@@ -1214,7 +1434,8 @@ class ListModeOutputDialog(StepDialog):
             Qt.TextInteractionFlag.TextSelectableByMouse)
         self.body.addWidget(self.gain_matched_label)
 
-        for check in (self.mtx_check, self.sparse_check, self.dense_check):
+        for check in (self.mtx_check, self.sparse_check, self.dense_check,
+                      self.pairs_check):
             check.toggled.connect(self._options_changed)
         self.factor_combo.currentIndexChanged.connect(self._options_changed)
         self.dense_y_combo.currentIndexChanged.connect(self._options_changed)
@@ -1252,7 +1473,10 @@ class ListModeOutputDialog(StepDialog):
         return OutputChoice(Path(self.folder_edit.text().strip()),
                             self.base_edit.text().strip(),
                             self.mtx_check.isChecked(), self.sparse_check.isChecked(),
-                            self.dense_choice(), self.rebin())
+                            self.dense_choice(), self.rebin(),
+                            tuple(listmode_multi.detector_pairs(self.session.detectors))
+                            if self.session.multi and self.pairs_check.isChecked()
+                            else ())
 
     def _options_changed(self, *_):
         self.factor_combo.setEnabled(self.dense_check.isChecked())
@@ -1260,9 +1484,14 @@ class ListModeOutputDialog(StepDialog):
         n = int(self.session.nchan)
         fx, fy = self.rebin()
         self.rebin_label.setText(f"→ {n // fx:,} × {n // fy:,} bins (X × Y)")
-        files = self.choice().files()
-        self.planned_label.setText(
-            "\n".join(str(p) for _k, p in files) if files else "(nothing ticked)")
+        choice = self.choice()
+        files = choice.files()
+        text = "\n".join(str(p) for _k, p in files) if files else "(nothing ticked)"
+        if files and choice.detector_pairs:
+            names = [p.name for _k, p in choice.pair_files(choice.detector_pairs[0])]
+            text += (f"\nand {len(files) * len(choice.detector_pairs)} files of single "
+                     f"detector pairs ({', '.join(names)}, …)")
+        self.planned_label.setText(text)
         if not self._loading:
             self._store_options()
         if self._done:
@@ -1285,6 +1514,7 @@ class ListModeOutputDialog(StepDialog):
                        if self.factor_combo.count() else None),
             "dense_y": self.dense_y_combo.currentData(),
             "rebin": list(self.rebin()),
+            "detector_pairs": self.pairs_check.isChecked(),
         }
 
     def _restore_options(self, options):
@@ -1294,6 +1524,7 @@ class ListModeOutputDialog(StepDialog):
         self.sparse_check.setChecked(bool(options.get("sparse", True)))
         self.dense_check.setChecked(bool(options.get("dense", False))
                                     and self.dense_check.isEnabled())
+        self.pairs_check.setChecked(bool(options.get("detector_pairs", False)))
         index = self.factor_combo.findData(options.get("factor"))
         if index >= 0:
             self.factor_combo.setCurrentIndex(index)
@@ -1348,12 +1579,14 @@ class ListModeOutputDialog(StepDialog):
         if problem:
             QMessageBox.warning(self, self.windowTitle(), problem)
             return False
-        existing = [p for _k, p in choice.files() if p.exists()]
+        existing = [p for _k, p in choice.all_files() if p.exists()]
         if existing:
             answer = QMessageBox.question(
                 self, self.windowTitle(),
                 "These files already exist and will be replaced:\n\n"
-                + "\n".join(str(p) for p in existing) + "\n\nReplace them?",
+                + "\n".join(str(p) for p in existing[:20])
+                + (f"\nand {len(existing) - 20} more" if len(existing) > 20 else "")
+                + "\n\nReplace them?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:

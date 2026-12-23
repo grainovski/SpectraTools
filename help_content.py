@@ -1417,6 +1417,22 @@ nearest one. A file whose events are not in time order, or whose
 timestamps are all zero, is refused with the reason. On <b>Next &gt;</b>
 the first file's singles are sorted and its pairs formed; the other files
 are read, paired and sorted in step 5.
+<p><b>Three or more detectors.</b> The number of detectors is read from the
+data, never asked: every digitizer input with events in the first file is
+one. An input of a second digitizer board is named with its board, such as
+B1CH0, so it is not confused with CH0 of the first. With three or more, a
+row of boxes lists them, all ticked, and <b>X detector</b> reads <b>All N
+detectors, every pair</b>: each is paired with every other, never with
+itself. <b>Y detector</b> is then the gain reference. Untick a detector to
+leave it out; choose one detector as X to sort only that pair, as above.
+<b>Align the detectors' times</b> (ticked by default) corrects for cable and
+electronics delays: the prompt peak of each detector pair in the first file
+gives each detector's time offset against the reference, rounded to whole
+timestamp ticks, and the offsets are taken off before the maximum |Δt| is
+applied, in every file. A detector with no significant prompt peak is left as
+it is, and step 2 says so. How the steps differ for several detectors is said
+in each; "Coincidences of several detectors" on the Knowledge Database page
+explains the method.</p>
 <p><b>Use the UNFILTERED stream</b> (<b>SData_&lt;run&gt;.root</b> in the
 run's UNFILTERED folder). CoMPASS's FILTERED stream has been through its
 software coincidence, which keeps the pairs in the prompt peak and drops
@@ -1446,6 +1462,8 @@ file was read the way you meant. <b>Send to main window</b> adds both
 singles to the spectrum list as ordinary spectra, named after the run
 and the channel, to fit, calibrate or save as usual; the operation stays
 open.
+<p>With three or more detectors the plot shows them all, and the text under it
+gives the pairs of each detector pair and the time offsets found.</p>
 <p><b>Zooming, here and in the later steps.</b> The singles, the gain-match
 plot, <b>Show spectra...</b> and <b>Show fit...</b> (step 3), the gain-shift
 review and the time-difference plot (step 4) each have the plot toolbar
@@ -1460,6 +1478,19 @@ by a polynomial, ch0 = P(ch1), fitted to peaks both detectors see; CH0
 itself is not changed. "Gain matching two detectors" on the Knowledge
 Database page explains the map, how its pairs are weighted and how far it
 can be trusted.
+<p><b>Three or more detectors.</b> The step shows a table instead, one row per
+detector. <b>Match all detectors</b> maps every detector onto the reference
+in one go, from this run or from a calibration run (<b>Calibration run
+(SData)&hellip;</b>), with the source file, sensitivity and low-channel cutoff
+described below. A quadratic map is used only where it stays close to the
+straight line outside the pairs; otherwise the line is, and <b>Remarks</b>
+says so. The plot shows all the spectra on the reference's scale, so a line
+must stand at one place in all of them. <b>Review&hellip;</b> opens the step
+described below for one detector; <b>Use this match</b> there takes its result
+back to the table. <b>Skip</b> leaves a detector on its own scale. With
+several files, <b>Track the gain shift</b> and <b>Measure</b> correct each
+later file, every detector against the same detector in file 1; one that
+could not be measured is shown as failed and is not corrected.</p>
 <p><b>Find the peaks.</b> Under <b>Peaks from</b>, <b>This run</b> uses the
 run's own singles. <b>SData file...</b> sorts another list-mode file --
 a calibration run with lines across the range, such as Eu-152 -- with
@@ -1631,7 +1662,8 @@ the pairing range, one bin per timestamp tick -- or, when that would be
 more than 100,000 bins (a fine timestamp of 1 ps over a wide range), bins
 of a whole number of ticks, as the axis label says; the windows, their
 counts and w are still worked out per tick -- with the usual zoom
-toolbar and a <b>Log scale</b> box. Mark one prompt window and one or
+toolbar and a <b>Log scale</b> box. With three or more detectors it is the
+sum over all detector pairs, their time offsets taken off (step 1). Mark one prompt window and one or
 more random windows. <b>A drag on the plot</b> either <b>sets the prompt
 window</b> or <b>adds a random window</b>, as the radio buttons say;
 holding <kbd>P</kbd> or <kbd>R</kbd> while dragging does one or the other
@@ -1661,7 +1693,11 @@ in a sorted γγ matrix" on the Knowledge Database page explains the
 weighting.</p></li>
 <li><b>Sort and save.</b> Under <b>Files</b>, tick what to write; the
 matrix is asymmetric, X on the x axis (CH1 by default) and Y on the y
-axis (CH0 by default). The boxes <b>Rebin X by</b> &hellip; <b>and Y by</b>
+axis (CH0 by default). With three or more detectors it is the sum of all
+detector pairs, both axes on the gain reference's scale, and <b>Also a matrix
+for each of the N detector pairs</b> writes every pair's own matrix as well,
+in the same formats, with the pair in the file name, such as _CH2-CH1; they
+add up exactly to the sum. The boxes <b>Rebin X by</b> &hellip; <b>and Y by</b>
 &hellip; sum that many
 ADC channels into one bin on each axis, chosen independently from the
 powers of two that divide 16384, &times;1 to &times;64, for the .mtx, the
@@ -3985,6 +4021,48 @@ Isotopes</i> (published online 22 December 2015),
 ScienceDirect article S0969804315303328.
 The <sup>227</sup>Ac chain and the 35 keV peak: arXiv:2007.07552.</p>
 
+<h2>Coincidences of several detectors</h2>
+<p>With <i>N</i> detectors there are <i>N</i>(<i>N</i> &minus; 1)/2 detector
+pairs: 3 for three detectors, 6 for four. Operations &gt; Sort List-Mode γγ
+Data&hellip; adds the matrices of all of them into one, which has the
+statistics of all the pairs together. Three things must hold for that sum to
+mean anything.</p>
+<ul>
+<li><b>One energy scale.</b> Every detector is mapped onto the reference's
+channels as in "Gain matching two detectors", each by its own polynomial. A
+detector left on its own scale smears or doubles the peaks of the sum.</li>
+<li><b>One time zero.</b> Each detector <i>d</i> has its own delay
+<i>o<sub>d</sub></i>, so the prompt peak of a detector pair stands at
+<i>o</i><sub>X</sub> &minus; <i>o</i><sub>Y</sub> instead of 0. The program
+measures the position of every prompt peak that is significant above the
+random coincidences (at least 10 counts, and a chance below about
+10<sup>&minus;6</sup> of being a fluctuation anywhere in the range) and finds
+the offsets that fit all of them best by weighted least squares, with the
+reference's set to 0. Since dt is a whole number of timestamp ticks, the
+offsets are rounded to whole ticks. The time spectrum of step 4 then has one
+prompt peak for all pairs. The offsets come from the first file and are used
+for all files.</li>
+<li><b>One random weight.</b> After the alignment every pair covers the same
+range of dt, so the same prompt and random windows serve all of them. The
+random coincidences of each pair are flat in dt, each at its own rate, so
+<i>w</i> = <i>N</i><sub>prompt</sub>/<i>N</i><sub>random</sub> is right for
+each pair and therefore for the sum: <i>S</i> = <i>P</i> &minus;
+<i>w</i>&middot;<i>R</i>, with variance <i>P</i> +
+<i>w</i>&sup2;&middot;<i>R</i>, as with two detectors.</li>
+</ul>
+<p><b>What is counted.</b> Each coincidence of two different detectors is one
+count. X is the detector later in the list (the reference first, then by
+channel number), so the matrix is not symmetric; Symmetrize&hellip; in the
+matrix panel does that afterwards. Two events of the same detector are never
+paired. An event in which three detectors fire gives three pairs, one for each
+two of them, so the number of counts is the number of coincident pairs, not of
+decays. A gamma ray that scatters from one detector into another also makes a
+coincidence: the two energies then add up to the full energy, a diagonal line
+in the matrix, strongest for neighbouring detectors. The matrices of single
+detector pairs, which step 5 can write as well, show which pairs it comes
+from.</p>
+<p><b>Angular correlations</b> need the pairs kept apart by angle: use the
+matrices of single detector pairs, not the sum.</p>
 <h2>Random subtraction in a sorted γγ matrix</h2>
 <figure>
 <img src="{time_windows_src}" alt="Time-difference spectrum with prompt and random windows">
